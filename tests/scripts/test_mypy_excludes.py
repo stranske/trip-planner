@@ -22,11 +22,47 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
 
+def _parse_excluded_file_paths(exclude: str) -> list[str]:
+    """Extract complete literal file paths from the mypy ``exclude`` regex.
+
+    Concrete alternatives look like ``^scripts/foo-bar.py`` or
+    ``^tools/llm_provider\\.py``. Hyphenated names are valid filenames, so
+    the whole literal alternative must be parsed instead of matching only
+    ``\\w`` characters, which would silently skip such paths.
+    """
+    inner = exclude.strip()
+    if inner.startswith("(") and inner.endswith(")"):
+        inner = inner[1:-1]
+    paths: list[str] = []
+    for alternative in inner.split("|"):
+        alt = alternative.strip().lstrip("^").rstrip("$")
+        # Only concrete file alternatives end in a (possibly escaped) .py.
+        if not (alt.endswith(r"\.py") or alt.endswith(".py")):
+            continue
+        literal = alt.replace(r"\.", ".")
+        # Skip anything that still contains regex metacharacters.
+        if re.search(r"[\\^$*+?{}\[\]|()]", literal):
+            continue
+        if literal.startswith(("scripts/", "tools/")):
+            paths.append(literal)
+    return paths
+
+
 def _excluded_file_paths() -> list[str]:
     config = tomllib.loads((REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8"))
-    exclude = config["tool"]["mypy"]["exclude"].replace("\\", "")
-    # Concrete file alternatives look like ^scripts/foo.py or ^tools/bar.py
-    return re.findall(r"\^(scripts/[\w/]+\.py|tools/[\w/]+\.py)", exclude)
+    return _parse_excluded_file_paths(config["tool"]["mypy"]["exclude"])
+
+
+def test_excluded_file_paths_includes_hyphenated_names() -> None:
+    exclude = (
+        r"(^scripts/removed-helper\.py|^tools/my-tool\.py"
+        r"|^scripts/validate_request\.py|^scripts/langchain)"
+    )
+    assert _parse_excluded_file_paths(exclude) == [
+        "scripts/removed-helper.py",
+        "tools/my-tool.py",
+        "scripts/validate_request.py",
+    ]
 
 
 def test_mypy_exclude_paths_exist() -> None:
