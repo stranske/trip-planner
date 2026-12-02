@@ -231,8 +231,8 @@ def test_issue_2038_fixture_pins_resolve_from_recorded_metadata(
 
 
 def test_repaired_workflow_pins_agree_across_repo() -> None:
-    """Workflow ref, planner metadata, autofix env, and snapshot must share ruff 0.17.5."""
-    paired_ref = "50992156e4a1f97c1115b6c7af84a219a3b9aae7"
+    """Workflow ref, planner metadata, autofix env, and snapshot must share ruff 0.17.6."""
+    paired_ref = "16b5dedca50022eca7c027ca2d6e937bba64afff"
     workflow = yaml.safe_load(
         (REPO_ROOT / ".github/workflows/cross-repo-smoke.yml").read_text(encoding="utf-8")
     )
@@ -245,15 +245,15 @@ def test_repaired_workflow_pins_agree_across_repo() -> None:
         ("tpp-snapshot", snapshot),
     ):
         ruff_pin = _exact_pin(_requirements(path)["ruff"][0])
-        assert ruff_pin == "0.17.5", f"{label} ruff pin is {ruff_pin!r}, expected 0.17.5"
+        assert ruff_pin == "0.17.6", f"{label} ruff pin is {ruff_pin!r}, expected 0.17.6"
 
     autofix = (REPO_ROOT / ".github/workflows/autofix-versions.env").read_text(encoding="utf-8")
     assert any(
-        line.strip() == "RUFF_VERSION=0.17.5" for line in autofix.splitlines() if line.strip()
+        line.strip() == "RUFF_VERSION=0.17.6" for line in autofix.splitlines() if line.strip()
     )
 
     lock = (REPO_ROOT / "requirements.lock").read_text(encoding="utf-8")
-    assert "ruff==0.17.5" in lock
+    assert "ruff==0.17.6" in lock
 
     assert find_pin_conflicts(REPO_ROOT / "pyproject.toml", snapshot) == []
 

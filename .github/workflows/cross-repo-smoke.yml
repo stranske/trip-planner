@@ -20,7 +20,7 @@ on:
         required: false
 
 env:
-  TPP_PINNED_REF: 50992156e4a1f97c1115b6c7af84a219a3b9aae7
+  TPP_PINNED_REF: 16b5dedca50022eca7c027ca2d6e937bba64afff
   # Same-run section-15 evidence (see docs/design-coverage-map.md section 15).
   SECTION15_EVIDENCE_DIR: ${{ github.workspace }}/section15-evidence
   SECTION15_RECEIPTS_DIR: ${{ github.workspace }}/section15-receipts

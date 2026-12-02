@@ -76,15 +76,15 @@ def test_workflow_pinned_ref_matches_offline_snapshot_and_planner_ruff(workflow:
 
     planner_ruff = _exact_ruff_pin(repo_root / "pyproject.toml")
     snapshot_ruff = _exact_ruff_pin(snapshot)
-    assert planner_ruff == snapshot_ruff == "0.17.5"
+    assert planner_ruff == snapshot_ruff == "0.17.6"
 
     autofix = (repo_root / ".github/workflows/autofix-versions.env").read_text(encoding="utf-8")
     assert any(
-        line.strip() == "RUFF_VERSION=0.17.5" for line in autofix.splitlines() if line.strip()
+        line.strip() == "RUFF_VERSION=0.17.6" for line in autofix.splitlines() if line.strip()
     )
 
     lock = (repo_root / "requirements.lock").read_text(encoding="utf-8")
-    assert "ruff==0.17.5" in lock
+    assert "ruff==0.17.6" in lock
 
 
 def test_workflow_uses_single_top_level_tpp_pin_definition() -> None:
