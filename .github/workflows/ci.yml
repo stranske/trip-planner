@@ -5,7 +5,7 @@
 # - Lint (Ruff)
 # - Format check (Black)
 # - Type checking (mypy)
-# - Tests (pytest) on Python 3.13 and 3.14
+# - Tests (pytest) on Python 3.15
 #
 # NOTE: Do NOT add a top-level 'permissions:' block here. It causes
 # startup_failure when calling reusable workflows. The reusable workflow
@@ -32,7 +32,7 @@ jobs:
 
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Reject changed functions above the recorded complexity ceiling
         run: python scripts/measure_complexity.py --changed-from origin/main --max-complexity 25
@@ -41,8 +41,8 @@ jobs:
     name: Python CI
     uses: stranske/Workflows/.github/workflows/reusable-10-ci-python.yml@main
     with:
-      primary-python-version: '3.14'
-      python-versions: '["3.13", "3.14"]'
+      primary-python-version: '3.15'
+      python-versions: '["3.15"]'
       format_check: false
       typecheck: true
       coverage: true
@@ -62,12 +62,12 @@ jobs:
       - name: Set up Python
         uses: actions/setup-python@v6
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - name: Set up Node.js
         uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version: '22.22.2'
           cache: 'npm'
           cache-dependency-path: 'frontend/package-lock.json'
 
@@ -88,13 +88,13 @@ jobs:
 
       - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6
         with:
-          python-version: '3.14'
+          python-version: '3.15'
 
       - uses: astral-sh/setup-uv@94527f2e458b27549849d47d273a16bec83a01e9 # v7
 
       - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7
         with:
-          node-version: '22'
+          node-version: '22.22.2'
           cache: 'npm'
           cache-dependency-path: 'frontend/package-lock.json'
 
@@ -123,7 +123,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
-          python-version: '3.14'
+          python-version: '3.15'
       - name: Install backend dependencies
         run: python -m pip install -e ".[dev]"
       - name: Observe product contract (report only)

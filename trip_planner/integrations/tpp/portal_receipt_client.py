@@ -169,7 +169,7 @@ class OwnerPortalReceiptClient:
         except error.HTTPError as failure:
             failure.close()
             raise PortalPreparationError(failure.code) from None
-        except (OSError, error.URLError):
+        except OSError, error.URLError:
             raise PortalPreparationError(None) from None
 
     def create_browser_session(
@@ -208,12 +208,12 @@ class OwnerPortalReceiptClient:
         except error.HTTPError as failure:
             failure.close()
             raise failure_factory(failure.code) from None
-        except (OSError, error.URLError):
+        except OSError, error.URLError:
             # Upstream errors can include credentials or private response data.
             raise failure_factory(None) from None
         if len(body) > 65_536:
             raise TPPContractError("Malformed TPP portal receipt contract.")
         try:
             return json.loads(body)
-        except (ValueError, UnicodeError):
+        except ValueError, UnicodeError:
             raise TPPContractError("Malformed TPP portal receipt contract.") from None

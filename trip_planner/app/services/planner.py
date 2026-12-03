@@ -469,7 +469,7 @@ def _trip_frame_has_timing(trip_frame: Mapping[str, Any] | None) -> bool:
         return True
     try:
         return int(trip_frame.get("duration_days") or 0) > 0
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return False
 
 
@@ -913,7 +913,7 @@ def _format_estimated_total(estimated_total: dict[str, Any] | None) -> str | Non
         return None
     try:
         numeric = float(amount)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return None
     if not math.isfinite(numeric):
         return None

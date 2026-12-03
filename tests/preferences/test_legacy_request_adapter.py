@@ -174,7 +174,7 @@ def _coverage_claim_errors(claim: dict, root: Path) -> list[str]:
         try:
             path = (root / value).resolve()
             return path if path.is_relative_to(root.resolve()) and path.is_file() else None
-        except (OSError, ValueError):
+        except OSError, ValueError:
             return None
 
     if claim.get("layer") not in _PROOF_LAYERS:
@@ -192,7 +192,7 @@ def _coverage_claim_errors(claim: dict, root: Path) -> list[str]:
         return ["VERIFIED needs a local JSON receipt, not a workflow filename"]
     try:
         receipt = json.loads(receipt_path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return ["Unreadable JSON receipt"]
     if not isinstance(receipt, dict):
         return ["Receipt must be an object"]

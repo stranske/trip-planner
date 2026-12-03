@@ -228,7 +228,7 @@ def _load(path: Path) -> RailSchedule:
         for row in _optional_table(archive, "stops.txt") or []:
             try:
                 latitude, longitude = float(row["stop_lat"]), float(row["stop_lon"])
-            except (KeyError, ValueError):
+            except KeyError, ValueError:
                 continue  # a stop without coordinates cannot be matched to a place
             if not (-90.0 <= latitude <= 90.0 and -180.0 <= longitude <= 180.0):
                 continue

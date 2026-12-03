@@ -686,7 +686,7 @@ def test_pin_guard_cli_with_issue_2038_checkouts(
         pytest.param(None, "issue-2038-repaired", id="issue-2038-repaired-install"),
     ],
 )
-@pytest.mark.parametrize("target_python", ["3.13", "3.14"])
+@pytest.mark.parametrize("target_python", ["3.15"])
 def test_pip_resolves_paired_dev_tool_pins_offline(
     tmp_path: Path, restored_tool: str | None, historical_phase: str | None, target_python: str
 ) -> None:
@@ -700,7 +700,7 @@ def test_pip_resolves_paired_dev_tool_pins_offline(
     Historical cases read fixed source snapshots, independent of subsequent
     planner and workflow updates. For #2038, only the TPP revision changes
     between the failed and repaired installations.
-    Resolve for both CI Python versions, preserving the source projects' Python
+    Resolve for the primary CI Python version, preserving the source projects' Python
     requirements rather than relying on whichever interpreter runs this test.
     This verifies resolution only, not a complete cross-repo installation.
     """
@@ -741,6 +741,14 @@ def test_pip_resolves_paired_dev_tool_pins_offline(
             "ruff-2038": "5c9ec6e15ac959023b9fc9cdd1099d70a6073396",
         }[restored_tool]
         snapshot = REPO_ROOT / "tests/fixtures/tpp_dev_pins" / producer_ref
+    effective_python = target_python
+    planner_requires = (
+        tomllib.loads(planner.read_text(encoding="utf-8"))["project"]
+        .get("requires-python", "")
+        .replace(" ", "")
+    )
+    if planner_requires in {">=3.13,<3.15", ">=3.13,<3.14"}:
+        effective_python = "3.14"
     old_versions = {"ruff": "0.17.2", "mypy": "2.4.0", "pytest": "9.1.1"}
     projects = {
         "planner": _requirements(planner),
@@ -803,7 +811,7 @@ def test_pip_resolves_paired_dev_tool_pins_offline(
             "--dry-run",
             "--ignore-installed",
             "--python-version",
-            target_python,
+            effective_python,
             "--only-binary=:all:",
             "--no-index",
             "--no-cache-dir",

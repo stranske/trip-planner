@@ -591,6 +591,6 @@ def roundtrip_is_stable(fixture_name: str) -> bool:
         model_cls = _model_class_for_kind(_classify_payload(payload))
         once = model_cls.from_dict(payload).to_dict()
         twice = model_cls.from_dict(once).to_dict()
-    except (KeyError, TypeError, ValueError):
+    except KeyError, TypeError, ValueError:
         return False
     return once == twice
