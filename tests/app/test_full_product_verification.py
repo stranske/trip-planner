@@ -57,6 +57,36 @@ def test_full_product_local_journeys_cover_runtime_identifiers(monkeypatch) -> N
     assert "TRIP_PLANNER_DATABASE_URL" not in os.environ
 
 
+def test_full_product_auto_live_tpp_skips_when_tpp_unconfigured(monkeypatch, tmp_path) -> None:
+    for name in (
+        "TPP_BASE_URL",
+        "TPP_ACCESS_TOKEN",
+        "TPP_OIDC_PROVIDER",
+        "TPP_REPO_PATH",
+        "TRIP_PLANNER_DATA_ZONE",
+        "TRIP_PLANNER_OPENAI_AUTHORIZED_ENDPOINT",
+        "TRIP_PLANNER_PLANNER_MODEL_PROVIDER",
+        "TRIP_PLANNER_PLANNER_MODEL",
+        "OPENAI_API_KEY",
+        "VITE_GOOGLE_MAPS_PROVIDER_STATE",
+        "VITE_GOOGLE_MAPS_BROWSER_API_KEY",
+        "VITE_GOOGLE_MAPS_EMBED_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    isolated_db_url = f"sqlite:///{tmp_path / 'isolated_auto.db'}"
+    monkeypatch.setenv("TRIP_PLANNER_DATABASE_URL", isolated_db_url)
+
+    checks = run_product_journeys(live_tpp="auto")
+    by_name = {check.name: check for check in checks}
+
+    assert by_name["local-leisure-journey"].status == "PASS"
+    assert by_name["local-business-journey"].status == "PASS"
+    assert by_name["live-tpp"].status == "SKIPPED"
+    assert by_name["live-tpp"].details["missing_env"] == "TPP_BASE_URL or TPP_REPO_PATH"
+    assert by_name["local-business-journey"].details["status_poll"] == "failed"
+    assert os.environ.get("TRIP_PLANNER_DATABASE_URL") == isolated_db_url
+
+
 def test_map_provider_check_reports_missing_config_as_skipped(monkeypatch) -> None:
     for name in (
         "VITE_GOOGLE_MAPS_PROVIDER_STATE",
