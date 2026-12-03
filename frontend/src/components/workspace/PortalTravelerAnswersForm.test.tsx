@@ -42,6 +42,7 @@ describe("Portal traveler answers", () => {
     const fieldset = screen.getByRole("group", { name: "Approver portal details" });
     expect(form).toContainElement(fieldset);
     expect(fieldset).toHaveClass("portal-answers-fieldset");
+    expect(fieldset.querySelector("legend")).toHaveTextContent("Approver portal details");
 
     const controls = fieldset.querySelectorAll("input, select");
     expect(controls).toHaveLength(7);
@@ -51,8 +52,20 @@ describe("Portal traveler answers", () => {
       expect(fieldset).toContainElement(label);
     }
 
+    expect(screen.getByLabelText("Booking date")).toHaveAttribute("type", "date");
+    expect(screen.getByLabelText("Selected flight fare (USD)")).toHaveAttribute("type", "number");
+    expect(screen.getByLabelText("Lowest available fare (USD)")).toHaveAttribute("type", "number");
+    expect(screen.getByLabelText("Flight duration (hours)")).toHaveAttribute("type", "number");
+
     const submitButton = screen.getByRole("button", { name: "Send to my approver" });
     expect(fieldset).toContainElement(submitButton);
     expect(submitButton).toHaveClass("primary-button");
+  });
+
+  it("disables the stacked fieldset when disabled is true", () => {
+    render(<PortalTravelerAnswersForm disabled onSubmit={vi.fn()} />);
+
+    const fieldset = screen.getByRole("group", { name: "Approver portal details" });
+    expect(fieldset).toBeDisabled();
   });
 });

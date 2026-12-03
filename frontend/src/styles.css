@@ -276,6 +276,10 @@ a {
   grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
 }
 
+.workspace-grid > * {
+  min-width: 0;
+}
+
 .planner-panel-card {
   grid-column: 1 / -1;
 }
@@ -2129,6 +2133,7 @@ a {
 /* Approver portal answers sit inside a narrow Policy grid card; stack every field full-width. */
 .portal-answers-form {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
   margin-top: var(--space-4);
   min-width: 0;
@@ -2138,16 +2143,19 @@ a {
   margin: 0;
 }
 
-.portal-answers-form fieldset {
+.portal-answers-form .portal-answers-fieldset {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-3);
   min-width: 0;
+  min-inline-size: 0;
   width: 100%;
   box-sizing: border-box;
 }
 
 .portal-answers-form label {
   display: grid;
+  grid-template-columns: minmax(0, 1fr);
   gap: var(--space-2);
   min-width: 0;
   width: 100%;
@@ -2163,6 +2171,8 @@ a {
 
 .portal-answers-form button[type="submit"] {
   width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
 }
 
 @media (max-width: 640px) {
