@@ -139,4 +139,25 @@ describe("PolicyPanel", () => {
     expect(issueList).toHaveTextContent("hotel-cap-exceeded");
     expect(issueList).toHaveTextContent("missing-receipt-policy");
   });
+
+  it("keeps compliant summary copy visible when lifecycleContent puts the panel in compact mode", () => {
+    render(
+      <PolicyPanel
+        view={{
+          kind: "compliant",
+          summary: "This workspace complies with the configured travel policy.",
+        }}
+        lifecycleContent={<p>Approval packet lifecycle controls</p>}
+      />
+    );
+
+    const compliantCard = screen.getByTestId("policy-state-compliant");
+    expect(compliantCard).toHaveTextContent("Policy compliant");
+    expect(compliantCard).toHaveTextContent(
+      "This workspace complies with the configured travel policy."
+    );
+    expect(screen.getByTestId("approval-packet")).toHaveTextContent(
+      "Approval packet lifecycle controls"
+    );
+  });
 });

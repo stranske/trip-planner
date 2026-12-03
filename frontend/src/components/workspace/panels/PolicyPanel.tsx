@@ -203,7 +203,7 @@ function renderPolicyState(view: PolicyPanelView, compact = false, busy = false)
         <section className="status-card" data-testid="policy-state-compliant">
           <p className="status-label">Approval packet</p>
           <h2>Policy compliant</h2>
-          {!compact ? <p className="muted-copy">{view.summary}</p> : null}
+          <p className="muted-copy">{view.summary}</p>
         </section>
       );
     case "non-compliant":
