@@ -13,6 +13,8 @@ services:
     startCommand: uvicorn trip_planner.app.main:app --host 0.0.0.0 --port $PORT
     healthCheckPath: /api/health
     envVars:
+      - key: PYTHON_VERSION
+        value: "3.15.0"
       - key: TRIP_PLANNER_ENV
         value: staging
       - key: TRIP_PLANNER_AMTRAK_GTFS_PATH

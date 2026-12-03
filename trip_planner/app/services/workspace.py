@@ -466,7 +466,7 @@ def _route_option_purpose(*, state: str, status: str, scenario: dict[str, Any]) 
 def _route_option_confidence(*, scenario: dict[str, Any], state: str) -> float:
     try:
         confidence = float(scenario.get("score", 0.5))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         confidence = 0.5
     summary = scenario.get("scenario_summary") or {}
     if not summary.get("feasible", True):

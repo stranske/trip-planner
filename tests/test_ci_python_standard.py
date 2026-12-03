@@ -42,7 +42,7 @@ def _contains_old_runtime(value: Any) -> bool:
     if isinstance(value, str):
         try:
             decoded = json.loads(value)
-        except (TypeError, ValueError):
+        except TypeError, ValueError:
             pass
         else:
             if decoded != value:
@@ -66,8 +66,8 @@ def test_workflow_python_pins_follow_standard() -> None:
     assert not offenders, f"Python 3.12 runtime pins remain: {offenders}"
     for filename, job in (("ci.yml", "python"), ("pr-00-gate.yml", "python-ci")):
         config = workflows[filename]["jobs"][job]
-        assert json.loads(config["with"]["python-versions"]) == ["3.13", "3.14"]
-        assert config["with"]["primary-python-version"] == "3.14"
+        assert json.loads(config["with"]["python-versions"]) == ["3.15"]
+        assert config["with"]["primary-python-version"] == "3.15"
         assert not config.get("continue-on-error", False)
 
 
@@ -165,13 +165,13 @@ def test_black_format_matches_pre_commit_gate() -> None:
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
-def test_gate_workflow_exposes_python_314_and_cross_repo_smoke_jobs() -> None:
-    """Keepalive PR tasks track Gate jobs that map to Python CI / python 3.14 and cross-repo-full-product."""
+def test_gate_workflow_exposes_python_315_and_cross_repo_smoke_jobs() -> None:
+    """Keepalive PR tasks track Gate jobs that map to Python CI / python 3.15 and cross-repo-full-product."""
     gate = yaml.safe_load((WORKFLOWS / "pr-00-gate.yml").read_text(encoding="utf-8"))
     python_ci = gate["jobs"]["python-ci"]
     assert python_ci["uses"].endswith("reusable-10-ci-python.yml@main")
-    assert python_ci["with"]["primary-python-version"] == "3.14"
-    assert json.loads(python_ci["with"]["python-versions"]) == ["3.13", "3.14"]
+    assert python_ci["with"]["primary-python-version"] == "3.15"
+    assert json.loads(python_ci["with"]["python-versions"]) == ["3.15"]
     cross_repo = gate["jobs"]["cross-repo-smoke"]
     assert cross_repo["uses"] == "./.github/workflows/cross-repo-smoke.yml"
     smoke = yaml.safe_load((WORKFLOWS / "cross-repo-smoke.yml").read_text(encoding="utf-8"))

@@ -67,7 +67,7 @@ def _load_json(path: Path | None) -> dict[str, Any] | None:
         return None
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return None
     return payload if isinstance(payload, dict) else None
 
@@ -145,7 +145,7 @@ def _pinned_two_app_observation(
         return observed, ["pinned two-app pytest report missing"]
     try:
         root = ET.parse(junit_path).getroot()
-    except (OSError, ET.ParseError):
+    except OSError, ET.ParseError:
         observed = {
             "status": "MISSING",
             "summary": "Pinned two-app pytest report is unreadable.",

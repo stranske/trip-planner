@@ -192,7 +192,7 @@ def _read_pr_body_from_event() -> str:
 
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+    except OSError, ValueError:
         return ""
 
     pull_request = payload.get("pull_request")

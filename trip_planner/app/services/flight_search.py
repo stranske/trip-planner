@@ -80,7 +80,7 @@ def search_trip_flights(record: PersistedTrip, *, token: str | None = None) -> F
 
     try:
         date.fromisoformat(record.start_date)
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         return FlightSearchResult(
             MISSING_TRIP_DETAILS, "Flight search needs a valid ISO departure date."
         )
