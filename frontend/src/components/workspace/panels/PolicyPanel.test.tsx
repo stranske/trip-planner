@@ -160,4 +160,24 @@ describe("PolicyPanel", () => {
       "Approval packet lifecycle controls"
     );
   });
+
+  it("keeps compliant summary visible inside workspace-grid when grid and lifecycleContent are set", () => {
+    const { container } = render(
+      <PolicyPanel
+        grid
+        view={{
+          kind: "compliant",
+          summary: "This workspace complies with the configured travel policy.",
+        }}
+        lifecycleContent={<p>Approval packet lifecycle controls</p>}
+      />
+    );
+
+    const grid = container.querySelector(".workspace-grid");
+    expect(grid).not.toBeNull();
+    expect(grid).toHaveTextContent("This workspace complies with the configured travel policy.");
+    expect(screen.getByTestId("approval-packet")).toHaveTextContent(
+      "Approval packet lifecycle controls"
+    );
+  });
 });
