@@ -2106,7 +2106,7 @@ def run_product_journeys(
             _assert_business_verification_outcomes(
                 local_business_details,
                 expected_evaluation_status=expected_business_evaluation_status,
-                require_status_poll=live_tpp != "off",
+                require_status_poll=tpp_status.status == "READY",
             )
             results.append(CheckResult("local-business-journey", "PASS", local_business_details))
 
