@@ -17,7 +17,7 @@ import sys
 import tempfile
 import time
 from collections.abc import Iterator, Mapping
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
@@ -828,61 +828,77 @@ def _started_tpp_service(
         "TPP_OIDC_PROVIDER": env["TPP_OIDC_PROVIDER"],
         "TPP_ORGANIZATION_ID": _resolved_tpp_organization_id(env),
     }
-    # These files must remain addressable after their handles close so readiness failures can tail them.
-    stdout_file = tempfile.NamedTemporaryFile(  # noqa: SIM115
-        prefix="tpp-service-", suffix=".stdout", delete=False
+    explicit_state_path = (
+        env.get("TPP_PORTAL_STATE_PATH", "").strip()
+        or os.environ.get("TPP_PORTAL_STATE_PATH", "").strip()
     )
-    stderr_file = tempfile.NamedTemporaryFile(  # noqa: SIM115
-        prefix="tpp-service-", suffix=".stderr", delete=False
+    explicit_database_url = (
+        env.get("TPP_PORTAL_DATABASE_URL", "").strip()
+        or os.environ.get("TPP_PORTAL_DATABASE_URL", "").strip()
     )
-    stdout_path = Path(stdout_file.name)
-    stderr_path = Path(stderr_file.name)
-    command = [
-        *interpreter,
-        "-m",
-        "travel_plan_permission.http_service",
-        "--host",
-        "127.0.0.1",
-        "--port",
-        str(port),
-    ]
-    try:
-        process = subprocess.Popen(
-            command,
-            cwd=repo_root,
-            env=service_env,
-            stdout=stdout_file,
-            stderr=stderr_file,
+    if explicit_state_path:
+        service_env["TPP_PORTAL_STATE_PATH"] = explicit_state_path
+    if explicit_database_url:
+        service_env["TPP_PORTAL_DATABASE_URL"] = explicit_database_url
+    with ExitStack() as stack:
+        if not explicit_state_path and not explicit_database_url:
+            state_dir = stack.enter_context(tempfile.TemporaryDirectory(prefix="tpp-portal-state-"))
+            service_env["TPP_PORTAL_STATE_PATH"] = str(Path(state_dir) / "portal-state.sqlite3")
+        # Keep log files addressable after closing handles so readiness failures can tail them.
+        stdout_file = tempfile.NamedTemporaryFile(  # noqa: SIM115
+            prefix="tpp-service-", suffix=".stdout", delete=False
         )
-    except Exception:
-        stdout_file.close()
-        stderr_file.close()
-        stdout_path.unlink(missing_ok=True)
-        stderr_path.unlink(missing_ok=True)
-        raise
-    else:
-        stdout_file.close()
-        stderr_file.close()
-    try:
+        stderr_file = tempfile.NamedTemporaryFile(  # noqa: SIM115
+            prefix="tpp-service-", suffix=".stderr", delete=False
+        )
+        stdout_path = Path(stdout_file.name)
+        stderr_path = Path(stderr_file.name)
+        command = [
+            *interpreter,
+            "-m",
+            "travel_plan_permission.http_service",
+            "--host",
+            "127.0.0.1",
+            "--port",
+            str(port),
+        ]
         try:
-            _wait_for_http(f"{base_url}/readyz")
-        except VerificationFailure as exc:
+            process = subprocess.Popen(
+                command,
+                cwd=repo_root,
+                env=service_env,
+                stdout=stdout_file,
+                stderr=stderr_file,
+            )
+        except Exception:
+            stdout_file.close()
+            stderr_file.close()
+            stdout_path.unlink(missing_ok=True)
+            stderr_path.unlink(missing_ok=True)
+            raise
+        else:
+            stdout_file.close()
+            stderr_file.close()
+        try:
+            try:
+                _wait_for_http(f"{base_url}/readyz")
+            except VerificationFailure as exc:
+                _stop_process(process)
+                raise VerificationFailure(
+                    "TPP service did not become ready",
+                    ready_url=f"{base_url}/readyz",
+                    interpreter=shlex.join(interpreter),
+                    command=shlex.join(command),
+                    cwd=str(repo_root),
+                    returncode=process.poll(),
+                    stdout_tail=_tail_file(stdout_path),
+                    stderr_tail=_tail_file(stderr_path),
+                ) from exc
+            yield base_url, process
+        finally:
             _stop_process(process)
-            raise VerificationFailure(
-                "TPP service did not become ready",
-                ready_url=f"{base_url}/readyz",
-                interpreter=shlex.join(interpreter),
-                command=shlex.join(command),
-                cwd=str(repo_root),
-                returncode=process.poll(),
-                stdout_tail=_tail_file(stdout_path),
-                stderr_tail=_tail_file(stderr_path),
-            ) from exc
-        yield base_url, process
-    finally:
-        _stop_process(process)
-        stdout_path.unlink(missing_ok=True)
-        stderr_path.unlink(missing_ok=True)
+            stdout_path.unlink(missing_ok=True)
+            stderr_path.unlink(missing_ok=True)
 
 
 def _matching_saved_scenario_version(
@@ -2090,7 +2106,7 @@ def run_product_journeys(
             _assert_business_verification_outcomes(
                 local_business_details,
                 expected_evaluation_status=expected_business_evaluation_status,
-                require_status_poll=live_tpp != "off",
+                require_status_poll=tpp_status.status == "READY",
             )
             results.append(CheckResult("local-business-journey", "PASS", local_business_details))
 

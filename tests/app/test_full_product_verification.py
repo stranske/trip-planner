@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+from pathlib import Path
 from typing import Any
 
 from scripts import check_full_product_verification as verifier
@@ -55,6 +56,36 @@ def test_full_product_local_journeys_cover_runtime_identifiers(monkeypatch) -> N
         "retry_scheduled",
     }
     assert "TRIP_PLANNER_DATABASE_URL" not in os.environ
+
+
+def test_full_product_auto_live_tpp_skips_when_tpp_unconfigured(monkeypatch, tmp_path) -> None:
+    for name in (
+        "TPP_BASE_URL",
+        "TPP_ACCESS_TOKEN",
+        "TPP_OIDC_PROVIDER",
+        "TPP_REPO_PATH",
+        "TRIP_PLANNER_DATA_ZONE",
+        "TRIP_PLANNER_OPENAI_AUTHORIZED_ENDPOINT",
+        "TRIP_PLANNER_PLANNER_MODEL_PROVIDER",
+        "TRIP_PLANNER_PLANNER_MODEL",
+        "OPENAI_API_KEY",
+        "VITE_GOOGLE_MAPS_PROVIDER_STATE",
+        "VITE_GOOGLE_MAPS_BROWSER_API_KEY",
+        "VITE_GOOGLE_MAPS_EMBED_API_KEY",
+    ):
+        monkeypatch.delenv(name, raising=False)
+    isolated_db_url = f"sqlite:///{tmp_path / 'isolated_auto.db'}"
+    monkeypatch.setenv("TRIP_PLANNER_DATABASE_URL", isolated_db_url)
+
+    checks = run_product_journeys(live_tpp="auto")
+    by_name = {check.name: check for check in checks}
+
+    assert by_name["local-leisure-journey"].status == "PASS"
+    assert by_name["local-business-journey"].status == "PASS"
+    assert by_name["live-tpp"].status == "SKIPPED"
+    assert by_name["live-tpp"].details["missing_env"] == "TPP_BASE_URL or TPP_REPO_PATH"
+    assert by_name["local-business-journey"].details["status_poll"] == "failed"
+    assert os.environ.get("TRIP_PLANNER_DATABASE_URL") == isolated_db_url
 
 
 def test_map_provider_check_reports_missing_config_as_skipped(monkeypatch) -> None:
@@ -329,6 +360,119 @@ def test_started_tpp_service_captures_startup_stderr(monkeypatch, tmp_path) -> N
     assert str(venv_python) in message
     assert "ModuleNotFoundError: No module named 'jinja2'" in message
     assert "stderr_tail" in message
+
+
+def test_started_tpp_service_isolates_portal_state_in_temp_dir_and_cleans_up(
+    monkeypatch, tmp_path
+) -> None:
+    monkeypatch.delenv("TPP_PORTAL_STATE_PATH", raising=False)
+    monkeypatch.delenv("TPP_PORTAL_DATABASE_URL", raising=False)
+
+    repo_path = tmp_path / "Travel-Plan-Permission"
+    venv_python = repo_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("#!/usr/bin/env python\n", encoding="utf-8")
+
+    captured_env: dict[str, str] = {}
+
+    class FakeProcess:
+        def __init__(self, _command, **kwargs):
+            captured_env.update(kwargs["env"])
+            self._poll: int | None = None
+
+        def poll(self):
+            return self._poll
+
+        def terminate(self):
+            self._poll = 0
+
+        def wait(self, timeout=None):
+            del timeout
+            return 0
+
+    monkeypatch.setattr(verifier.subprocess, "Popen", FakeProcess)
+    monkeypatch.setattr(verifier, "_wait_for_http", lambda _url: None)
+    monkeypatch.setattr(verifier, "_free_local_port", lambda _preferred: 42198)
+
+    with verifier._started_tpp_service(
+        {
+            "TPP_REPO_PATH": str(repo_path),
+            "TPP_ACCESS_TOKEN": "token",
+            "TPP_OIDC_PROVIDER": "google",
+        }
+    ):
+        assert "TPP_PORTAL_STATE_PATH" in captured_env
+        state_path = Path(captured_env["TPP_PORTAL_STATE_PATH"]).resolve()
+        state_dir = state_path.parent
+        assert state_dir.is_dir()
+        assert not state_path.is_relative_to(repo_path.resolve())
+        assert not state_dir.is_relative_to(repo_path.resolve())
+        state_path.write_bytes(b"sqlite-state")
+        assert state_path.exists()
+
+    assert not state_path.exists()
+    assert not state_dir.exists()
+
+
+def test_started_tpp_service_preserves_explicit_portal_state_env(monkeypatch, tmp_path) -> None:
+    repo_path = tmp_path / "Travel-Plan-Permission"
+    venv_python = repo_path / ".venv" / "bin" / "python"
+    venv_python.parent.mkdir(parents=True)
+    venv_python.write_text("#!/usr/bin/env python\n", encoding="utf-8")
+
+    def fail_tempdir(*_args, **_kwargs):  # pragma: no cover - defensive guard
+        raise AssertionError("TemporaryDirectory must not be allocated when state env is explicit")
+
+    monkeypatch.setattr(verifier.tempfile, "TemporaryDirectory", fail_tempdir)
+    monkeypatch.setattr(verifier, "_wait_for_http", lambda _url: None)
+    monkeypatch.setattr(verifier, "_free_local_port", lambda _preferred: 42197)
+
+    captured_env: dict[str, str] = {}
+
+    class FakeProcess:
+        def __init__(self, _command, **kwargs):
+            captured_env.clear()
+            captured_env.update(kwargs["env"])
+
+        def poll(self):
+            return 0
+
+        def terminate(self):  # pragma: no cover - already exited
+            raise AssertionError("process already exited")
+
+    monkeypatch.setattr(verifier.subprocess, "Popen", FakeProcess)
+
+    explicit_state_dir = tmp_path / "caller-state"
+    explicit_state_dir.mkdir()
+    explicit_state_path = explicit_state_dir / "portal.sqlite3"
+    explicit_state_path.write_bytes(b"existing-state")
+    monkeypatch.setenv("TPP_PORTAL_STATE_PATH", str(explicit_state_path))
+    monkeypatch.delenv("TPP_PORTAL_DATABASE_URL", raising=False)
+
+    with verifier._started_tpp_service(
+        {
+            "TPP_REPO_PATH": str(repo_path),
+            "TPP_ACCESS_TOKEN": "token",
+            "TPP_OIDC_PROVIDER": "google",
+        }
+    ):
+        assert captured_env["TPP_PORTAL_STATE_PATH"] == str(explicit_state_path)
+
+    assert explicit_state_path.exists()
+    assert explicit_state_dir.is_dir()
+
+    monkeypatch.delenv("TPP_PORTAL_STATE_PATH", raising=False)
+    monkeypatch.setenv("TPP_PORTAL_DATABASE_URL", "sqlite:///caller-portal.db")
+
+    with verifier._started_tpp_service(
+        {
+            "TPP_REPO_PATH": str(repo_path),
+            "TPP_ACCESS_TOKEN": "token",
+            "TPP_OIDC_PROVIDER": "google",
+        }
+    ):
+        assert captured_env["TPP_PORTAL_DATABASE_URL"] == "sqlite:///caller-portal.db"
+        assert "TPP_PORTAL_STATE_PATH" not in captured_env
 
 
 def test_required_live_tpp_accepts_ready_prerequisite_after_success(monkeypatch) -> None:
