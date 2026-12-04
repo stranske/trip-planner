@@ -37,6 +37,44 @@ def _install_api_client_deps_script(install_dir: Path) -> str:
     )
 
 
+_GRAPHQL_SMOKE_SCRIPT = (
+    "const mod = require('./pr-context-graphql.js');"
+    "const matchers = mod.buildIgnoredPathMatchers();"
+    "if (!mod.shouldIgnorePath('.agents/issue-2007-ledger.yml', matchers)) {"
+    "  process.exit(2);"
+    "}"
+)
+
+
+def _isolated_module_probe(
+    scripts_dir: Path,
+    *,
+    node_args: list[str],
+    script: str,
+    extra_env: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
+    env = os.environ.copy()
+    env.pop("NODE_PATH", None)
+    if extra_env:
+        env.update(extra_env)
+    return subprocess.run(
+        ["node", *node_args, "-e", script],
+        cwd=scripts_dir,
+        env=env,
+        check=False,
+        capture_output=True,
+        text=True,
+    )
+
+
+def _assert_minimatch_module_not_found(probe: subprocess.CompletedProcess[str]) -> None:
+    assert probe.returncode != 0, probe.stderr or probe.stdout
+    combined = probe.stderr + probe.stdout
+    assert "MODULE_NOT_FOUND" in combined, combined
+    assert "minimatch" in combined, combined
+    assert "Cannot find module 'minimatch'" in combined, combined
+
+
 def test_setup_api_client_installs_minimatch_for_pr_context_graphql() -> None:
     action = yaml.safe_load(SETUP_API_CLIENT.read_text(encoding="utf-8"))
     install_step = next(
@@ -79,11 +117,28 @@ def test_setup_api_client_install_step_adds_minimatch_when_octokit_cached(
         capture_output=True,
         text=True,
     )
+    # npm ci may leave lru-cache nested; the install step's cache hit requires a hoisted copy.
+    lru_cache_dir = scripts_dir / "node_modules" / "lru-cache"
+    if not lru_cache_dir.is_dir():
+        subprocess.run(
+            ["npm", "install", "--no-save", "--ignore-scripts", "lru-cache@10.4.3"],
+            cwd=scripts_dir,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
     lock = json.loads((scripts_dir / "package-lock.json").read_text(encoding="utf-8"))
     expected_version = lock["packages"]["node_modules/minimatch"]["version"]
     minimatch_dir = scripts_dir / "node_modules" / "minimatch"
     assert minimatch_dir.is_dir()
     shutil.rmtree(minimatch_dir)
+
+    missing = _isolated_module_probe(
+        scripts_dir,
+        node_args=["--no-global-search-paths"],
+        script="require('./pr-context-graphql.js')",
+    )
+    _assert_minimatch_module_not_found(missing)
 
     env = os.environ.copy()
     env.update(
@@ -106,6 +161,14 @@ def test_setup_api_client_install_step_adds_minimatch_when_octokit_cached(
         (scripts_dir / "node_modules" / "minimatch" / "package.json").read_text(encoding="utf-8")
     )
     assert installed["version"] == expected_version
+
+    smoke = _isolated_module_probe(
+        scripts_dir,
+        node_args=["--no-global-search-paths"],
+        script=_GRAPHQL_SMOKE_SCRIPT,
+        extra_env={"NODE_PATH": str(scripts_dir / "node_modules")},
+    )
+    assert smoke.returncode == 0, smoke.stderr or smoke.stdout
 
     # Control: install step is a no-op repair when minimatch is already present.
     completed_again = subprocess.run(
@@ -173,20 +236,10 @@ def test_pr_context_graphql_fails_without_minimatch(tmp_path: Path) -> None:
         encoding="utf-8",
     )
 
-    env = os.environ.copy()
-    env["NODE_PATH"] = str(node_modules)
-    probe = subprocess.run(
-        [
-            "node",
-            "--no-global-search-paths",
-            "-e",
-            "require('./pr-context-graphql.js')",
-        ],
-        cwd=stub_root,
-        env=env,
-        check=False,
-        capture_output=True,
-        text=True,
+    probe = _isolated_module_probe(
+        stub_root,
+        node_args=["--no-global-search-paths"],
+        script="require('./pr-context-graphql.js')",
+        extra_env={"NODE_PATH": str(node_modules)},
     )
-    assert probe.returncode != 0
-    assert "minimatch" in (probe.stderr + probe.stdout)
+    _assert_minimatch_module_not_found(probe)
