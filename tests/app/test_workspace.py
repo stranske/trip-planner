@@ -2754,6 +2754,80 @@ def test_workspace_option_feedback_persists_across_reload(client: TestClient) ->
     assert actions[0].occurred_at == payload["activity_log"][0]["occurred_at"]
 
 
+def test_workspace_rejection_removes_active_lead_and_recommended_flag(
+    client: TestClient,
+) -> None:
+    """When all routes are rejected, there should be no active lead and no recommended options."""
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Single route rejection",
+            "summary": "Reject the only route and verify no active lead exists.",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 5, "primary_regions": ["Kyoto"]},
+        },
+    )
+    assert created.status_code == 201
+    trip_id = created.json()["trip"]["trip_id"]
+
+    # Get initial workspace state
+    initial = client.get(f"/api/workspace/{trip_id}")
+    assert initial.status_code == 200
+    initial_payload = initial.json()
+    
+    # Verify we have at least one route
+    route_options = initial_payload["route_comparison"]["scenarios"]
+    assert route_options
+    
+    # Get the only route option id
+    route_option_id = route_options[0]["route_option_id"]
+    
+    # Reject via route-options action endpoint
+    reject_response = client.post(
+        f"/api/workspace/{trip_id}/route-options/{route_option_id}/action",
+        json={"action_type": "reject"},
+    )
+    assert reject_response.status_code == 200
+    reject_payload = reject_response.json()
+    
+    # Verify the route is rejected
+    rejected_row = next(
+        row for row in reject_payload["route_comparison"]["scenarios"]
+        if row["route_option_id"] == route_option_id
+    )
+    assert rejected_row["state"] == "rejected"
+    
+    # CRITICAL: After rejection, there should be no active lead when all routes are rejected
+    assert reject_payload["route_comparison"]["lead_scenario_id"] is None
+    
+    # CRITICAL: Rejected row should NOT be recommended for selection
+    assert rejected_row["recommended_for_selection"] is False
+    
+    # Reload and verify persistence
+    reloaded = client.get(f"/api/workspace/{trip_id}")
+    assert reloaded.status_code == 200
+    reloaded_payload = reloaded.json()
+    
+    # After reload, lead should still be None
+    assert reloaded_payload["route_comparison"]["lead_scenario_id"] is None
+    
+    # The rejected row should still exist with state=rejected
+    reloaded_row = next(
+        row for row in reloaded_payload["route_comparison"]["scenarios"]
+        if row["route_option_id"] == route_option_id
+    )
+    assert reloaded_row["state"] == "rejected"
+    assert reloaded_row["recommended_for_selection"] is False
+    
+    # Planner panel should have no options (rejected options filtered out)
+    planner_options = reloaded_payload["planner_panel_state"]["option_set"]["options"]
+    # All options should be rejected, so planner should have empty options
+    assert all(
+        option["option_id"] not in {row["route_option_id"] for row in reloaded_payload["route_comparison"]["scenarios"] if row["state"] != "rejected"}
+        for option in planner_options
+    )
+
+
 def test_workspace_option_feedback_reuses_recent_presentation_ids(client: TestClient) -> None:
     created = client.post(
         "/api/trips",

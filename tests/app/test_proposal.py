@@ -3217,6 +3217,65 @@ def test_transition_audit_native_submit_preserves_lineage_at_each_consumer(
         assert stored.summary["follow_up"]["reoptimization_plan"] == plan
 
 
+def test_proposal_submission_refuses_rejected_scenario(client: TestClient) -> None:
+    """Proposal submission must refuse a rejected scenario and return None when all are rejected."""
+    # Create a trip
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Rejected scenario test",
+            "summary": "Test that rejected scenarios cannot be submitted.",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 5, "primary_regions": ["Kyoto"]},
+        },
+    )
+    assert created.status_code == 201
+    trip_id = created.json()["trip"]["trip_id"]
+
+    # Get initial workspace
+    initial = client.get(f"/api/workspace/{trip_id}")
+    assert initial.status_code == 200
+    initial_payload = initial.json()
+    route_options = initial_payload["route_comparison"]["scenarios"]
+    assert route_options
+    
+    # Get the scenario id
+    scenario_id = route_options[0]["scenario_id"]
+    
+    # Reject the only scenario
+    reject_response = client.post(
+        f"/api/workspace/{trip_id}/route-options/{scenario_id}/action",
+        json={"action_type": "reject"},
+    )
+    assert reject_response.status_code == 200
+    
+    # Verify the scenario is rejected
+    rejected_payload = reject_response.json()
+    rejected_row = next(
+        row for row in rejected_payload["route_comparison"]["scenarios"]
+        if row["scenario_id"] == scenario_id
+    )
+    assert rejected_row["state"] == "rejected"
+    assert rejected_payload["route_comparison"]["lead_scenario_id"] is None
+    
+    # Try to submit a proposal - should fail with no active scenario
+    # The submission endpoint should refuse when there's no active scenario
+    # We test this by checking that _selected_scenario_row returns None
+    from trip_planner.app.services import proposal as proposal_service
+    from trip_planner.app.services import workspace as workspace_service
+    
+    # Build a workspace payload
+    workspace_payload = workspace_service.get_workspace_payload(trip_id)
+    
+    # Try to get selected scenario with None (default)
+    selected = proposal_service._selected_scenario_row(workspace_payload, None)
+    assert selected is None, "Should return None when all scenarios are rejected"
+    
+    # Try to get selected scenario with explicit rejected id
+    with pytest.raises(ValueError, match="has been rejected and cannot be selected"):
+        proposal_service._selected_scenario_row(workspace_payload, scenario_id)
+
+
 def test_transition_audit_inventory_has_current_tests_and_source_anchors() -> None:
     """Keep the bounded audit complete without claiming AST checks prove behavior."""
     import ast

@@ -1352,9 +1352,17 @@ def _resolve_submission_scenario_id(
         return str(lead_scenario_id)
     scenarios = comparison.get("scenarios")
     if isinstance(scenarios, list) and scenarios:
-        first = scenarios[0]
-        if isinstance(first, dict) and first.get("scenario_id"):
-            return str(first["scenario_id"])
+        # Find first non-rejected scenario
+        non_rejected = next(
+            (
+                scenario
+                for scenario in scenarios
+                if isinstance(scenario, dict) and scenario.get("state") != "rejected"
+            ),
+            None,
+        )
+        if non_rejected and non_rejected.get("scenario_id"):
+            return str(non_rejected["scenario_id"])
     return None
 
 
@@ -1408,12 +1416,29 @@ def _selected_scenario_row(
     scenarios = comparison.get("scenarios")
     if not isinstance(scenarios, list) or not scenarios:
         return None
+    
+    # Filter out rejected scenarios for selection purposes
+    non_rejected_scenarios = [
+        row for row in scenarios
+        if isinstance(row, dict) and row.get("state") != "rejected"
+    ]
+    
     if resolved_id:
+        # Check if the resolved_id is rejected
+        resolved_row = next(
+            (row for row in scenarios if isinstance(row, dict) and row.get("scenario_id") == resolved_id),
+            None,
+        )
+        if resolved_row and resolved_row.get("state") == "rejected":
+            raise ValueError(
+                f"Scenario {resolved_id} has been rejected and cannot be selected for submission."
+            )
+        
         direct = next(
             (
                 row
-                for row in scenarios
-                if isinstance(row, dict) and row.get("scenario_id") == resolved_id
+                for row in non_rejected_scenarios
+                if row.get("scenario_id") == resolved_id
             ),
             None,
         )
@@ -1428,14 +1453,14 @@ def _selected_scenario_row(
         lead = next(
             (
                 row
-                for row in scenarios
-                if isinstance(row, dict) and row.get("scenario_id") == lead_id
+                for row in non_rejected_scenarios
+                if row.get("scenario_id") == lead_id
             ),
             None,
         )
         if lead is not None:
             return lead
-    return next((row for row in scenarios if isinstance(row, dict)), None)
+    return next((row for row in non_rejected_scenarios), None)
 
 
 def _policy_context_from_workspace(workspace: dict[str, Any]) -> tuple[str, str]:
@@ -2420,7 +2445,7 @@ def refresh_workspace_proposal_status(
                 proposal_version=existing.proposal_version,
                 scenario_id=existing.scenario_id,
             )
-        except EvaluationResultIngestionError, TPPTransportError, ValueError:
+        except (EvaluationResultIngestionError, TPPTransportError, ValueError):
             # No verdict yet is the normal answer while evaluation runs: keep the polled
             # status, and do not record it as a failure.
             db_session.rollback()
