@@ -3203,6 +3203,43 @@ def answer_workspace_planner_decision(
     )
 
 
+def _record_workspace_preference_evidence(
+    session_record: PersistedPlanningSessionState,
+    *,
+    record: PersistedTrip,
+    option_set_id: str,
+    option_id: str,
+    action_type: str,
+    already_selected: bool,
+    activity_event_id: str,
+    occurred_at: str,
+) -> None:
+    if record.mode != "leisure" or action_type != "accept" or already_selected:
+        return
+    snapshot = session_record.recent_option_presentations[0]
+    lodging_base_counts = snapshot.get("lodging_base_counts") or {}
+    preference_update = build_lodging_base_reaction_update(
+        _runtime_leisure_profile(
+            primary_regions=tuple(record.primary_regions),
+            duration_days=record.duration_days,
+            traveler_party_kind=record.traveler_party_kind,
+        ),
+        signal_id=activity_event_id,
+        option_set_id=option_set_id,
+        option_id=option_id,
+        action_type=action_type,
+        lodging_base_count=lodging_base_counts.get(option_id, 0),
+    )
+    if preference_update is None:
+        return
+    for evidence in preference_update.emitted_evidence:
+        evidence.observed_at = occurred_at
+    session_record.preference_evidence = [
+        *session_record.preference_evidence,
+        *(evidence.to_dict() for evidence in preference_update.emitted_evidence),
+    ]
+
+
 def submit_workspace_option_feedback(
     db_session: Session,
     *,
@@ -3294,27 +3331,16 @@ def submit_workspace_option_feedback(
     record.updated_at = datetime.now(UTC)
     activity_event_id = f"activity:{trip_id}:{secrets.token_hex(4)}"
     occurred_at = _isoformat(datetime.now(UTC))
-    if record.mode == "leisure" and action_type == "accept" and not already_selected:
-        lodging_base_counts = session_record.recent_option_presentations[0].get("lodging_base_counts")
-        preference_update = build_lodging_base_reaction_update(
-            _runtime_leisure_profile(
-                primary_regions=tuple(record.primary_regions),
-                duration_days=record.duration_days,
-                traveler_party_kind=record.traveler_party_kind,
-            ),
-            signal_id=activity_event_id,
-            option_set_id=option_set_id,
-            option_id=option_id,
-            action_type=action_type,
-            lodging_base_count=(lodging_base_counts or {}).get(option_id, 0),
-        )
-        if preference_update is not None:
-            for evidence in preference_update.emitted_evidence:
-                evidence.observed_at = occurred_at
-            session_record.preference_evidence = [
-                *session_record.preference_evidence,
-                *(evidence.to_dict() for evidence in preference_update.emitted_evidence),
-            ]
+    _record_workspace_preference_evidence(
+        session_record,
+        record=record,
+        option_set_id=option_set_id,
+        option_id=option_id,
+        action_type=action_type,
+        already_selected=already_selected,
+        activity_event_id=activity_event_id,
+        occurred_at=occurred_at,
+    )
     _append_activity_event(
         db_session,
         activity_event_id=activity_event_id,
