@@ -27,6 +27,7 @@ This test is the executable contract referenced by
 from __future__ import annotations
 
 import json
+from copy import deepcopy
 from pathlib import Path
 
 import pytest
@@ -36,6 +37,9 @@ from tests.restart_harness import (
     clear_inter_app_restart_caches,
     sequential_restart_clients,
 )
+from trip_planner.app.services import scenarios as scenarios_service
+from trip_planner.app.services import workspace as workspace_service
+from trip_planner.options import InventoryBundle
 from trip_planner.persistence.db import get_session_factory
 from trip_planner.persistence.models.activity import (
     PersistedActivityLogEvent,
@@ -394,3 +398,110 @@ def test_canonical_state_seam_persists_planner_turn_and_proposal_lifecycle(clien
 @pytest.mark.parametrize("deleted", ["planner", "proposal"])
 def test_canonical_state_seam_rejects_missing_durable_rows(client_factory, deleted):
     _exercise_seam_restart(client_factory, delete_durable=deleted)
+
+
+@pytest.mark.parametrize("conflicting_acceptance", [False, True])
+def test_canonical_state_seam_preference_evidence_restart(
+    client_factory, monkeypatch, conflicting_acceptance
+):
+    open_client, events = client_factory
+    resolve = scenarios_service.resolve_leisure_profile
+    resolutions = []
+    fixture = (
+        Path(__file__).resolve().parents[1]
+        / "fixtures/itinerary/feasibility/coherent_low_friction_route.json"
+    )
+    one_base = json.loads(fixture.read_text(encoding="utf-8"))
+    two_bases = deepcopy(one_base)
+    two_bases["bundle_id"] = "bundle:kyoto-and-osaka"
+    osaka_lodging = deepcopy(one_base["lodging_options"][0])
+    osaka_lodging.update(option_id="lodg-osaka", name="Osaka Hotel", destination_id="dest-osaka")
+    osaka_lodging["location_summary"]["destination_id"] = "dest-osaka"
+    two_bases["lodging_options"].append(osaka_lodging)
+    two_bases["composition_summary"]["component_option_ids"].append("lodg-osaka")
+    bundles = [InventoryBundle.from_dict(payload) for payload in (one_base, two_bases)]
+    monkeypatch.setattr(
+        workspace_service, "assemble_inventory_bundles_for_trip", lambda **_: bundles
+    )
+
+    def capture_resolution(profile, evidence):
+        resolved = resolve(profile, evidence)
+        resolutions.append((list(evidence), resolved.profile))
+        return resolved
+
+    monkeypatch.setattr(scenarios_service, "resolve_leisure_profile", capture_resolution)
+    with open_client() as client:
+        created = client.post(
+            "/api/trips",
+            json={
+                "title": "Kyoto short stay",
+                "mode": "leisure",
+                "trip_frame": {"duration_days": 4, "primary_regions": ["Kyoto"]},
+            },
+        )
+        assert created.status_code == 201, created.text
+        trip_id = created.json()["trip"]["trip_id"]
+        workspace_url = f"/api/workspace/{trip_id}"
+        initial = client.get(workspace_url)
+        assert initial.status_code == 200, initial.text
+        options = {
+            scenario["bundle_id"]: scenario["scenario_id"]
+            for scenario in initial.json()["scenario_search"]["scenarios"]
+        }
+        first_option = options[one_base["bundle_id"]]
+        feedback_url = f"{workspace_url}/planner/options/{first_option}/feedback"
+        baseline_evidence, baseline = resolutions[-1]
+        assert not baseline_evidence
+        assert baseline.hard_constraints.must_include_places == ["Kyoto"]
+        assert baseline.anchors["place_anchors"][0].label == "Kyoto"
+
+        accepted = client.post(feedback_url, json={"action_type": "accept"})
+        assert accepted.status_code == 200, accepted.text
+        accepted_evidence, accepted_profile = resolutions[-1]
+        assert len(accepted_evidence) == 1
+        dimension = "breadth_vs_depth"
+        assert baseline.tradeoff_dimensions[dimension].value == pytest.approx(-0.2)
+        assert accepted_profile.tradeoff_dimensions[dimension].value == pytest.approx(-0.15008)
+
+        rejected = client.post(feedback_url, json={"action_type": "reject"})
+        assert rejected.status_code == 200, rejected.text
+        assert rejected.json()["activity_log"][0]["event_kind"] == "option_rejected"
+        assert resolutions[-1] == (accepted_evidence, accepted_profile)
+
+        if conflicting_acceptance:
+            opposite_option = options[two_bases["bundle_id"]]
+            opposite = client.post(
+                f"{workspace_url}/planner/options/{opposite_option}/feedback",
+                json={"action_type": "accept"},
+            )
+            assert opposite.status_code == 200, opposite.text
+            conflicting_evidence, conflicting_profile = resolutions[-1]
+            assert conflicting_evidence[0] == accepted_evidence[0]
+            assert len(conflicting_evidence) == 2
+            assert conflicting_evidence[1].option_evidence.option_id == opposite_option
+            assert [record.signal_direction for record in conflicting_evidence] == [
+                "positive",
+                "negative",
+            ]
+            assert all(record.absolute_dimension_direction for record in conflicting_evidence)
+            assert conflicting_profile.tradeoff_dimensions[dimension].value == pytest.approx(-0.2)
+        expected_evidence, expected_profile = resolutions[-1]
+
+    clear_inter_app_restart_caches(events)
+    with open_client(reload=True) as client:
+        count_before_reload = len(resolutions)
+        reloaded = client.get(workspace_url)
+        assert reloaded.status_code == 200, reloaded.text
+        assert len(resolutions) > count_before_reload
+        reloaded_evidence, reloaded_profile = resolutions[-1]
+        assert reloaded_evidence == expected_evidence
+        assert reloaded_profile.tradeoff_dimensions[dimension].value == pytest.approx(
+            expected_profile.tradeoff_dimensions[dimension].value
+        )
+        assert reloaded_profile.hard_constraints == baseline.hard_constraints
+        assert reloaded_profile.anchors == baseline.anchors
+
+        with get_session_factory()() as db:
+            session = db.get(PersistedPlanningSessionState, f"session:{trip_id}")
+            assert session is not None
+            assert session.preference_evidence == [record.to_dict() for record in expected_evidence]

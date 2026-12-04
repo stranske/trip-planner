@@ -210,3 +210,39 @@ def build_revealed_preference_update(
         transient=transient,
         notes=notes,
     )
+
+
+def build_lodging_base_reaction_update(
+    profile: LeisurePreferenceProfile,
+    *,
+    signal_id: str,
+    option_set_id: str,
+    option_id: str,
+    action_type: str,
+    lodging_base_count: int,
+) -> RevealedPreferenceUpdate | None:
+    """Learn one tradeoff from an accepted route with known lodging bases."""
+    if action_type != "accept" or lodging_base_count < 1:
+        return None
+
+    dimension = "breadth_vs_depth"
+    bias = 1.0 if lodging_base_count == 1 else -1.0
+    update = build_revealed_preference_update(
+        profile,
+        RevealedPreferenceSignal(
+            signal_id=signal_id,
+            trip_stage="inventory_selection",
+            reaction_type="selected",
+            option_set_id=option_set_id,
+            option_id=option_id,
+            option_kind="destination_bundle",
+            signal_strength=0.8,
+            dimension_biases={dimension: bias},
+            summary=f"Traveler accepted a route with {lodging_base_count} lodging base(s).",
+        ),
+    )
+    if not update.blocked_overwrites:
+        evidence = update.emitted_evidence[0]
+        evidence.signal_direction = "positive" if bias > 0 else "negative"
+        evidence.absolute_dimension_direction = True
+    return update
