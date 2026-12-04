@@ -317,6 +317,23 @@ runs:
           echo "✅ @octokit dependencies installed"
         fi
 
+        # pr-context-graphql.js and other workflow scripts declare minimatch in
+        # package-lock.json; the @octokit-only install above does not populate it.
+        if [ -f package-lock.json ] && [ ! -f node_modules/minimatch/package.json ]; then
+          if node -e '
+            const pkg = require("./package.json");
+            const deps = { ...(pkg.dependencies || {}), ...(pkg.devDependencies || {}) };
+            const spec = deps.minimatch;
+            if (!spec || (typeof spec === "string" && spec.startsWith("file:"))) {
+              process.exit(1);
+            }
+          ' 2>/dev/null; then
+            minimatch_version=$(node -p "require('./package-lock.json').packages['node_modules/minimatch'].version")
+            echo "📦 Installing workflow script dependency minimatch@${minimatch_version}"
+            npm install --no-save --ignore-scripts "minimatch@${minimatch_version}"
+          fi
+        fi
+
         # Restore original package.json if we stripped file: deps earlier,
         # so downstream steps see an unmodified workspace.
         if [ "$STRIPPED_PKG_JSON" = "true" ] && [ -f "package.json.bak" ]; then
@@ -549,6 +566,7 @@ runs:
             octokit_rest_ready: hasModule('@octokit/rest'),
             octokit_auth_app_ready: hasModule('@octokit/auth-app'),
             lru_cache_ready: hasModule('lru-cache'),
+            minimatch_ready: hasModule('minimatch'),
           },
         };
         process.stdout.write(JSON.stringify(contract));
