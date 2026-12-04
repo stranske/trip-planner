@@ -67,7 +67,7 @@ jobs:
 
       - name: Install trip-planner backend dependencies
         working-directory: trip-planner
-        run: python -m pip install -e ".[dev]"
+        run: python -m pip install -c requirements.lock -e ".[dev]"
 
       - name: Install actionlint 1.7.10
         env:
@@ -110,7 +110,7 @@ jobs:
           python -m venv .venv
           # Contract tests import both applications in this interpreter.
           # Resolve both runtime and dev dependency sets together; fail closed.
-          .venv/bin/python -m pip install -e ".[dev]" -e "../trip-planner[dev]"
+          .venv/bin/python -m pip install -e ".[dev]" -e "../trip-planner[dev]" -c ../trip-planner/requirements.lock
           .venv/bin/python -m pip check
 
       - name: Install trip-planner frontend dependencies

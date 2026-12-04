@@ -1377,11 +1377,7 @@ def _saved_comparison_row(
         if not isinstance(refs, dict) or refs.get("itinerary_scenario_id") != resolved_id:
             continue
         return next(
-            (
-                row
-                for row in scenarios
-                if row.get("scenario_id") == saved.get("saved_scenario_id")
-            ),
+            (row for row in scenarios if row.get("scenario_id") == saved.get("saved_scenario_id")),
             None,
         )
     return None

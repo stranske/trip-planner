@@ -2798,7 +2798,9 @@ def test_workspace_reject_only_route_survives_reload(client: TestClient, action_
         for output in payload["planner_panel_state"]["outputs"]
     )
 
-    reopened = client.post(f"{url}/route-options/{option_id}/action", json={"action_type": "reopen"})
+    reopened = client.post(
+        f"{url}/route-options/{option_id}/action", json={"action_type": "reopen"}
+    )
     assert reopened.status_code == 200, reopened.text
     payload = reopened.json()
     assert payload["route_comparison"]["lead_scenario_id"] == option_id
@@ -2896,8 +2898,12 @@ def test_workspace_reject_top_ranked_route_keeps_active_lead(
         trip_id = kwargs["record"].trip_id
         return {
             "scenarios": [
-                _route_option_scenario(f"scenario:{trip_id}:1", feasible=True, recommended=True, rank=1),
-                _route_option_scenario(f"scenario:{trip_id}:2", feasible=True, recommended=False, rank=2),
+                _route_option_scenario(
+                    f"scenario:{trip_id}:1", feasible=True, recommended=True, rank=1
+                ),
+                _route_option_scenario(
+                    f"scenario:{trip_id}:2", feasible=True, recommended=False, rank=2
+                ),
             ]
         }
 
