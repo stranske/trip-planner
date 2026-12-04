@@ -2754,6 +2754,60 @@ def test_workspace_option_feedback_persists_across_reload(client: TestClient) ->
     assert actions[0].occurred_at == payload["activity_log"][0]["occurred_at"]
 
 
+@pytest.mark.parametrize(
+    "action_path",
+    ["route-options/{option_id}/action", "planner/options/{option_id}/feedback"],
+)
+def test_workspace_reject_only_route_survives_reload(client: TestClient, action_path: str) -> None:
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Kyoto revisit",
+            "summary": "Compare a measured route through Kyoto.",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 5, "primary_regions": ["Kyoto"]},
+        },
+    )
+    assert created.status_code == 201, created.text
+    url = f"/api/workspace/{created.json()['trip']['trip_id']}"
+    initial = client.get(url)
+    assert initial.status_code == 200, initial.text
+    (route,) = initial.json()["route_comparison"]["scenarios"]
+    option_id = route["route_option_id"]
+
+    rejected = client.post(
+        f"{url}/{action_path.format(option_id=option_id)}", json={"action_type": "reject"}
+    )
+    assert rejected.status_code == 200, rejected.text
+    reloaded = client.get(url)
+    assert reloaded.status_code == 200, reloaded.text
+    payload = reloaded.json()
+    comparison = payload["route_comparison"]
+    assert comparison["lead_scenario_id"] is None
+    (row,) = comparison["scenarios"]
+    assert row["route_option_id"] == option_id
+    assert row["state"] == "rejected"
+    assert row["status"] != "recommended"
+    assert row["recommended_for_selection"] is False
+    assert row["delta"] is None
+    option_set = payload["planner_panel_state"]["option_set"]
+    assert option_set["options"] == []
+    assert option_set["is_empty"] is True
+    assert not any(
+        "scenario-ranking" in output.get("tags", [])
+        for output in payload["planner_panel_state"]["outputs"]
+    )
+
+    reopened = client.post(f"{url}/route-options/{option_id}/action", json={"action_type": "reopen"})
+    assert reopened.status_code == 200, reopened.text
+    payload = reopened.json()
+    assert payload["route_comparison"]["lead_scenario_id"] == option_id
+    assert payload["planner_panel_state"]["option_set"]["is_empty"] is False
+    reopened_event, rejected_event = payload["activity_log"][:2]
+    assert reopened_event["metadata"]["action_type"] == "reopen"
+    assert rejected_event["event_kind"] == "option_rejected"
+
+
 def test_workspace_option_feedback_reuses_recent_presentation_ids(client: TestClient) -> None:
     created = client.post(
         "/api/trips",
@@ -2833,6 +2887,59 @@ def test_runtime_route_options_hold_blocked_scenarios_for_research() -> None:
     assert blocked["status"] == "blocked"
     assert blocked["state"] == "needs_research"
     assert "make_baseline" not in [action["action_type"] for action in blocked["available_actions"]]
+
+
+def test_workspace_reject_top_ranked_route_keeps_active_lead(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def search_with_two_routes(**kwargs: Any) -> dict[str, Any]:
+        trip_id = kwargs["record"].trip_id
+        return {
+            "scenarios": [
+                _route_option_scenario(f"scenario:{trip_id}:1", feasible=True, recommended=True, rank=1),
+                _route_option_scenario(f"scenario:{trip_id}:2", feasible=True, recommended=False, rank=2),
+            ]
+        }
+
+    monkeypatch.setattr(
+        workspace_service, "_build_runtime_scenario_search_for_trip", search_with_two_routes
+    )
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Compare routes for Kyoto",
+            "summary": "Exercise feedback with two measured routes.",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 5, "primary_regions": ["Kyoto"]},
+        },
+    )
+    assert created.status_code == 201, created.text
+    url = f"/api/workspace/{created.json()['trip']['trip_id']}"
+    initial = client.get(url)
+    assert initial.status_code == 200, initial.text
+    first, second = initial.json()["route_comparison"]["scenarios"]
+    action_url = f"{url}/route-options/{first['route_option_id']}/action"
+
+    rejected = client.post(action_url, json={"action_type": "reject"})
+    assert rejected.status_code == 200, rejected.text
+    comparison = rejected.json()["route_comparison"]
+    assert comparison["lead_scenario_id"] == second["scenario_id"]
+    rejected_row, active_row = comparison["scenarios"]
+    assert rejected_row["state"] == "rejected"
+    assert rejected_row["recommended_for_selection"] is False
+    assert active_row["state"] == "baseline"
+
+    reopened = client.post(action_url, json={"action_type": "reopen"})
+    assert reopened.status_code == 200, reopened.text
+    reloaded = client.get(url)
+    assert reloaded.status_code == 200, reloaded.text
+    payload = reloaded.json()
+    assert payload["route_comparison"]["lead_scenario_id"] == first["scenario_id"]
+    assert payload["route_comparison"]["scenarios"][0]["recommended_for_selection"] is True
+    assert [event["metadata"]["action_type"] for event in payload["activity_log"][:2]] == [
+        "reopen",
+        "reject",
+    ]
 
 
 def test_workspace_route_option_actions_update_comparison_and_ledger(
@@ -2996,10 +3103,10 @@ def test_workspace_activity_log_is_capped_for_persisted_trips(client: TestClient
     )
     assert created.status_code == 201
     trip_id = created.json()["trip"]["trip_id"]
+    initial = client.get(f"/api/workspace/{trip_id}")
+    assert initial.status_code == 200, initial.text
+    option_id = initial.json()["planner_panel_state"]["option_set"]["options"][0]["option_id"]
     for index in range(55):
-        option_id = client.get(f"/api/workspace/{trip_id}").json()["planner_panel_state"][
-            "option_set"
-        ]["options"][0]["option_id"]
         action_type = "save_as_fallback" if index % 2 == 0 else "reject"
         response = client.post(
             f"/api/workspace/{trip_id}/planner/options/{option_id}/feedback",

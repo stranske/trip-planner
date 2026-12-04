@@ -335,7 +335,7 @@ def _transfers_delta(scenario: dict[str, Any], lead: dict[str, Any]) -> int | No
 def _comparison_highlights(
     *,
     scenario: dict[str, Any],
-    lead: dict[str, Any],
+    lead: dict[str, Any] | None,
     route_stops: list[str] | None = None,
 ) -> list[str]:
     summary = scenario["scenario_summary"]
@@ -353,9 +353,9 @@ def _comparison_highlights(
             else f"Travel {summary['total_travel_minutes']} minutes; connections not measured."
         ),
     ]
-    if scenario["scenario_id"] == lead["scenario_id"]:
+    if lead is not None and scenario["scenario_id"] == lead["scenario_id"]:
         highlights.append("Lead scenario for the current workspace comparison set.")
-    else:
+    elif lead is not None:
         score_delta = round(float(scenario["score"]) - float(lead["score"]), 2)
         travel_delta = (
             summary["total_travel_minutes"] - lead["scenario_summary"]["total_travel_minutes"]
@@ -427,7 +427,7 @@ def _route_option_state(
     *,
     scenario_id: str,
     status: str,
-    lead_scenario_id: str,
+    lead_scenario_id: str | None,
     rejected_option_ids: set[str],
     selected_option_id: str | None,
     fallback_option_ids: set[str],
@@ -617,20 +617,19 @@ def _build_runtime_scenario_comparison(
             "source_refs": list(scenario_search.get("source_refs") or []),
         }
 
-    scenario_ids = {scenario["scenario_id"] for scenario in scenarios}
-    if selected_option_id not in scenario_ids or selected_option_id in rejected_option_ids:
+    active_scenarios = {
+        scenario["scenario_id"]: scenario
+        for scenario in scenarios
+        if scenario["scenario_id"] not in rejected_option_ids
+    }
+    if selected_option_id not in active_scenarios:
         selected_option_id = None
     lead = (
-        next(
-            (
-                scenario
-                for scenario in scenarios
-                if selected_option_id is not None and scenario["scenario_id"] == selected_option_id
-            ),
-            None,
-        )
-        or scenarios[0]
+        active_scenarios[selected_option_id]
+        if selected_option_id is not None
+        else next(iter(active_scenarios.values()), None)
     )
+    lead_id = lead["scenario_id"] if lead is not None else None
     rows = []
     for scenario in scenarios:
         summary = scenario["scenario_summary"]
@@ -638,11 +637,12 @@ def _build_runtime_scenario_comparison(
         # approved source and always wins, so it is applied here rather than being shown
         # beside a figure the planner could not produce.
         estimated_total = _apply_entered_total(summary.get("estimated_total"), entered_total)
-        status = _comparison_status_label(scenario)
+        rejected = scenario["scenario_id"] in rejected_option_ids
+        status = "rejected" if rejected else _comparison_status_label(scenario)
         state = _route_option_state(
             scenario_id=scenario["scenario_id"],
             status=status,
-            lead_scenario_id=lead["scenario_id"],
+            lead_scenario_id=lead_id,
             rejected_option_ids=rejected_option_ids,
             selected_option_id=selected_option_id,
             fallback_option_ids=fallback_option_ids,
@@ -673,8 +673,12 @@ def _build_runtime_scenario_comparison(
             "summary": summary["headline"],
             "comparison_note": (
                 "Lead route for the current workspace comparison set."
-                if scenario["scenario_id"] == lead["scenario_id"]
-                else "Alternative route preserved for direct scenario comparison."
+                if scenario["scenario_id"] == lead_id
+                else (
+                    "Rejected route kept in comparison history."
+                    if rejected
+                    else "Alternative route preserved for direct scenario comparison."
+                )
             ),
             "option_count": max(
                 1,
@@ -692,7 +696,7 @@ def _build_runtime_scenario_comparison(
                 or " -> ".join(summary.get("route_sequence") or [])
                 or "route pending"
             ),
-            "recommended_for_selection": summary["recommended_for_selection"],
+            "recommended_for_selection": not rejected and summary["recommended_for_selection"],
             "feasible": summary["feasible"],
             "metrics": {
                 "score": scenario["score"],
@@ -703,15 +707,19 @@ def _build_runtime_scenario_comparison(
             # No provider has been asked whether seats or rooms exist. Say so rather than
             # labelling every option "Ready to review" (issue 1839).
             "availability_checked": availability_checked_with_provider(scenario.get("bundle_id")),
-            "delta": {
-                "score_delta": round(float(scenario["score"]) - float(lead["score"]), 2),
-                "travel_minutes_delta": (
-                    summary["total_travel_minutes"]
-                    - lead["scenario_summary"]["total_travel_minutes"]
-                ),
-                "transfers_delta": _transfers_delta(scenario, lead),
-                "estimated_total_delta": _estimated_total_delta(scenario, lead),
-            },
+            "delta": (
+                {
+                    "score_delta": round(float(scenario["score"]) - float(lead["score"]), 2),
+                    "travel_minutes_delta": (
+                        summary["total_travel_minutes"]
+                        - lead["scenario_summary"]["total_travel_minutes"]
+                    ),
+                    "transfers_delta": _transfers_delta(scenario, lead),
+                    "estimated_total_delta": _estimated_total_delta(scenario, lead),
+                }
+                if lead is not None
+                else None
+            ),
             "highlights": _comparison_highlights(
                 scenario=scenario, lead=lead, route_stops=route_stops
             ),
@@ -742,9 +750,13 @@ def _build_runtime_scenario_comparison(
     return {
         "trip_id": trip_id,
         "title": scenario_search.get("title") or "Workspace scenario comparison",
-        "summary": (_comparison_summary(len(rows), trip_title)),
+        "summary": (
+            _comparison_summary(len(rows), trip_title)
+            if active_scenarios
+            else "All measured routes have been rejected. Reopen a route to compare it again."
+        ),
         "comparison_axes": comparison_axes,
-        "lead_scenario_id": lead["scenario_id"],
+        "lead_scenario_id": lead_id,
         "scenarios": rows,
         "source_refs": list(scenario_search.get("source_refs") or []),
     }
@@ -2023,7 +2035,7 @@ def _build_planner_option_set(
                         f"Route sequence: {' -> '.join(scenario['scenario_summary'].get('route_sequence', [])) or 'not surfaced yet'}.",
                     ],
                 }
-                for scenario in scenarios[:3]
+                for scenario in scenarios
             ],
         }
     return {
@@ -2075,12 +2087,13 @@ def _build_planner_option_set(
 
 def _build_planner_base_outputs(
     trip: dict[str, Any],
-    scenario_search: dict[str, Any],
     saved_scenarios: list[dict[str, Any]],
+    *,
+    has_measured_scenarios: bool,
+    active_scenario_count: int,
 ) -> list[dict[str, Any]]:
-    scenarios = list(scenario_search.get("scenarios", []))
     region_summary = _trip_region_summary(trip)
-    if scenarios:
+    if has_measured_scenarios:
         return [
             {
                 "output_id": f"output:{trip['trip_id']}:workspace-summary",
@@ -2091,7 +2104,11 @@ def _build_planner_base_outputs(
             {
                 "output_id": f"output:{trip['trip_id']}:scenario-count",
                 "title": "Scenario coverage",
-                "body": f"{len(scenarios)} scenario option(s) are currently available for {region_summary}.",
+                "body": (
+                    f"{active_scenario_count} scenario option(s) are currently available for {region_summary}."
+                    if active_scenario_count
+                    else "All measured routes have been rejected. Reopen a route to compare it again."
+                ),
                 "tags": ["scenarios", trip["mode"]],
             },
         ]
@@ -2156,7 +2173,8 @@ def _apply_session_feedback_to_option_set(
         }
         for option in option_set["options"]
         if option["option_id"] not in rejected_option_ids
-    ] or option_set["options"]
+    ][:3]
+    updated["is_empty"] = not updated["options"]
     return updated
 
 
@@ -2232,13 +2250,22 @@ def _build_planner_panel_state(
         _build_planner_option_set(trip, scenario_search),
         session,
     )
+    rejected_option_ids, _, _ = _session_feedback_state(session, option_set["option_set_id"])
+    active_scenarios = [
+        scenario for scenario in scenarios if scenario["scenario_id"] not in rejected_option_ids
+    ]
     mapped_decisions = _build_planner_pending_decisions(session)
-    base_outputs = _build_planner_base_outputs(trip, scenario_search, saved_scenarios)
+    base_outputs = _build_planner_base_outputs(
+        trip,
+        saved_scenarios,
+        has_measured_scenarios=bool(scenarios),
+        active_scenario_count=len(active_scenarios),
+    )
     outputs = _build_planner_activity_region_outputs(
         trip=trip,
         activity_log=activity_log,
         feasibility_summary=feasibility_summary,
-        scenario_search=scenario_search,
+        scenario_search={**scenario_search, "scenarios": active_scenarios},
         base_outputs=base_outputs,
     )
     policy_proposal_block = _build_planner_policy_proposal_block(

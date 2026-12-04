@@ -90,6 +90,7 @@ Issue `#1164` finishes the first product-polish pass on the workspace surface:
 - planner replies are grouped into stable traveler sections for next step, options considered, tradeoffs, saved notes, rejected options, open questions, decisions, and summaries
 - prompt chips help travelers start note capture, decision, checklist, route-comparison, and follow-up messages without developer phrasing
 - route and map controls keep comparison, scope, and segment behavior discoverable through concise button labels and hover titles
+- when all measured routes have been rejected, the comparison says “No active route” and keeps rejected routes available to inspect and reopen
 - raw IDs, tool traces, provider metadata, and debug payloads remain available only through diagnostics disclosures
 
 The practical rule remains the same: the workspace can translate planner state into traveler-readable sections, but diagnostics and canonical payloads stay inspectable for support without becoming primary product copy.

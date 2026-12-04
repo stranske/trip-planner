@@ -154,6 +154,13 @@ def test_submission_maps_current_saved_snapshot_to_materialized_row() -> None:
     with pytest.raises(ValueError, match="not in this trip's workspace"):
         _selected_scenario_row(workspace, "snapshot:foreign")
 
+    saved_row["state"] = "rejected"
+    workspace["route_comparison"]["lead_scenario_id"] = "saved:one"
+    assert _selected_scenario_row(workspace, None) == {"scenario_id": "other"}
+    for scenario_id in ("saved:one", "snapshot:one"):
+        with pytest.raises(ValueError, match="rejected route"):
+            _selected_scenario_row(workspace, scenario_id)
+
 
 def test_submission_implicit_selection_uses_comparison_when_saved_ref_is_stale() -> None:
     lead = {"scenario_id": "scenario:lead"}
@@ -252,13 +259,14 @@ def test_submit_without_a_policy_explains_the_missing_step(client: TestClient) -
     assert "policy" in response.text.lower()
 
 
+@pytest.mark.parametrize("reject_route", [False, True], ids=["active-route", "reopened-route"])
 def test_submit_builds_costed_proposal_not_policy_preview(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, reject_route: bool
 ) -> None:
     """Server submit must not reuse the zero-cost policy preview envelope."""
     for key, value in _focused_live_tpp_env().items():
         monkeypatch.setenv(key, value)
-    _install_focused_live_tpp_transport(monkeypatch)
+    calls = _install_focused_live_tpp_transport(monkeypatch)
 
     trip_id = _business_trip(client)
     sync_response = client.post(f"/api/workspace/{trip_id}/policy/sync", json={})
@@ -279,7 +287,38 @@ def test_submit_builds_costed_proposal_not_policy_preview(
     )
     assert price_response.status_code == 200, price_response.text
 
-    submit_response = client.post(f"/api/workspace/{trip_id}/proposal/submit", json={})
+    workspace_url = f"/api/workspace/{trip_id}"
+    submit_url = f"{workspace_url}/proposal/submit"
+    if reject_route:
+        workspace = client.get(workspace_url)
+        assert workspace.status_code == 200, workspace.text
+        (route,) = workspace.json()["route_comparison"]["scenarios"]
+        scenario_id = route["scenario_id"]
+        action_url = f"{workspace_url}/route-options/{route['route_option_id']}/action"
+        rejected = client.post(action_url, json={"action_type": "reject"})
+        assert rejected.status_code == 200, rejected.text
+        assert _selected_scenario_row(rejected.json(), None) is None
+        with pytest.raises(ValueError, match="rejected route"):
+            _selected_scenario_row(rejected.json(), scenario_id)
+
+        implicit = client.post(submit_url, json={})
+        assert implicit.status_code == 400, implicit.text
+        assert "Reopen a route" in implicit.json()["detail"]
+        explicit = client.post(submit_url, json={"scenario_id": scenario_id})
+        assert explicit.status_code == 400, explicit.text
+        assert "rejected route" in explicit.json()["detail"]
+        direct = client.put(
+            f"{workspace_url}/proposal",
+            json={"scenario_id": scenario_id, "proposal_version": "v1", "proposal": {}, "request": {}},
+        )
+        assert direct.status_code == 400, direct.text
+        assert "rejected route" in direct.json()["detail"]
+        assert not any(call["path"] == "/api/planner/proposals" for call in calls)
+
+        reopened = client.post(action_url, json={"action_type": "reopen"})
+        assert reopened.status_code == 200, reopened.text
+
+    submit_response = client.post(submit_url, json={})
     assert submit_response.status_code == 200, submit_response.text
     proposal_state = submit_response.json()["proposal_state"]
     proposal_payload = proposal_state["proposal"]
@@ -287,6 +326,7 @@ def test_submit_builds_costed_proposal_not_policy_preview(
     assert proposal_payload["proposal_id"] == f"proposal:{trip_id}"
     assert "proposal-preview" not in proposal_payload["proposal_id"]
     assert proposal_payload["cost_summary"]["total_estimated_cost"] == 620.0
+    assert sum(call["path"] == "/api/planner/proposals" for call in calls) == 1
 
 
 def _focused_live_tpp_env() -> dict[str, str]:

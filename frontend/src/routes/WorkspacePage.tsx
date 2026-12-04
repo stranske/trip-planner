@@ -357,15 +357,25 @@ function resolveActiveScenario(workspace: WorkspaceData) {
     (version) => version.version_id === savedScenario.current_version_id
   );
   const itineraryScenarioId = activeVersion?.snapshot_refs.itinerary_scenario_id;
+  const comparison = resolveRouteComparison(workspace);
+  const rejectedIds = new Set(
+    comparison.scenarios.filter((scenario) => scenario.state === "rejected")
+      .map((scenario) => scenario.scenario_id)
+  );
+  const eligibleScenarios = workspace.scenario_search.scenarios.filter(
+    (scenario) => !rejectedIds.has(scenario.scenario_id)
+  );
 
-  const matchedScenario = workspace.scenario_search.scenarios.find(
+  const matchedScenario = eligibleScenarios.find(
     (scenario) => scenario.scenario_id === itineraryScenarioId
   );
 
   return {
     savedScenario,
     activeVersion,
-    scenario: matchedScenario ?? workspace.scenario_search.scenarios[0] ?? null,
+    scenario: matchedScenario ??
+      eligibleScenarios.find((scenario) => scenario.scenario_id === comparison.lead_scenario_id) ??
+      eligibleScenarios[0] ?? null,
   };
 }
 
@@ -1473,7 +1483,7 @@ function WorkspacePageContent({
     routeComparison.scenarios.find(
       (scenario) => scenario.scenario_id === (selectedScenarioId ?? activeScenario.scenario?.scenario_id)
     ) ??
-    routeComparison.scenarios[0] ??
+    routeComparison.scenarios.find((scenario) => scenario.scenario_id === routeComparison.lead_scenario_id) ??
     null;
   const timelineRouteSequence =
     selectedRuntimeScenario?.route_sequence ??
@@ -1532,7 +1542,9 @@ function WorkspacePageContent({
     currentWorkspace.proposal_state?.proposal_state_id ?? "no-proposal",
     Object.keys(workspaceDebugSections).sort().join("|"),
   ].join(":");
-  const routeTradeoffCards = routeComparison.scenarios.map((scenario) => {
+  const activeRouteScenarios = routeComparison.scenarios.filter((scenario) => scenario.state !== "rejected");
+  const allRoutesRejected = routeComparison.scenarios.length > 0 && activeRouteScenarios.length === 0;
+  const routeTradeoffCards = activeRouteScenarios.map((scenario) => {
     const reviewMetrics = buildScenarioReviewMetrics(currentWorkspace, scenario, panelVisibility);
 
     return {
@@ -1639,6 +1651,9 @@ function WorkspacePageContent({
         decisionId
       );
       setCurrentWorkspace(nextWorkspace);
+      if (actionType === "reject" && selectedScenarioId === optionId) {
+        setSelectedScenarioId(resolveMapScenarioId(nextWorkspace));
+      }
     } catch (error) {
       setPlannerError(error instanceof Error ? error.message : "Planner feedback update failed.");
     } finally {
@@ -2852,7 +2867,9 @@ function WorkspacePageContent({
               showPolicyPosture={panelVisibility.showPolicyPosture}
               scenarios={routeTradeoffCards}
               emptyMessage={
-                currentWorkspace.runtime_state.status === "partial"
+                allRoutesRejected
+                  ? "All measured routes have been rejected."
+                  : currentWorkspace.runtime_state.status === "partial"
                   ? "Add a little more trip detail before route comparison can start."
                   : // Say what stopped it, e.g. a destination the planner could not locate.
                     (currentWorkspace.runtime_state.status === "empty" &&
@@ -2861,21 +2878,23 @@ function WorkspacePageContent({
               }
             />
 
-            {/* One comparison leads: the route cards above. The detail table and the route
-                actions render the same options again, so they sit behind one disclosure,
-                open only when there is more than one route to weigh (issue 1844). */}
+            {/* Open the detail view for multiple routes or when the traveler needs to reopen one. */}
             {routeComparison.scenarios.length > 0 ? (
               <details
                 className="compare-detail-disclosure"
                 data-testid="compare-detail-disclosure"
-                open={routeComparison.scenarios.length > 1}
+                open={allRoutesRejected || routeComparison.scenarios.length > 1}
               >
-                <summary>Compare in detail, and keep or reject a route</summary>
+                <summary>
+                  {allRoutesRejected ? "Rejected route history" : "Compare in detail, and keep or reject a route"}
+                </summary>
                 <ScenarioComparison
                   comparison={routeComparison}
                   savedScenarios={currentWorkspace.saved_scenarios}
                   selectedScenarioId={selectedScenarioId}
                   onSelectScenario={handleScenarioSelection}
+                  onReopenRoute={(optionId) => void handleRouteOptionAction(optionId, "reopen")}
+                  reopenDisabled={Boolean(routeOptionBusyLabel)}
                 />
 
                 <RouteOptionWorkbench

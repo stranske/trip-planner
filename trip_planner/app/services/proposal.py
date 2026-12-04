@@ -77,6 +77,10 @@ class WorkspacePolicyMissingForSubmissionError(ValueError):
     """The trip must have a synced policy before proposal submission."""
 
 
+class WorkspaceProposalRouteUnavailableError(ValueError):
+    """The requested route, or every measured route, has been rejected."""
+
+
 class WorkspaceProposalHandoffNotReadyError(ValueError):
     """The saved proposal does not yet have a verdict-bound portal handoff."""
 
@@ -1305,13 +1309,7 @@ def _validate_persisted_scenario_id(
     raise ValueError("Selected scenario is not in this trip's workspace.")
 
 
-def _resolve_submission_scenario_id(
-    workspace: dict[str, Any],
-    scenario_id: str | None,
-) -> str | None:
-    if scenario_id:
-        return scenario_id
-
+def _preferred_saved_scenario_id(workspace: dict[str, Any]) -> str | None:
     saved_scenarios = workspace.get("saved_scenarios")
     if isinstance(saved_scenarios, list) and saved_scenarios:
         session = workspace.get("session")
@@ -1346,20 +1344,11 @@ def _resolve_submission_scenario_id(
                         if itinerary_id:
                             return str(itinerary_id)
 
-    comparison = _route_comparison(workspace)
-    lead_scenario_id = comparison.get("lead_scenario_id")
-    if lead_scenario_id:
-        return str(lead_scenario_id)
-    scenarios = comparison.get("scenarios")
-    if isinstance(scenarios, list) and scenarios:
-        first = scenarios[0]
-        if isinstance(first, dict) and first.get("scenario_id"):
-            return str(first["scenario_id"])
     return None
 
 
 def _saved_comparison_row(
-    workspace: dict[str, Any], scenarios: list[Any], resolved_id: str
+    workspace: dict[str, Any], scenarios: list[dict[str, Any]], resolved_id: str
 ) -> dict[str, Any] | None:
     saved_scenarios = workspace.get("saved_scenarios")
     if not isinstance(saved_scenarios, list):
@@ -1391,51 +1380,67 @@ def _saved_comparison_row(
             (
                 row
                 for row in scenarios
-                if isinstance(row, dict)
-                and row.get("scenario_id") == saved.get("saved_scenario_id")
+                if row.get("scenario_id") == saved.get("saved_scenario_id")
             ),
             None,
         )
     return None
 
 
+def _submission_comparison_rows(comparison: dict[str, Any]) -> list[dict[str, Any]]:
+    rows = comparison.get("scenarios")
+    return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
+
+
+def _submission_comparison_row(
+    workspace: dict[str, Any],
+    rows: list[dict[str, Any]],
+    scenario_id: str | None,
+    *,
+    explicit: bool,
+) -> dict[str, Any] | None:
+    if not scenario_id:
+        return None
+    row = next((row for row in rows if row.get("scenario_id") == scenario_id), None)
+    if row is None:
+        row = _saved_comparison_row(workspace, rows, scenario_id)
+    if explicit and row is not None and row.get("state") == "rejected":
+        raise WorkspaceProposalRouteUnavailableError(
+            "Reopen the rejected route before submitting for approval."
+        )
+    return row
+
+
+def _require_submission_route(rows: list[dict[str, Any]]) -> None:
+    if rows and all(row.get("state") == "rejected" for row in rows):
+        raise WorkspaceProposalRouteUnavailableError(
+            "All measured routes have been rejected. Reopen a route before submitting for approval."
+        )
+
+
 def _selected_scenario_row(
     workspace: dict[str, Any],
     scenario_id: str | None,
 ) -> dict[str, Any] | None:
-    resolved_id = _resolve_submission_scenario_id(workspace, scenario_id)
     comparison = _route_comparison(workspace)
-    scenarios = comparison.get("scenarios")
-    if not isinstance(scenarios, list) or not scenarios:
+    rows = _submission_comparison_rows(comparison)
+    if not rows:
         return None
-    if resolved_id:
-        direct = next(
-            (
-                row
-                for row in scenarios
-                if isinstance(row, dict) and row.get("scenario_id") == resolved_id
-            ),
-            None,
-        )
-        if direct is not None:
-            return direct
-        saved_row = _saved_comparison_row(workspace, scenarios, resolved_id)
-        if saved_row is not None:
-            return saved_row
-        if scenario_id is not None:
-            raise ValueError("Selected scenario is not in this trip's workspace.")
-        lead_id = comparison.get("lead_scenario_id")
-        lead = next(
-            (
-                row
-                for row in scenarios
-                if isinstance(row, dict) and row.get("scenario_id") == lead_id
-            ),
-            None,
-        )
-        if lead is not None:
-            return lead
-    return next((row for row in scenarios if isinstance(row, dict)), None)
+    preferred = _submission_comparison_row(
+        workspace,
+        rows,
+        scenario_id if scenario_id is not None else _preferred_saved_scenario_id(workspace),
+        explicit=scenario_id is not None,
+    )
+    if preferred is not None and preferred.get("state") != "rejected":
+        return preferred
+    if scenario_id is not None:
+        raise ValueError("Selected scenario is not in this trip's workspace.")
+    eligible = [row for row in rows if row.get("state") != "rejected"]
+    if not eligible:
+        return None
+    lead_id = comparison.get("lead_scenario_id")
+    return next((row for row in eligible if row.get("scenario_id") == lead_id), eligible[0])
 
 
 def _policy_context_from_workspace(workspace: dict[str, Any]) -> tuple[str, str]:
@@ -1566,8 +1571,10 @@ def build_workspace_submission_proposal(
 
     organization_id, constraint_set_id = _policy_context_from_workspace(workspace)
     scenario_row = _selected_scenario_row(workspace, scenario_id)
-    if scenario_row is None and scenario_id is not None:
-        raise ValueError("Selected scenario is not in this trip's workspace.")
+    if scenario_row is None:
+        _require_submission_route(_submission_comparison_rows(_route_comparison(workspace)))
+        if scenario_id is not None:
+            raise ValueError("Selected scenario is not in this trip's workspace.")
     # The proposal is priced from what the traveller entered, not from a route, so a trip
     # the planner could not map (no scenario) can still go to the policy check (issue 1827).
     resolved_scenario_id = str(
@@ -1820,6 +1827,9 @@ def save_workspace_proposal_submission(
     workspace = get_workspace_payload(db_session, user=user, trip_id=trip_id, include_debug=True)
     if workspace is None:
         raise WorkspaceProposalNotFoundError(f"Trip '{trip_id}' was not found.")
+    rows = _submission_comparison_rows(_route_comparison(workspace))
+    _submission_comparison_row(workspace, rows, scenario_id, explicit=True)
+    _require_submission_route(rows)
     scenario_id = _validate_persisted_scenario_id(workspace, scenario_id)
 
     proposal = TripPlanProposal.from_dict(proposal_payload)

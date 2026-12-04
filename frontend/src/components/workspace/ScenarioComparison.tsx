@@ -29,22 +29,22 @@ function formatMetricValue(
 
 function formatScenarioDelta(
   axisKey: string,
-  scenario: ComparisonScenario
+  delta: NonNullable<ComparisonScenario["delta"]>
 ): string {
   if (axisKey === "score") {
-    return `${scenario.delta.score_delta >= 0 ? "+" : ""}${scenario.delta.score_delta.toFixed(2)}`;
+    return `${delta.score_delta >= 0 ? "+" : ""}${delta.score_delta.toFixed(2)}`;
   }
   if (axisKey === "travel_minutes") {
-    return `${scenario.delta.travel_minutes_delta >= 0 ? "+" : ""}${scenario.delta.travel_minutes_delta} min`;
+    return `${delta.travel_minutes_delta >= 0 ? "+" : ""}${delta.travel_minutes_delta} min`;
   }
   if (axisKey === "transfers") {
-    return formatTransferDelta(scenario.delta.transfers_delta);
+    return formatTransferDelta(delta.transfers_delta);
   }
   if (axisKey === "estimated_total") {
-    if (scenario.delta.estimated_total_delta == null) {
+    if (delta.estimated_total_delta == null) {
       return "Pending";
     }
-    return `${scenario.delta.estimated_total_delta >= 0 ? "+" : ""}${scenario.delta.estimated_total_delta.toFixed(0)}`;
+    return `${delta.estimated_total_delta >= 0 ? "+" : ""}${delta.estimated_total_delta.toFixed(0)}`;
   }
   return "0";
 }
@@ -76,16 +76,20 @@ export function ScenarioComparison({
   savedScenarios,
   selectedScenarioId,
   onSelectScenario,
+  onReopenRoute,
+  reopenDisabled = false,
 }: {
   comparison: RuntimeScenarioComparison;
   savedScenarios: SavedScenarioRecord[];
   selectedScenarioId: string | null;
   onSelectScenario: (scenarioId: string) => void;
+  onReopenRoute: (optionId: string) => void;
+  reopenDisabled?: boolean;
 }) {
   const leadScenario =
-    comparison.scenarios.find((scenario) => scenario.scenario_id === comparison.lead_scenario_id) ??
-    comparison.scenarios[0] ??
-    null;
+    comparison.scenarios.find(
+      (scenario) => scenario.state !== "rejected" && scenario.scenario_id === comparison.lead_scenario_id
+    ) ?? null;
   const selectedScenario =
     comparison.scenarios.find((scenario) => scenario.scenario_id === selectedScenarioId) ??
     leadScenario;
@@ -118,8 +122,8 @@ export function ScenarioComparison({
   return (
     <section className="status-card">
       <p className="status-label">Scenario comparison</p>
-      <h2>{comparison.title}</h2>
-      <p>{comparison.summary}</p>
+      <h2>{leadScenario ? comparison.title : "No active route"}</h2>
+      <p>{leadScenario ? comparison.summary : "Reopen a rejected route to compare it again."}</p>
       <div className="map-scenario-toggle" aria-label="Saved scenario comparison choices">
         {comparison.scenarios.map((scenario) => (
           <button
@@ -138,6 +142,7 @@ export function ScenarioComparison({
       <div className="scenario-stack">
         {comparedScenarios.map((scenario) => {
           const savedScenarioDetails = findSavedScenarioDetails(savedScenarios, scenario.scenario_id);
+          const rejected = scenario.state === "rejected";
           return (
             <article
               key={scenario.scenario_id}
@@ -146,9 +151,11 @@ export function ScenarioComparison({
               }`}
             >
               <p className="scenario-kicker">
-                {scenario.scenario_id === leadScenario?.scenario_id
-                  ? "baseline"
-                  : savedScenarioDetails?.label ?? scenario.status}
+                {rejected
+                  ? "rejected"
+                  : scenario.scenario_id === leadScenario?.scenario_id
+                    ? "baseline"
+                    : savedScenarioDetails?.label ?? scenario.status}
               </p>
               <h3>{savedScenarioDetails?.title ?? scenario.title}</h3>
               <p>{savedScenarioDetails?.summary ?? scenario.summary}</p>
@@ -167,6 +174,16 @@ export function ScenarioComparison({
                   <dd>{formatMetricValue("estimated_total", scenario)}</dd>
                 </div>
               </dl>
+              {rejected ? (
+                <button
+                  type="button"
+                  className="map-toggle-chip"
+                  disabled={reopenDisabled}
+                  onClick={() => onReopenRoute(scenario.route_option_id ?? scenario.scenario_id)}
+                >
+                  Reopen {scenario.title}
+                </button>
+              ) : null}
             </article>
           );
         })}
@@ -178,7 +195,11 @@ export function ScenarioComparison({
             {comparedScenarios.map((scenario) => (
               <p key={`${axis.key}-${scenario.scenario_id}`}>
                 {scenario.title}: {formatMetricValue(axis.key, scenario)}
-                {scenario.scenario_id === leadScenario?.scenario_id ? " (lead)" : ` (${formatScenarioDelta(axis.key, scenario)} vs lead)`}
+                {scenario.scenario_id === leadScenario?.scenario_id
+                  ? " (lead)"
+                  : leadScenario && scenario.delta
+                    ? ` (${formatScenarioDelta(axis.key, scenario.delta)} vs lead)`
+                    : null}
               </p>
             ))}
           </article>
