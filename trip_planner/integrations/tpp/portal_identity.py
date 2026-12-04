@@ -61,7 +61,7 @@ def configured_portal_client() -> OwnerPortalReceiptClient | None:
             if shared and identity.authorization == f"Bearer {shared}":
                 raise ValueError("shared service token forbidden")
             return identity
-        except OSError, ValueError, KeyError, TypeError, AttributeError:
+        except (OSError, ValueError, KeyError, TypeError, AttributeError):
             raise TPPConfigurationError("Individual portal identity is unavailable.") from None
         finally:
             if descriptor is not None:

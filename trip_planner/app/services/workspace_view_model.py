@@ -170,7 +170,7 @@ _Step = tuple[str, str, str, str, bool, str]
 def _priced_count(entered_prices: Any) -> int:
     try:
         return int(_dict(entered_prices).get("priced_component_count") or 0)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return 0
 
 

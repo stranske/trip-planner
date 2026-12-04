@@ -89,7 +89,7 @@ def refresh_workspace_portal_receipt(
                 observation_status = "current"
         except PortalReceiptReadError as failure:
             observation_status = failure.observation_status
-        except TPPTransportError, ValidationError:
+        except (TPPTransportError, ValidationError):
             observation_status = "unavailable"
 
     updated = {**stored, "receipt_status": observation_status}

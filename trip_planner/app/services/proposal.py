@@ -2420,7 +2420,7 @@ def refresh_workspace_proposal_status(
                 proposal_version=existing.proposal_version,
                 scenario_id=existing.scenario_id,
             )
-        except EvaluationResultIngestionError, TPPTransportError, ValueError:
+        except (EvaluationResultIngestionError, TPPTransportError, ValueError):
             # No verdict yet is the normal answer while evaluation runs: keep the polled
             # status, and do not record it as a failure.
             db_session.rollback()

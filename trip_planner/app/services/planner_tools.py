@@ -236,7 +236,7 @@ def _source_record_from_payload(payload: Any) -> SourceRecord | None:
                 "quality_summary": QualityValueFitSummary(**quality_payload),
             }
         )
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
 
 
@@ -451,7 +451,7 @@ def _commerciality_preference_from_runtime_state(runtime_state: dict[str, Any]) 
     try:
         preference = float(raw_preference)
         require_probability(preference, "runtime_state.commerciality_preference")
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
     return preference
 
@@ -465,7 +465,7 @@ def _probability_from_payload(payload: dict[str, Any], *field_names: str) -> flo
             probability = float(value)
             require_probability(probability, field_name)
             return probability
-        except TypeError, ValueError:
+        except (TypeError, ValueError):
             continue
     return None
 
@@ -559,7 +559,7 @@ def _menu_stop_from_activity(
     raw_visit_minutes = timing.get("duration_minutes")
     try:
         visit_minutes = 0 if raw_visit_minutes is None else int(raw_visit_minutes)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         return None
     if not option_id or not name or visit_minutes <= 0:
         return None
@@ -573,7 +573,7 @@ def _menu_stop_from_activity(
     raw_detour = detour_minutes_by_stop.get(option_id, 0)
     try:
         detour_minutes = max(0, int(raw_detour))
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         detour_minutes = 0
     category = activity.get("category") or {}
     primary_category = str(category.get("primary") or activity.get("activity_kind") or "activity")
@@ -641,7 +641,7 @@ def _planner_menu_digest(menu: Any, *, limit: int) -> list[dict[str, Any]]:
 def _bounded_menu_limit(value: Any) -> int:
     try:
         parsed = int(value or 12)
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         parsed = 12
     return max(1, min(12, parsed))
 
@@ -671,20 +671,20 @@ def _build_daily_menu(
     try:
         mix_target = 0.5 if commercial_target is None else float(commercial_target)
         require_probability(mix_target, "commercial_target")
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         mix_target = 0.5
     try:
         tolerance = float(arguments.get("tolerance", 0.15))
         require_probability(tolerance, "tolerance")
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         tolerance = 0.15
     try:
         time_budget_minutes = int(arguments.get("time_budget_minutes", 360))
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         time_budget_minutes = 360
     try:
         day_index = int(arguments.get("day_index", 0))
-    except TypeError, ValueError:
+    except (TypeError, ValueError):
         day_index = 0
     menu = assemble_daily_menu(
         trip_id,

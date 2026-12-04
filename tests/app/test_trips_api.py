@@ -139,3 +139,68 @@ def test_deleting_a_trip_removes_its_prices(client: TestClient) -> None:
 
     with get_session_factory()() as session:
         assert session.query(PersistedTripPrice).filter_by(trip_id=trip_id).count() == 0
+
+
+def test_date_validation_rejects_malformed_dates_with_byte_identical_persistence(
+    client: TestClient,
+) -> None:
+    """Date regression: invalid dates are rejected, persisted state is unchanged."""
+    trip_id = _create(client)
+    seed_policy(client, trip_id)
+    client.put(f"/api/workspace/{trip_id}/prices", json={"component": "lodging", "amount": 400.0})
+    submitted = client.post(f"/api/workspace/{trip_id}/proposal/submit", json={})
+    assert submitted.status_code == 200, submitted.text
+
+    # Snapshot the persisted trip, saved proposal, and verdict bytes
+    trip_before = bytes(client.get(f"/api/trips/{trip_id}").text, encoding="utf-8")
+    workspace_before = bytes(
+        client.get(f"/api/workspace/{trip_id}").text, encoding="utf-8"
+    )
+
+    # Submit an invalid date PATCH (not ISO format)
+    invalid_date_patch = client.patch(
+        f"/api/trips/{trip_id}",
+        json={"trip_frame": {"start_date": "not-a-date"}},
+    )
+    assert invalid_date_patch.status_code == 422
+    assert "start_date" in invalid_date_patch.text
+
+    # Compare all three byte-for-byte after rejection
+    trip_after = bytes(client.get(f"/api/trips/{trip_id}").text, encoding="utf-8")
+    workspace_after = bytes(
+        client.get(f"/api/workspace/{trip_id}").text, encoding="utf-8"
+    )
+    assert trip_after == trip_before, "Trip was modified despite validation failure"
+    assert (
+        workspace_after == workspace_before
+    ), "Workspace was modified despite validation failure"
+
+
+def test_date_validation_rejects_nonexistent_dates(client: TestClient) -> None:
+    """Nonexistent dates like 2026-02-30 are rejected with 422."""
+    response = client.post(
+        "/api/trips",
+        json={
+            "title": "Invalid date trip",
+            "summary": "Test",
+            "mode": "business",
+            "trip_frame": {"start_date": "2026-02-30", "duration_days": 1},
+        },
+    )
+    assert response.status_code == 422
+    assert "start_date" in response.text
+
+
+def test_date_validation_accepts_valid_iso_dates(client: TestClient) -> None:
+    """Valid ISO dates (YYYY-MM-DD) are accepted."""
+    response = client.post(
+        "/api/trips",
+        json={
+            "title": "Valid date trip",
+            "summary": "Test",
+            "mode": "business",
+            "trip_frame": {"start_date": "2026-12-25", "duration_days": 1},
+        },
+    )
+    assert response.status_code == 201
+    assert response.json()["trip"]["trip_frame"]["start_date"] == "2026-12-25"

@@ -631,9 +631,23 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
         for region in self.primary_regions:
             self._geo_payload(region)
 
+    def _has_malformed_date(self) -> bool:
+        """Check if start_date or end_date are malformed ISO dates."""
+        for date_str in (self.start_date, self.end_date):
+            if date_str:
+                try:
+                    date.fromisoformat(date_str)
+                except ValueError:
+                    return True
+        return False
+
     def _trip_timestamp(self, *, hour: int, minute: int = 0, add_minutes: int = 0) -> str:
         trip_date = self.start_date or self.end_date or "1970-01-01"
-        base = datetime.fromisoformat(f"{trip_date}T{hour:02d}:{minute:02d}:00").replace(tzinfo=UTC)
+        try:
+            base = datetime.fromisoformat(f"{trip_date}T{hour:02d}:{minute:02d}:00").replace(tzinfo=UTC)
+        except ValueError:
+            # Malformed persisted date: fall back to epoch
+            base = datetime(1970, 1, 1, hour, minute, tzinfo=UTC)
         if add_minutes:
             base += timedelta(minutes=add_minutes)
         return base.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -1109,6 +1123,19 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
                     details={"trip_id": self.trip_id, "trip_mode": self.trip_mode},
                 )
             )
+        if self._has_malformed_date():
+            issues.append(
+                AdapterIssue(
+                    issue_id=f"issue:{self.trip_id}:inventory-malformed-date",
+                    stage="availability",
+                    severity="warning",
+                    code="malformed_inventory_date",
+                    message=(
+                        "A persisted date field is malformed. Workspace reads continue to work, but the date-dependent features use a fallback."
+                    ),
+                    details={"trip_id": self.trip_id, "trip_mode": self.trip_mode},
+                )
+            )
         bundle_payload: dict[str, Any] | None = None
         if not missing_primary_regions and not missing_duration:
             try:
@@ -1441,6 +1468,10 @@ def build_inventory_summary_payload(
             notes = [
                 "Persisted workspace reads no longer assemble inventory from fixtures, so runtime inventory will stay empty until a live adapter is wired in."
             ]
+        elif issue.code == "malformed_inventory_date":
+            notes = [
+                "A persisted date field is malformed. Workspace reads continue to work, but the date-dependent features use a fallback."
+            ]
         else:
             notes = [
                 "No adapter-backed inventory input is available for this persisted trip yet, so the workspace remains available with an empty bundle set."
@@ -1457,7 +1488,7 @@ def build_inventory_summary_payload(
             "title": "Runtime inventory is ready",
             "summary": "Persisted trip context is rich enough to assemble comparison-ready inventory bundles.",
             "commerciality_preference": 0.5,
-            "issues": [],
+            "issues": runtime_issues,
         }
     elif assembly_input is not None and assembly_input.snapshot.issues:
         issue = assembly_input.snapshot.issues[0]
@@ -1486,6 +1517,13 @@ def build_inventory_summary_payload(
                 "status": "empty",
                 "title": "Runtime inventory is waiting on a live adapter",
                 "summary": "The main workspace no longer falls back to bundled fixture inventory for persisted trips.",
+                "issues": runtime_issues,
+            }
+        elif issue.code == "malformed_inventory_date":
+            runtime_state = {
+                "status": "partial",
+                "title": "Runtime inventory has a malformed date",
+                "summary": "A date field in the persisted trip is malformed. Workspace reads continue to work.",
                 "issues": runtime_issues,
             }
         else:

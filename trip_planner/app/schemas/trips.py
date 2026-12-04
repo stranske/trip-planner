@@ -2,14 +2,26 @@
 
 from __future__ import annotations
 
+from datetime import date
 from typing import Literal, cast
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from trip_planner.contracts.trip import TRAVELER_PARTY_KINDS
 
 TravelerPartyKind = Literal["solo", "pair", "family", "friends", "team"]
 DEFAULT_TRAVELER_PARTY_KIND = cast(TravelerPartyKind, TRAVELER_PARTY_KINDS[0])
+
+
+def _validate_iso_date(value: str | None) -> str | None:
+    """Validate that a string is a valid ISO date (YYYY-MM-DD)."""
+    if value is None:
+        return None
+    try:
+        date.fromisoformat(value)
+        return value
+    except ValueError:
+        raise ValueError(f"Invalid ISO date format: {value!r}. Expected YYYY-MM-DD.")
 
 
 class _StrictRequest(BaseModel):
@@ -37,6 +49,11 @@ class TripFrameRequest(_StrictRequest):
     primary_regions: list[str] = Field(default_factory=list, max_length=8)
     traveler_party: TravelerPartyRequest = Field(default_factory=TravelerPartyRequest)
 
+    @field_validator("start_date", "end_date")
+    @classmethod
+    def _validate_dates(cls, value: str | None) -> str | None:
+        return _validate_iso_date(value)
+
 
 class CreateTripRequest(_StrictRequest):
     title: str = Field(min_length=1, max_length=160)
@@ -54,6 +71,11 @@ class TripFramePatch(_StrictRequest):
     duration_days: int | None = Field(default=None, ge=1, le=365)
     primary_regions: list[str] | None = Field(default=None, max_length=8)
     traveler_party: TravelerPartyRequest | None = None
+
+    @field_validator("start_date", "end_date")
+    @classmethod
+    def _validate_dates(cls, value: str | None) -> str | None:
+        return _validate_iso_date(value)
 
 
 class UpdateTripRequest(_StrictRequest):
