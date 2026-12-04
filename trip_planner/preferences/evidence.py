@@ -262,5 +262,33 @@ class PreferenceEvidence:
 
         validate_evidence_support(self)
 
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> PreferenceEvidence:
+        option_evidence = payload.get("option_evidence")
+        return cls(
+            id=payload["id"],
+            evidence_type=payload["evidence_type"],
+            source_type=payload["source_type"],
+            affected_dimensions=list(payload.get("affected_dimensions", [])),
+            affected_hybrid_factors=list(payload.get("affected_hybrid_factors", [])),
+            anchor_groups=list(payload.get("anchor_groups", [])),
+            signal_direction=payload.get("signal_direction", "positive"),
+            confidence_hint=payload.get(
+                "confidence_hint",
+                baseline_confidence_hint(
+                    evidence_type=payload["evidence_type"],
+                    source_type=payload["source_type"],
+                ),
+            ),
+            salience_hint=payload.get("salience_hint", 0.5),
+            observed_at=payload.get("observed_at"),
+            sequence=payload.get("sequence"),
+            note=payload.get("note", ""),
+            option_evidence=OptionEvidence(**option_evidence) if option_evidence else None,
+            contradictions=[
+                ContradictionMarker(**item) for item in payload.get("contradictions", [])
+            ],
+        )
+
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)
