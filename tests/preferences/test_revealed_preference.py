@@ -8,6 +8,7 @@ from tests.preferences.fixture_corpus import load_fixture_corpus
 from trip_planner.app.services.scenarios import _runtime_leisure_profile
 from trip_planner.itinerary import derive_itinerary_objectives
 from trip_planner.options import InventoryBundle
+from trip_planner.preferences.evidence import PreferenceEvidence
 from trip_planner.preferences.models import Anchor
 from trip_planner.preferences.resolution import resolve_leisure_profile
 from trip_planner.preferences.revealed_preference import (
@@ -182,6 +183,43 @@ def test_lodging_base_selection_changes_resolved_value_and_route_coherence_score
     assert coherence_impact(after, after_objectives) - coherence_impact(
         before, before_objectives
     ) == pytest.approx(0.0048)
+
+
+@pytest.mark.parametrize("duration_days", [4, 5])
+@pytest.mark.parametrize(
+    ("base_count", "direction", "delta"),
+    [(1, "positive", 0.04992), (2, "negative", -0.04992)],
+)
+def test_lodging_base_evidence_keeps_its_direction_after_duration_change(
+    duration_days, base_count, direction, delta
+) -> None:
+    profile = _runtime_leisure_profile(
+        primary_regions=("Kyoto",), duration_days=duration_days, traveler_party_kind=None
+    )
+    update = build_lodging_base_reaction_update(
+        profile,
+        signal_id="controlled-choice",
+        option_set_id="controlled-options",
+        option_id="controlled-route",
+        action_type="accept",
+        lodging_base_count=base_count,
+    )
+    assert update is not None
+    (evidence,) = update.emitted_evidence
+    replayed = PreferenceEvidence.from_dict(evidence.to_dict())
+    assert replayed.absolute_dimension_direction
+    assert replayed.signal_direction == direction
+
+    dimension = "breadth_vs_depth"
+    for days in (duration_days, 9 - duration_days):
+        replay_profile = _runtime_leisure_profile(
+            primary_regions=("Kyoto",), duration_days=days, traveler_party_kind=None
+        )
+        before = resolve_leisure_profile(replay_profile, []).profile
+        after = resolve_leisure_profile(replay_profile, [replayed]).profile
+        assert after.tradeoff_dimensions[dimension].value == pytest.approx(
+            before.tradeoff_dimensions[dimension].value + delta
+        )
 
 
 @pytest.mark.parametrize(

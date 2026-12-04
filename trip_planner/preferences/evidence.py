@@ -215,6 +215,8 @@ class PreferenceEvidence:
     note: str = ""
     option_evidence: OptionEvidence | None = None
     contradictions: list[ContradictionMarker] = field(default_factory=list)
+    # Positive and negative can refer to fixed dimension poles instead of the seed.
+    absolute_dimension_direction: bool = False
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -288,6 +290,7 @@ class PreferenceEvidence:
             contradictions=[
                 ContradictionMarker(**item) for item in payload.get("contradictions", [])
             ],
+            absolute_dimension_direction=payload.get("absolute_dimension_direction", False),
         )
 
     def to_dict(self) -> dict[str, Any]:

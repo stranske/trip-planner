@@ -241,8 +241,8 @@ def build_lodging_base_reaction_update(
             summary=f"Traveler accepted a route with {lodging_base_count} lodging base(s).",
         ),
     )
-    # The resolver interprets direction relative to the seed. An opposing
-    # selection weakens its magnitude, subject to the builder's stable-preference protection.
-    if not update.blocked_overwrites and profile.tradeoff_dimensions[dimension].value * bias < 0:
-        update.emitted_evidence[0].signal_direction = "negative"
+    if not update.blocked_overwrites:
+        evidence = update.emitted_evidence[0]
+        evidence.signal_direction = "positive" if bias > 0 else "negative"
+        evidence.absolute_dimension_direction = True
     return update
