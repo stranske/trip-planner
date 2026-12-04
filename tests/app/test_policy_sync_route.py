@@ -125,14 +125,15 @@ def test_submission_rejects_scenario_outside_trip_workspace() -> None:
 
 def test_submission_maps_current_saved_snapshot_to_materialized_row() -> None:
     saved_row = {"scenario_id": "saved:one", "title": "Saved itinerary"}
+    comparison = {
+        "lead_scenario_id": "other",
+        "scenarios": [
+            {"scenario_id": "other"},
+            saved_row,
+        ],
+    }
     workspace = {
-        "route_comparison": {
-            "lead_scenario_id": "other",
-            "scenarios": [
-                {"scenario_id": "other"},
-                saved_row,
-            ],
-        },
+        "route_comparison": comparison,
         "session": {"current_saved_scenario_id": "saved:one"},
         "saved_scenarios": [
             {
@@ -155,7 +156,7 @@ def test_submission_maps_current_saved_snapshot_to_materialized_row() -> None:
         _selected_scenario_row(workspace, "snapshot:foreign")
 
     saved_row["state"] = "rejected"
-    workspace["route_comparison"]["lead_scenario_id"] = "saved:one"
+    comparison["lead_scenario_id"] = "saved:one"
     assert _selected_scenario_row(workspace, None) == {"scenario_id": "other"}
     for scenario_id in ("saved:one", "snapshot:one"):
         with pytest.raises(ValueError, match="rejected route"):
@@ -309,7 +310,12 @@ def test_submit_builds_costed_proposal_not_policy_preview(
         assert "rejected route" in explicit.json()["detail"]
         direct = client.put(
             f"{workspace_url}/proposal",
-            json={"scenario_id": scenario_id, "proposal_version": "v1", "proposal": {}, "request": {}},
+            json={
+                "scenario_id": scenario_id,
+                "proposal_version": "v1",
+                "proposal": {},
+                "request": {},
+            },
         )
         assert direct.status_code == 400, direct.text
         assert "rejected route" in direct.json()["detail"]

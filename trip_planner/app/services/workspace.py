@@ -570,6 +570,21 @@ def _comparison_summary(option_count: int, trip_title: str) -> str:
     return f"{option_count} route options to compare for {trip_title}."
 
 
+def _active_comparison_lead(
+    scenarios: list[dict[str, Any]],
+    rejected_option_ids: set[str],
+    selected_option_id: str | None,
+) -> tuple[dict[str, Any] | None, str | None]:
+    active_scenarios = {
+        scenario["scenario_id"]: scenario
+        for scenario in scenarios
+        if scenario["scenario_id"] not in rejected_option_ids
+    }
+    if selected_option_id is not None and selected_option_id in active_scenarios:
+        return active_scenarios[selected_option_id], selected_option_id
+    return next(iter(active_scenarios.values()), None), None
+
+
 def _build_runtime_scenario_comparison(
     *,
     trip_id: str,
@@ -617,17 +632,8 @@ def _build_runtime_scenario_comparison(
             "source_refs": list(scenario_search.get("source_refs") or []),
         }
 
-    active_scenarios = {
-        scenario["scenario_id"]: scenario
-        for scenario in scenarios
-        if scenario["scenario_id"] not in rejected_option_ids
-    }
-    if selected_option_id not in active_scenarios:
-        selected_option_id = None
-    lead = (
-        active_scenarios[selected_option_id]
-        if selected_option_id is not None
-        else next(iter(active_scenarios.values()), None)
+    lead, selected_option_id = _active_comparison_lead(
+        scenarios, rejected_option_ids, selected_option_id
     )
     lead_id = lead["scenario_id"] if lead is not None else None
     rows = []
@@ -752,7 +758,7 @@ def _build_runtime_scenario_comparison(
         "title": scenario_search.get("title") or "Workspace scenario comparison",
         "summary": (
             _comparison_summary(len(rows), trip_title)
-            if active_scenarios
+            if lead is not None
             else "All measured routes have been rejected. Reopen a route to compare it again."
         ),
         "comparison_axes": comparison_axes,
