@@ -6,9 +6,9 @@ thesis monitoring claims share one wire shape; vocabulary files differ by
 `ontology_family` only.
 
 > **Status: P0 landing (under human review).** Schema:
-> [`tracked-variable-v1.schema.json`](./schemas/tracked-variable-v1.schema.json).
+> [`tracked-variable-v1.schema.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/schemas/tracked-variable-v1.schema.json).
 > Program context: [`research-backplane-contract.md`](https://github.com/stranske/Workflows/blob/main/docs/contracts/research-backplane-contract.md) (Workflows-only; deliberately not synced to consumers).
-> Embedded evidence: [`evidence-object-v1.schema.json`](./schemas/evidence-object-v1.schema.json).
+> Embedded evidence: [`evidence-object-v1.schema.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/schemas/evidence-object-v1.schema.json).
 
 ## Design Decision
 
@@ -18,7 +18,7 @@ supersession. Workflows owns the schema and validator; domain repos own vocabula
 data and extractors.
 
 - Every `tracked-variable/v1` object **must** carry an embedded `evidence` object
-  conforming to [`evidence-object/v1`](./schemas/evidence-object-v1.schema.json)
+  conforming to [`evidence-object/v1`](https://github.com/stranske/Workflows/blob/main/docs/contracts/schemas/evidence-object-v1.schema.json)
   (required `method` and `excerpt`).
 - Every object **must** carry dual provenance anchors:
   `provenance.document` (primary page navigation) and `provenance.mirror` (local
@@ -31,7 +31,7 @@ data and extractors.
 | Field | Requirement |
 | --- | --- |
 | `schema_version` | Must be the literal `tracked-variable/v1`. |
-| `evidence` | **Required.** Embedded [`evidence-object/v1`](./schemas/evidence-object-v1.schema.json) with `method` and `excerpt` present. |
+| `evidence` | **Required.** Embedded [`evidence-object/v1`](https://github.com/stranske/Workflows/blob/main/docs/contracts/schemas/evidence-object-v1.schema.json) with `method` and `excerpt` present. |
 | `provenance` | **Required** object with both `document` and `mirror` sub-objects. |
 | `provenance.document` | Primary source anchor (`source_id`, optional `locator.page` for PDFs). |
 | `provenance.mirror` | Local mirror anchor (`mirror_root`, `blob_path`, `page_anchor`). |
@@ -39,6 +39,83 @@ data and extractors.
 All other fields in the B3 §3.1 sketch (`variable_id`, `ontology_key`,
 `ontology_family`, `value_text`, `entity_ref`, etc.) are defined by the schema but
 may be populated as extractors mature.
+
+## `fact-set/v1` Container and Typed Fact Contract
+
+Producers exchanging structured facts emit a `facts.json` file conforming to
+[`fact-set-v1.schema.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/schemas/fact-set-v1.schema.json) rather than a bare
+JSON array:
+
+```json
+{
+  "schema_version": "fact-set/v1",
+  "producer": "stranske/Doc-Lineage",
+  "dictionary_version": "1",
+  "facts": []
+}
+```
+
+- `schema_version` must be `"fact-set/v1"`.
+- `producer` is a non-empty producer identifier (for example `"stranske/Doc-Lineage"`).
+- `dictionary_version` must match `"version"` in
+  [`docs/contracts/dictionary/terms.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/dictionary/terms.json) (`"1"`).
+- `facts` is an array of `tracked-variable/v1` objects. Bare JSON arrays (`[]`)
+  are rejected by `--fact-set`.
+
+### Optional Typed Fields on `tracked-variable/v1`
+
+Alongside legacy `value_text` and `value_structured`, `tracked-variable/v1`
+defines optional typed fields. Inside `fact-set/v1`, `--fact-set` requires
+`value`, `unit`, and `as_of`, requires `step` on every fact in a stepped
+`(entity_ref, ontology_key, document_id)` group (single-step statements may
+omit `step`), and leaves `as_reported_value`, `as_reported_unit`, `step_label`,
+and `text_basis` optional:
+
+| Field | Type / Format | Meaning |
+| --- | --- | --- |
+| `value` | `number` | Canonical numeric value in the dictionary term's `canonical_unit` (e.g. `0.0175` for `1.75%` per year). String rates such as `"1.75%"` and booleans are rejected. |
+| `unit` | `string` (non-empty) | Must equal the term's `canonical_unit` in [`terms.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/dictionary/terms.json) (e.g. `"ratio_per_year"`). Validators check the unit label and do **not** guess or rescale magnitudes. |
+| `as_reported_value` | `number` | Numeric value as printed in the source document (e.g. `1.75`). |
+| `as_reported_unit` | `string` (non-empty) | Unit label as printed in the source document (e.g. `"percent_per_year"`). |
+| `as_of` | `string` (`YYYY-MM-DD`) | Valid ISO calendar statement date (calendar-checked; invalid dates such as `"2024-02-30"` fail). |
+| `step` | `integer` (`>= 0`) | Zero-based tier index (`0, 1, 2, ...`) for stepped terms; omit for single-step statements. |
+| `step_label` | `string` (non-empty) | Human-readable tier label (e.g. `"Commitment Period"`, `"thereafter"`). |
+| `text_basis` | `"native" \| "ocr" \| "mixed"` | Source text extraction basis. |
+
+### One-Fact-Per-Step Rule
+
+Stepped terms (such as a two-tier management fee schedule) emit **one
+`tracked-variable/v1` fact per step**, each with a distinct `variable_id`:
+
+- For every `(entity_ref, ontology_key, document_id)` group that uses `step`,
+  the `step` values must run contiguously `0, 1, ..., n-1` with no gaps,
+  duplicates, or omitted `step` on sibling facts in the group.
+- Single-step statements omit `step`.
+
+### Identity and Evidence Bindings
+
+Every record in a `fact-set/v1` file must carry:
+
+- `ontology_key`: a term defined in [`docs/contracts/dictionary/terms.json`](https://github.com/stranske/Workflows/blob/main/docs/contracts/dictionary/terms.json).
+- `entity_ref`: canonical entity ID matching `^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$`
+  (for example `fund:summit_arc_special_situations`).
+- `document_id`: content-hash document ID matching `^document:[a-f0-9]{64}$`.
+- One embedded `evidence` object (`evidence-object/v1`) per fact with
+  `evidence.fact_ref == variable_id`, `evidence.source_id == <64 hex>` (the
+  64-character lowercase SHA-256 hex digest from `document_id`), and zero-based
+  `locator.page`.
+- `provenance.mirror` may be `{}` when the producer does not maintain a local
+  mirror.
+
+### Latest-Statement Comparison Rule
+
+When readers compare outputs across producers for one entity and term:
+
+1. Group facts by `(entity_ref, ontology_key)`.
+2. For each producer, select its latest statement (greatest `as_of`).
+3. Order the selected statement's facts by `step` (or the single unstepped fact)
+   and compare the ordered step-value lists (for example `[0.0175, 0.0125]` vs
+   `[0.0125]`).
 
 ## Clause Variable Alias
 
@@ -67,18 +144,44 @@ Equivalent aliases for other families:
 
 ## Validation
 
-Offline validation:
+The validator, schemas and term dictionary used below come from the same
+`stranske/Workflows` checkout. Set `WORKFLOWS_ROOT` to its absolute path.
+For `fact-set/v1`, use a revision containing the
+[producer validator and dictionary](https://github.com/stranske/Workflows/commit/29fdcf98d8777a312bdfec8b3ac744548cbe2599).
+You can run both commands from a receiving repository.
+
+To check the example individual claim:
 
 ```bash
-python scripts/validate_run_contract.py \
-  --tracked-variables tests/fixtures/backplane/valid_tracked_variable.json \
-  --schema-dir docs/contracts/schemas
+python "$WORKFLOWS_ROOT/scripts/validate_run_contract.py" \
+  --tracked-variables "$WORKFLOWS_ROOT/tests/fixtures/backplane/valid_tracked_variable.json" \
+  --schema-dir "$WORKFLOWS_ROOT/docs/contracts/schemas"
 ```
 
-Contract tests:
+Set `FACTS_FILE` to the path of the producer’s `facts.json`. Before publishing
+it, check the container schema, embedded facts and evidence, dictionary
+membership, canonical units and step ordering:
 
 ```bash
-python -m pytest tests/contracts/test_backplane_schemas.py::test_tracked_variable_fixture_validates -q
+python "$WORKFLOWS_ROOT/scripts/validate_run_contract.py" \
+  --fact-set "$FACTS_FILE" \
+  --schema-dir "$WORKFLOWS_ROOT/docs/contracts/schemas" \
+  --dictionary "$WORKFLOWS_ROOT/docs/contracts/dictionary/terms.json"
+```
+
+For a registered consumer declaring `ingests: [fact-set/v1]`, the hosted
+[backplane conformance workflow](https://github.com/stranske/Workflows/blob/main/.github/workflows/reusable-backplane-conformance.yml)
+reads the participant’s input and uses the validator, registry and schemas
+from its separate Workflows checkout at `contract_ref` (default `main`).
+That check validates the container schema and embedded evidence locators.
+
+From the Workflows source checkout, run both the individual-claim fixture and
+the fact-set validator cases:
+
+```bash
+python -m pytest -q \
+  tests/contracts/test_backplane_schemas.py::test_tracked_variable_fixture_validates \
+  tests/contracts/test_validate_run_contract.py::test_fact_set_validator_enforces_contract_and_dictionary
 ```
 
 ## Extraction coverage
