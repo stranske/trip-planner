@@ -2017,12 +2017,29 @@ def save_workspace_proposal_evaluation(
         scenario_id,
         existing_scenario_id=existing.scenario_id,
     )
-    # Resolve to canonical comparison row ID using the scenario_id
-    if scenario_id is not None:
+    # The submission's recorded ID stays the linkage a verdict without its own ID is
+    # checked against; an explicit alias must prove the same bundle to reuse it.
+    if scenario_id is not None and scenario_id != existing.scenario_id:
         rows = _submission_comparison_rows(_route_comparison(workspace))
         resolved_row = _find_submission_comparison_row(workspace, rows, scenario_id)
-        if resolved_row is not None:
-            # Use the canonical row's scenario_id for persistence
+        stored_row = (
+            _find_submission_comparison_row(workspace, rows, existing.scenario_id)
+            if existing.scenario_id is not None
+            else None
+        )
+        if (
+            resolved_row is not None
+            and stored_row is not None
+            and (
+                resolved_row is stored_row
+                or (
+                    bool(resolved_row.get("bundle_id"))
+                    and resolved_row.get("bundle_id") == stored_row.get("bundle_id")
+                )
+            )
+        ):
+            scenario_id = existing.scenario_id
+        elif resolved_row is not None:
             scenario_id = resolved_row.get("scenario_id")
 
     request = _normalize_evaluation_request(

@@ -2,10 +2,11 @@ from __future__ import annotations
 
 import hashlib
 import secrets
-from collections.abc import Iterable, Sequence
+from collections.abc import Sequence
 from copy import deepcopy
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from types import SimpleNamespace
 from typing import Any, cast
 
 from sqlalchemy import select, update
@@ -61,13 +62,21 @@ from trip_planner.app.services.workspace_map_payloads import (
 from trip_planner.app.services.workspace_planner_policy import (
     build_planner_policy_proposal_block,
 )
+from trip_planner.app.services.workspace_route_feedback import (
+    _merged_scenario_bundle_ids,
+    _normalize_option_ids_for_bundles,
+    _project_feedback_option_ids,
+    _reconcile_saved_only_presentation,
+    _rejected_bundle_ids,
+    _unbound_rejected_option_ids,
+    _workspace_option_is_rejected,
+)
 from trip_planner.app.services.workspace_view_model import build_workspace_view_model
 from trip_planner.contracts.trip import Trip
 from trip_planner.itinerary import (
     ScenarioSearchResult,
 )
 from trip_planner.itinerary.search import (
-    bundle_ids_for_itinerary_scenario_ids,
     itinerary_bundle_id_from_scenario_id,
     itinerary_scenario_ids_for_bundles,
 )
@@ -398,59 +407,6 @@ def _trip_id_from_option_set_id(option_set_id: str) -> str | None:
     return None
 
 
-def _merged_scenario_bundle_ids(
-    presentation: dict[str, Any],
-    scenarios: Sequence[dict[str, Any]],
-    *,
-    trip_id: str,
-) -> dict[str, str]:
-    merged = {
-        str(option_id): str(bundle_id)
-        for option_id, bundle_id in (presentation.get("scenario_bundle_ids") or {}).items()
-        if isinstance(option_id, str) and isinstance(bundle_id, str)
-    }
-    for scenario in scenarios:
-        scenario_id = scenario.get("scenario_id")
-        bundle_id = scenario.get("bundle_id")
-        if (
-            isinstance(scenario_id, str)
-            and isinstance(bundle_id, str)
-            # Rank aliases are historical evidence only when already recorded.
-            and not scenario_id.removeprefix(f"scenario:{trip_id}:").isdigit()
-        ):
-            merged[scenario_id] = bundle_id
-    return merged
-
-
-def _rejected_bundle_ids(
-    presentation: dict[str, Any], *, trip_id: str, scenario_bundle_ids: dict[str, str]
-) -> set[str]:
-    return {
-        item
-        for item in presentation.get("rejected_bundle_ids", [])
-        if isinstance(item, str) and item
-    } or bundle_ids_for_itinerary_scenario_ids(
-        presentation.get("rejected_option_ids", []),
-        trip_id=trip_id,
-        scenario_bundle_ids=scenario_bundle_ids,
-    )
-
-
-def _normalize_option_ids_for_bundles(
-    option_ids: Iterable[str],
-    *,
-    trip_id: str,
-    scenario_bundle_ids: dict[str, str],
-    scenarios: Sequence[dict[str, Any]],
-) -> set[str]:
-    bundle_ids = bundle_ids_for_itinerary_scenario_ids(
-        option_ids,
-        trip_id=trip_id,
-        scenario_bundle_ids=scenario_bundle_ids,
-    )
-    return itinerary_scenario_ids_for_bundles(bundle_ids, scenarios)
-
-
 def _refresh_presentation_scenario_bindings(
     presentation: dict[str, Any],
     *,
@@ -463,6 +419,9 @@ def _refresh_presentation_scenario_bindings(
     scenario_bundle_ids = _merged_scenario_bundle_ids(presentation, scenarios, trip_id=trip_id)
     surfaced_option_ids = [str(scenario["scenario_id"]) for scenario in scenarios]
     rejected_bundles = _rejected_bundle_ids(
+        presentation, trip_id=trip_id, scenario_bundle_ids=scenario_bundle_ids
+    )
+    unbound_rejected = _unbound_rejected_option_ids(
         presentation, trip_id=trip_id, scenario_bundle_ids=scenario_bundle_ids
     )
     rejected_option_ids = sorted(itinerary_scenario_ids_for_bundles(rejected_bundles, scenarios))
@@ -485,7 +444,7 @@ def _refresh_presentation_scenario_bindings(
     fallback_notes = [
         f"fallback:{option_id}"
         for option_id in sorted(
-            _normalize_option_ids_for_bundles(
+            _project_feedback_option_ids(
                 fallback_ids,
                 trip_id=trip_id,
                 scenario_bundle_ids=scenario_bundle_ids,
@@ -501,7 +460,7 @@ def _refresh_presentation_scenario_bindings(
     needs_research_notes = [
         f"needs_research:{option_id}"
         for option_id in sorted(
-            _normalize_option_ids_for_bundles(
+            _project_feedback_option_ids(
                 needs_research_ids,
                 trip_id=trip_id,
                 scenario_bundle_ids=scenario_bundle_ids,
@@ -526,6 +485,7 @@ def _refresh_presentation_scenario_bindings(
         "selected_option_id": normalized_selected,
         "rejected_option_ids": rejected_option_ids,
         "rejected_bundle_ids": sorted(rejected_bundles),
+        "unbound_rejected_option_ids": sorted(unbound_rejected),
         "scenario_bundle_ids": scenario_bundle_ids,
         "notes": other_notes + fallback_notes + needs_research_notes,
     }
@@ -2161,6 +2121,10 @@ def _sync_workspace_session_record(
                 trip_id=record.trip_id,
                 scenarios=runtime_scenarios,
             )
+        else:
+            base_presentation = _reconcile_saved_only_presentation(
+                base_presentation, trip_id=record.trip_id
+            )
         session_record.recent_option_presentations = [base_presentation]
         updated = True
 
@@ -2747,18 +2711,28 @@ def _load_persisted_workspace_inputs(
             scenario["scenario_id"]: bundle_base_counts[scenario["bundle_id"]]
             for scenario in runtime_scenarios
         }
-    if _workspace_bootstrap_decision_needs_link(session_record, trip_id):
+    sync_inputs: dict[str, Any] = {
+        "record": record,
+        "saved_scenarios": persisted_saved_scenarios,
+        "runtime_option_ids": [scenario["scenario_id"] for scenario in runtime_scenarios],
+        "runtime_scenarios": runtime_scenarios,
+        "lodging_base_counts": lodging_base_counts,
+    }
+    # Probe on a copy so the unlocked read is never written back.
+    probe = SimpleNamespace(
+        current_saved_scenario_id=session_record.current_saved_scenario_id,
+        recent_option_presentations=deepcopy(session_record.recent_option_presentations),
+        pending_decisions=deepcopy(session_record.pending_decisions),
+        last_updated_at=session_record.last_updated_at,
+        notes=list(session_record.notes),
+    )
+    if _sync_workspace_session_record(cast(Any, probe), **sync_inputs):
+        # Serialize with route actions, then derive the replacement from the locked state.
         _lock_workspace_trip(db_session, trip_id=trip_id, user_id=record.user_id)
-        db_session.refresh(session_record, attribute_names=["pending_decisions"])
-    if _sync_workspace_session_record(
-        session_record,
-        record=record,
-        saved_scenarios=persisted_saved_scenarios,
-        runtime_option_ids=[scenario["scenario_id"] for scenario in runtime_scenarios],
-        runtime_scenarios=runtime_scenarios,
-        lodging_base_counts=lodging_base_counts,
-    ):
-        bootstrap_updated = True
+        db_session.flush()
+        db_session.refresh(session_record)
+        if _sync_workspace_session_record(session_record, **sync_inputs):
+            bootstrap_updated = True
     if bootstrap_updated:
         db_session.commit()
         refreshed_session_record = db_session.get(
@@ -3311,6 +3285,12 @@ def _store_workspace_option_presentation(
     bundle_id = itinerary_bundle_id_from_scenario_id(
         option_id, trip_id=trip_id, scenario_bundle_ids=bindings
     )
+    if rejected is False:
+        unbound_rejected = _unbound_rejected_option_ids(
+            stored, trip_id=trip_id, scenario_bundle_ids=bindings
+        )
+        unbound_rejected.discard(option_id)
+        updated["unbound_rejected_option_ids"] = sorted(unbound_rejected)
     if rejected is not None and bundle_id:
         rejected_bundles = _rejected_bundle_ids(
             stored, trip_id=trip_id, scenario_bundle_ids=bindings
@@ -3778,6 +3758,13 @@ def submit_workspace_route_option_action(
         item for item in presentation.rejected_option_ids if item in valid_option_ids
     ]
     presentation.notes = _without_route_option_notes(list(presentation.notes), option_id)
+    if action_type == "make_baseline" and _workspace_option_is_rejected(
+        session_record.recent_option_presentations,
+        presentation,
+        trip_id=trip_id,
+        option_id=option_id,
+    ):
+        raise ValueError("Reopen the rejected route before making it the baseline.")
 
     event_kind, summary = _apply_route_option_action(
         session, presentation, action_type=action_type, option_id=option_id
