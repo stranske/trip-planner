@@ -4757,8 +4757,20 @@ describe("WorkspacePage", () => {
   });
 
   it("restores persisted planner feedback after a workspace reload", async () => {
-    const updatedWorkspace = {
+    const presentationId = "presentation:kyoto:shown-options";
+    const shownWorkspace: WorkspaceData = {
       ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [{
+          presentation_id: presentationId,
+          summary: "Options shown for comparison",
+          surfaced_option_ids: ["scenario:trip-leisure-kyoto-draft:1"],
+        }],
+      },
+    };
+    const updatedWorkspace = {
+      ...shownWorkspace,
       activity_log: [
         {
           activity_event_id: "activity:trip-leisure-kyoto-draft:1",
@@ -4783,7 +4795,7 @@ describe("WorkspacePage", () => {
       },
     } satisfies WorkspaceData;
     mockedUseLoaderData.mockReturnValue({
-      workspace: Promise.resolve(workspacePayload),
+      workspace: Promise.resolve(shownWorkspace),
     });
     mockedSubmitPlannerOptionFeedback.mockResolvedValue(updatedWorkspace);
 
@@ -4811,7 +4823,8 @@ describe("WorkspacePage", () => {
         "trip-leisure-kyoto-draft",
         "scenario:trip-leisure-kyoto-draft:1",
         "save_as_fallback",
-        null
+        null,
+        presentationId
       );
     });
     await waitFor(() => {

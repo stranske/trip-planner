@@ -1227,7 +1227,9 @@ def _record_option_feedback(
         raise ValueError("No planner options are available for this trip.")
     option_id = str(arguments.get("option_id") or options[0]["option_id"])
     decision_id = arguments.get("decision_id")
-    presentations = list((workspace_payload.get("session") or {}).get("recent_option_presentations") or [])
+    presentations = list(
+        (workspace_payload.get("session") or {}).get("recent_option_presentations") or []
+    )
     if not presentations:
         raise ValueError("No planner presentation is available for this trip.")
     presentation_id = str(presentations[0]["presentation_id"])
