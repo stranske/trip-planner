@@ -4757,8 +4757,20 @@ describe("WorkspacePage", () => {
   });
 
   it("restores persisted planner feedback after a workspace reload", async () => {
-    const updatedWorkspace = {
+    const presentationId = "presentation:kyoto:shown-options";
+    const shownWorkspace: WorkspaceData = {
       ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [{
+          presentation_id: presentationId,
+          summary: "Options shown for comparison",
+          surfaced_option_ids: ["scenario:trip-leisure-kyoto-draft:1"],
+        }],
+      },
+    };
+    const updatedWorkspace = {
+      ...shownWorkspace,
       activity_log: [
         {
           activity_event_id: "activity:trip-leisure-kyoto-draft:1",
@@ -4783,7 +4795,7 @@ describe("WorkspacePage", () => {
       },
     } satisfies WorkspaceData;
     mockedUseLoaderData.mockReturnValue({
-      workspace: Promise.resolve(workspacePayload),
+      workspace: Promise.resolve(shownWorkspace),
     });
     mockedSubmitPlannerOptionFeedback.mockResolvedValue(updatedWorkspace);
 
@@ -4811,7 +4823,8 @@ describe("WorkspacePage", () => {
         "trip-leisure-kyoto-draft",
         "scenario:trip-leisure-kyoto-draft:1",
         "save_as_fallback",
-        null
+        null,
+        presentationId
       );
     });
     await waitFor(() => {
@@ -4830,6 +4843,134 @@ describe("WorkspacePage", () => {
     await waitFor(() => {
       expect(getPlannerHost().shadowRoot?.textContent).toContain(
         "Kyoto base with Uji day trip (fallback)"
+      );
+    });
+  });
+
+  it("refreshes the planner panel after stale option feedback before another submission", async () => {
+    const stalePresentationId = "presentation:kyoto:stale-panel";
+    const refreshedPresentationId = "presentation:kyoto:refreshed-panel";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const stalePanelWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: stalePresentationId,
+            summary: "Stale planner comparison",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+    };
+    const refreshedWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: refreshedPresentationId,
+            summary: "Refreshed planner comparison",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Refreshed Kyoto route",
+            },
+          ],
+        },
+      },
+    };
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(stalePanelWorkspace),
+    });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: stalePanelWorkspace.session,
+      activity_log: [],
+    });
+    mockedFetchWorkspace.mockResolvedValue(refreshedWorkspace);
+    let feedbackAttempts = 0;
+    mockedSubmitPlannerOptionFeedback.mockImplementation(async () => {
+      feedbackAttempts += 1;
+      if (feedbackAttempts === 1) {
+        throw new ApiClientError("Workspace planner presentation is stale.", {
+          path: "/api/workspace/trip-leisure-kyoto-draft/planner/options/scenario:trip-leisure-kyoto-draft:1/feedback",
+          status: 409,
+          statusText: "Conflict",
+        });
+      }
+      return refreshedWorkspace;
+    });
+
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    await waitFor(() => {
+      const host = view.container.querySelector(".planner-panel-host");
+      const plannerMountNode = host?.shadowRoot?.lastElementChild;
+      expect(plannerMountNode).not.toBeNull();
+      fireEvent(
+        plannerMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: {
+            option_id: optionId,
+            action_type: "accept",
+            decision_id: null,
+          },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        stalePresentationId
+      );
+    });
+
+    await waitFor(() => {
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
+    });
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Refreshed Kyoto route");
+    });
+
+    // The refreshed panel remounts; retry until its listener is attached.
+    await waitFor(() => {
+      const refreshedHost = view.container.querySelector(".planner-panel-host");
+      const refreshedPlannerMountNode = refreshedHost?.shadowRoot?.lastElementChild;
+      expect(refreshedPlannerMountNode).not.toBeNull();
+      fireEvent(
+        refreshedPlannerMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: {
+            option_id: optionId,
+            action_type: "accept",
+            decision_id: null,
+          },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(2);
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenLastCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        refreshedPresentationId
       );
     });
   });
