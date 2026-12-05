@@ -3109,8 +3109,7 @@ def test_workspace_reject_after_rerank_keeps_bundle_rejection_and_reopen_restore
     rejected = client.post(action_url, json={"action_type": "reject"})
     assert rejected.status_code == 200, rejected.text
     after_reject = {
-        row["bundle_id"]: row
-        for row in rejected.json()["route_comparison"]["scenarios"]
+        row["bundle_id"]: row for row in rejected.json()["route_comparison"]["scenarios"]
     }
     assert after_reject[rejected_bundle_id]["state"] == "rejected"
 

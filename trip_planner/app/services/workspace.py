@@ -418,9 +418,7 @@ def _merged_scenario_bundle_ids(
     return merged
 
 
-def _bind_scenario_bundle(
-    presentation: dict[str, Any], scenario_id: str, bundle_id: str
-) -> None:
+def _bind_scenario_bundle(presentation: dict[str, Any], scenario_id: str, bundle_id: str) -> None:
     bindings = dict(presentation.get("scenario_bundle_ids") or {})
     bindings[scenario_id] = bundle_id
     presentation["scenario_bundle_ids"] = bindings
@@ -1321,9 +1319,7 @@ def _session_feedback_state(
         return rejected_option_ids, selected_option_id, fallback_option_ids
 
     rejected_option_ids = {
-        item
-        for item in presentation.get("rejected_option_ids", [])
-        if isinstance(item, str)
+        item for item in presentation.get("rejected_option_ids", []) if isinstance(item, str)
     }
     selected_option_id = presentation.get("selected_option_id")
     if not isinstance(selected_option_id, str) or selected_option_id == "":
@@ -2157,9 +2153,7 @@ def _sync_workspace_session_record(
                 if runtime_option_ids
                 else "Persisted workspace bootstrap scenarios are ready for comparison."
             ),
-            "notes": list(
-                previous.get("notes") or ["Initial workspace planner presentation."]
-            ),
+            "notes": list(previous.get("notes") or ["Initial workspace planner presentation."]),
         }
         if runtime_scenarios:
             base_presentation = _refresh_presentation_scenario_bindings(
@@ -3576,7 +3570,39 @@ def submit_workspace_option_feedback(
             )
         ]
 
-    _store_workspace_option_presentation(session_record, presentation)
+    # Update bundle rejection state using the binding from the presentation the traveler acted on
+    bundle_id = None
+    previous_presentation = (
+        session_record.recent_option_presentations[0]
+        if session_record.recent_option_presentations
+        else {}
+    )
+    scenario_bundle_ids = dict(previous_presentation.get("scenario_bundle_ids") or {})
+    if option_id in scenario_bundle_ids:
+        bundle_id = scenario_bundle_ids[option_id]
+    else:
+        # Fall back to loading from persisted workspace inputs
+        inputs = _load_persisted_workspace_inputs(
+            db_session,
+            record=record,
+            trip_id=trip_id,
+            policy_context=None,
+        )
+        if inputs is not None:
+            for scenario in inputs.scenario_search.get("scenarios", []):
+                if scenario.get("scenario_id") == option_id:
+                    bundle_id = scenario.get("bundle_id")
+                    break
+    merged_presentation = {**previous_presentation, **presentation.to_dict()}
+    if isinstance(bundle_id, str) and bundle_id:
+        _bind_scenario_bundle(merged_presentation, option_id, bundle_id)
+        rejected_bundles = _rejected_bundle_ids(merged_presentation)
+        if action_type == "reject":
+            rejected_bundles.add(bundle_id)
+        elif action_type == "accept":
+            rejected_bundles.discard(bundle_id)
+        _set_rejected_bundle_ids(merged_presentation, rejected_bundles)
+    session_record.recent_option_presentations = [merged_presentation]
     session_record.pending_decisions = [item.to_dict() for item in session.pending_decisions]
     session_record.interaction_state = session.interaction_state.to_dict()
     session_record.notes = list(session.notes)
@@ -3751,18 +3777,29 @@ def submit_workspace_route_option_action(
     ]
     presentation.notes = _without_route_option_notes(list(presentation.notes), option_id)
 
+    # Use the binding from the presentation the traveler acted on
     bundle_id = None
-    inputs = _load_persisted_workspace_inputs(
-        db_session,
-        record=record,
-        trip_id=trip_id,
-        policy_context=None,
+    previous_presentation = (
+        session_record.recent_option_presentations[0]
+        if session_record.recent_option_presentations
+        else {}
     )
-    if inputs is not None:
-        for scenario in inputs.scenario_search.get("scenarios", []):
-            if scenario.get("scenario_id") == option_id:
-                bundle_id = scenario.get("bundle_id")
-                break
+    scenario_bundle_ids = dict(previous_presentation.get("scenario_bundle_ids") or {})
+    if option_id in scenario_bundle_ids:
+        bundle_id = scenario_bundle_ids[option_id]
+    else:
+        # Fall back to loading from persisted workspace inputs
+        inputs = _load_persisted_workspace_inputs(
+            db_session,
+            record=record,
+            trip_id=trip_id,
+            policy_context=None,
+        )
+        if inputs is not None:
+            for scenario in inputs.scenario_search.get("scenarios", []):
+                if scenario.get("scenario_id") == option_id:
+                    bundle_id = scenario.get("bundle_id")
+                    break
 
     event_kind, summary = _apply_route_option_action(
         session, presentation, action_type=action_type, option_id=option_id

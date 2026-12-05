@@ -87,7 +87,9 @@ def test_sync_persists_policy_from_successful_tpp_response(
     )
     fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
 
-    def tpp_response(request, _response_payload, *, trip_plan_payload):
+    def tpp_response(
+        request: TPPRequestEnvelope, _response_payload: dict[str, Any] | None, *, trip_plan_payload: dict[str, Any]
+    ) -> TPPResponseEnvelope:
         assert request.organization_id == "org-acme"
         assert request.trip_id == trip_id
         assert trip_plan_payload

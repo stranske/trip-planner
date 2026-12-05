@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hashlib
 from collections.abc import Iterable, Mapping, Sequence
 
 from trip_planner.business import BusinessPlanningObjectives
@@ -23,9 +24,16 @@ from .scenarios import (
 
 
 def materialized_itinerary_scenario_id(trip_id: str, bundle_id: str) -> str:
-    """Stable workspace scenario identity that survives bundle rank changes."""
+    """Stable workspace scenario identity that survives bundle rank changes.
 
-    return f"scenario:{trip_id}:{bundle_id}"
+    Deterministic and bounded to 96 characters using a digest of the trip and
+    bundle identity with unambiguous encoding.
+    """
+    identity = f"{trip_id}:{bundle_id}"
+    # Use first 80 bits (20 hex chars) of SHA-256 for compact, deterministic reference
+    # Total length: 9 (prefix) + 20 (digest) = 29 chars, well within 96 char contract
+    digest = hashlib.sha256(identity.encode("utf-8")).hexdigest()[:20]
+    return f"scenario:{digest}"
 
 
 def itinerary_bundle_id_from_scenario_id(
@@ -34,12 +42,22 @@ def itinerary_bundle_id_from_scenario_id(
     trip_id: str,
     scenario_bundle_ids: Mapping[str, str] | None = None,
 ) -> str | None:
-    """Resolve a bundle id from a runtime scenario id or legacy rank-based id."""
+    """Resolve a bundle id from a runtime scenario id or legacy rank-based id.
 
+    For compact hash-based IDs, resolve through the scenario_bundle_ids mapping.
+    For legacy rank-based IDs (scenario:{trip_id}:{rank}), look up from scenario_bundle_ids.
+    For direct bundle-based IDs (scenario:{trip_id}:{bundle_id}), return the suffix.
+    """
+    # First check if we have a direct mapping (compact hash-based or legacy rank-based)
+    if scenario_bundle_ids and scenario_id in scenario_bundle_ids:
+        return scenario_bundle_ids[scenario_id]
+
+    # Fall back to legacy resolution for direct bundle-based IDs
     prefix = f"scenario:{trip_id}:"
     if not scenario_id.startswith(prefix):
         return None
     suffix = scenario_id[len(prefix) :]
+    # Legacy rank-based IDs need lookup
     if suffix.isdigit():
         return (scenario_bundle_ids or {}).get(scenario_id)
     return suffix
@@ -72,11 +90,7 @@ def itinerary_scenario_ids_for_bundles(
     for scenario in scenarios:
         bundle_id = scenario.get("bundle_id")
         scenario_id = scenario.get("scenario_id")
-        if (
-            isinstance(bundle_id, str)
-            and isinstance(scenario_id, str)
-            and bundle_id in targets
-        ):
+        if isinstance(bundle_id, str) and isinstance(scenario_id, str) and bundle_id in targets:
             resolved.add(scenario_id)
     return resolved
 

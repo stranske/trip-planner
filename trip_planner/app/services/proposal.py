@@ -1880,9 +1880,14 @@ def save_workspace_proposal_submission(
     if workspace is None:
         raise WorkspaceProposalNotFoundError(f"Trip '{trip_id}' was not found.")
     rows = _submission_comparison_rows(_route_comparison(workspace))
-    _submission_comparison_row(workspace, rows, scenario_id, explicit=True)
     _require_submission_route(rows)
     scenario_id = _validate_persisted_scenario_id(workspace, scenario_id)
+    # Resolve to canonical comparison row ID using the scenario_id
+    if scenario_id is not None:
+        resolved_row = _find_submission_comparison_row(workspace, rows, scenario_id)
+        if resolved_row is not None:
+            # Use the canonical row's scenario_id for persistence
+            scenario_id = resolved_row.get("scenario_id")
 
     proposal = TripPlanProposal.from_dict(proposal_payload)
     if proposal.trip_id != trip_id:
@@ -2004,6 +2009,13 @@ def save_workspace_proposal_evaluation(
         scenario_id,
         existing_scenario_id=existing.scenario_id,
     )
+    # Resolve to canonical comparison row ID using the scenario_id
+    if scenario_id is not None:
+        rows = _submission_comparison_rows(_route_comparison(workspace))
+        resolved_row = _find_submission_comparison_row(workspace, rows, scenario_id)
+        if resolved_row is not None:
+            # Use the canonical row's scenario_id for persistence
+            scenario_id = resolved_row.get("scenario_id")
 
     request = _normalize_evaluation_request(
         TPPRequestEnvelope.from_dict(request_payload),
