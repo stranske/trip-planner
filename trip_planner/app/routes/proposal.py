@@ -24,6 +24,7 @@ from trip_planner.app.services.proposal import (
     WorkspaceProposalHandoffNotReadyError,
     WorkspaceProposalHandoffStaleError,
     WorkspaceProposalNotFoundError,
+    WorkspaceProposalRouteUnavailableError,
     WorkspaceProposalUnpricedError,
     get_workspace_proposal_payload,
     prepare_workspace_proposal_handoff,
@@ -250,6 +251,8 @@ def save_workspace_proposal(
             status_code=error.status_code,
             message="The proposal service could not complete the request.",
         ) from error
+    except WorkspaceProposalRouteUnavailableError as error:
+        raise public_http_error(error, status_code=400, message=str(error)) from error
     except ValueError as error:
         raise public_http_error(
             error,
@@ -434,6 +437,8 @@ def submit_workspace_proposal(
     except WorkspaceProposalUnpricedError as error:
         # Names what is missing and where to supply it; carries no user data.
         raise public_http_error(error, status_code=422, message=str(error)) from error
+    except WorkspaceProposalRouteUnavailableError as error:
+        raise public_http_error(error, status_code=400, message=str(error)) from error
     except ValueError as error:
         raise public_http_error(
             error, status_code=400, message="The workspace proposal request was invalid."

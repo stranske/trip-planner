@@ -5,7 +5,6 @@ import {
   type ProposalEvaluationPayload,
   type ProposalSubmissionPayload,
   readPolicyContext,
-  resolveSubmissionScenarioId,
 } from "../lib/proposalSubmission";
 import type { PlannerPanelState } from "../../../bundle/planner/orchestration-contracts";
 
@@ -303,7 +302,7 @@ export type RuntimeScenarioComparison = {
       travel_minutes_delta: number;
       transfers_delta: number | null;
       estimated_total_delta: number | null;
-    };
+    } | null;
     highlights: string[];
     policy_preview?: ScenarioPolicyPreview;
     map_view?: {
@@ -1064,8 +1063,7 @@ export async function submitTripForApproval(
   scenarioId?: string | null
 ): Promise<WorkspaceData["proposal_state"]> {
   const tripId = workspace.trip_record.trip.trip_id;
-  const resolvedScenarioId = resolveSubmissionScenarioId(workspace, scenarioId);
-  let proposalState = await submitWorkspaceProposalViaServer(tripId, resolvedScenarioId);
+  let proposalState = await submitWorkspaceProposalViaServer(tripId, scenarioId);
   if (proposalState?.evaluation.evaluation_result) {
     return proposalState;
   }
@@ -1083,7 +1081,9 @@ export async function submitTripForApproval(
     return proposalState;
   }
 
-  const evaluation = buildProposalEvaluationPayload(workspace, executionId, scenarioId);
+  const evaluation = buildProposalEvaluationPayload(
+    workspace, executionId, proposalState?.scenario_id ?? scenarioId
+  );
   const evaluated = await submitWorkspaceProposalEvaluation(tripId, evaluation);
   return evaluated ?? proposalState;
 }

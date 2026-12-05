@@ -63,12 +63,43 @@ describe("ScenarioComparison", () => {
         savedScenarios={[]}
         selectedScenarioId={null}
         onSelectScenario={vi.fn()}
+        onReopenRoute={vi.fn()}
       />
     );
 
     expect(screen.getByRole("heading", { level: 2 })).toHaveTextContent(
       "Nothing to compare yet"
     );
+  });
+
+  it("shows no active route and lets the traveler inspect and reopen a rejected route", () => {
+    const onSelectScenario = vi.fn();
+    const onReopenRoute = vi.fn();
+    const rejectedRoute: RuntimeScenarioComparison["scenarios"][number] = {
+      ...singleScenarioComparison.scenarios[0],
+      route_option_id: "route-option:rail-first",
+      state: "rejected",
+      status: "rejected",
+      recommended_for_selection: false,
+      delta: null,
+    };
+    render(
+      <ScenarioComparison
+        comparison={{ ...singleScenarioComparison, lead_scenario_id: null, scenarios: [rejectedRoute] }}
+        savedScenarios={[]}
+        selectedScenarioId={null}
+        onSelectScenario={onSelectScenario}
+        onReopenRoute={onReopenRoute}
+      />
+    );
+
+    expect(screen.getByRole("heading", { name: "No active route" })).toBeInTheDocument();
+    expect(screen.getByText("rejected")).toBeInTheDocument();
+    expect(screen.queryByText(/\(lead\)|vs lead|^baseline$/)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "Compare 1. Rail-first route" }));
+    expect(onSelectScenario).toHaveBeenCalledWith("scenario:rail-first");
+    fireEvent.click(screen.getByRole("button", { name: "Reopen Rail-first route" }));
+    expect(onReopenRoute).toHaveBeenCalledWith("route-option:rail-first");
   });
 
   it("renders the comparison title and a scenario metric for a single scenario", () => {
@@ -78,6 +109,7 @@ describe("ScenarioComparison", () => {
         savedScenarios={[]}
         selectedScenarioId={null}
         onSelectScenario={vi.fn()}
+        onReopenRoute={vi.fn()}
       />
     );
 
@@ -97,6 +129,7 @@ describe("ScenarioComparison", () => {
         savedScenarios={[]}
         selectedScenarioId={null}
         onSelectScenario={onSelectScenario}
+        onReopenRoute={vi.fn()}
       />
     );
 
