@@ -1727,7 +1727,9 @@ def build_workspace_submission_proposal(
         constraint_set_id=constraint_set_id,
     )
     proposal_payload = proposal.to_dict()
-    source_version = _submission_source_version(workspace, resolved_scenario_id, trip_id)
+    source_version = _submission_source_version(
+        workspace, scenario_id, trip_id
+    ) or _submission_source_version(workspace, resolved_scenario_id, trip_id)
     if source_version is not None:
         proposal_payload["source_version"] = source_version
     return proposal_payload, resolved_scenario_id
@@ -1855,7 +1857,7 @@ def submit_workspace_proposal_for_trip(
         request_payload=request_payload,
         response_payload=None,
         proposal_version=str(proposal_payload.get("proposal_version") or "v1"),
-        scenario_id=resolved_scenario_id,
+        scenario_id=scenario_id or resolved_scenario_id,
     )
 
 
@@ -1882,9 +1884,17 @@ def save_workspace_proposal_submission(
     rows = _submission_comparison_rows(_route_comparison(workspace))
     resolved_row = _submission_comparison_row(workspace, rows, scenario_id, explicit=True)
     _require_submission_route(rows)
+    requested_scenario_id = scenario_id
     if resolved_row is not None:
         scenario_id = resolved_row["scenario_id"]
+    elif rows and scenario_id is not None and scenario_id in _workspace_scenario_ids(workspace):
+        raise WorkspaceProposalRouteUnavailableError(
+            "The selected saved route could not be matched to a measured route."
+        )
     scenario_id = _validate_persisted_scenario_id(workspace, scenario_id)
+    source_version = _submission_source_version(
+        workspace, requested_scenario_id, trip_id
+    ) or _submission_source_version(workspace, scenario_id, trip_id)
 
     proposal = TripPlanProposal.from_dict(proposal_payload)
     if proposal.trip_id != trip_id:
@@ -1912,6 +1922,8 @@ def save_workspace_proposal_submission(
         proposal_version=proposal_version,
         scenario_id=scenario_id,
     )
+    if resolved_row is not None:
+        submission.linkage.scenario_id = scenario_id
 
     existing = _get_latest_proposal_state(db_session, trip_id=trip_id, user_id=user.user_id)
     proposal_state_id = (
@@ -1936,7 +1948,6 @@ def save_workspace_proposal_submission(
     )
     stored_proposal_payload = proposal.to_dict()
     stored_proposal_payload["price_evidence"] = policy_price_evidence(trip_prices)
-    source_version = _submission_source_version(workspace, scenario_id, trip_id)
     if source_version is not None:
         stored_proposal_payload["source_version"] = source_version
 

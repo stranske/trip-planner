@@ -406,9 +406,9 @@ def test_submit_builds_costed_proposal_not_policy_preview(
     assert sum(call["path"] == "/api/planner/proposals" for call in calls) == 1
 
 
-@pytest.mark.parametrize("use_recorded_alias", [False, True], ids=["current-id", "recorded-alias"])
+@pytest.mark.parametrize("reference", ["current-id", "recorded-alias", "unbound-snapshot"])
 def test_direct_proposal_submission_refuses_rejected_route_when_another_is_eligible(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch, use_recorded_alias: bool
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, reference: str
 ) -> None:
     from scripts import check_full_product_verification as verifier
 
@@ -448,8 +448,30 @@ def test_direct_proposal_submission_refuses_rejected_route_when_another_is_eligi
     action_url = f"{url}/route-options/{target_id}/action"
     rejected = client.post(action_url, json={"action_type": "reject"})
     assert rejected.status_code == 200, rejected.text
-    scenario_id = f"scenario:{trip_id}:1" if use_recorded_alias else target_id
-    if use_recorded_alias:
+    scenario_id = target_id if reference == "current-id" else f"scenario:{trip_id}:1"
+    saved = None
+    if reference != "current-id":
+        base_saved = initial.json()["saved_scenarios"][0]
+        base_version = next(
+            version
+            for version in base_saved["versions"]
+            if version["version_id"] == base_saved["current_version_id"]
+        )
+        saved_response = client.post(
+            f"/api/trips/{trip_id}/saved-scenarios",
+            json={
+                "title": "Saved route before reranking",
+                "label": "compliant_first",
+                "snapshot_refs": {
+                    **base_version["snapshot_refs"],
+                    "itinerary_scenario_id": scenario_id,
+                    "policy_state_id": f"policy-state:{trip_id}",
+                },
+            },
+        )
+        assert saved_response.status_code == 201, saved_response.text
+        saved = saved_response.json()["saved_scenario"]
+    if reference == "recorded-alias":
         with get_session_factory()() as db_session:
             session = db_session.get(PersistedPlanningSessionState, f"session:{trip_id}")
             assert session is not None
@@ -483,14 +505,27 @@ def test_direct_proposal_submission_refuses_rejected_route_when_another_is_eligi
     }
     direct = client.put(f"{url}/proposal", json=payload)
     assert direct.status_code == 400
-    assert "rejected route" in direct.json()["detail"]
+    expected_error = "could not be matched" if reference == "unbound-snapshot" else "rejected route"
+    assert expected_error in direct.json()["detail"]
     assert not any(call["path"] == "/api/planner/proposals" for call in calls)
+    if reference == "unbound-snapshot":
+        return
 
     reopened = client.post(action_url, json={"action_type": "reopen"})
     assert reopened.status_code == 200, reopened.text
+    if saved is not None:
+        response = verifier._fixture("proposal_submit_deferred.json")["response"]
+        payload["response"] = {
+            **response,
+            "result_payload": {**response["result_payload"], "scenario_id": scenario_id},
+        }
     submitted = client.put(f"{url}/proposal", json=payload)
     assert submitted.status_code == 200, submitted.text
-    assert submitted.json()["proposal_state"]["scenario_id"] == target_id
+    state = submitted.json()["proposal_state"]
+    assert state["scenario_id"] == target_id
+    if saved is not None:
+        assert state["submission"]["linkage"]["scenario_id"] == target_id
+        assert state["proposal"]["source_version"]["version_id"] == saved["current_version_id"]
 
 
 def _focused_live_tpp_env() -> dict[str, str]:
