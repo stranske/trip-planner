@@ -2660,6 +2660,74 @@ def test_refresh_reads_the_verdict_while_approval_is_still_pending(
     )
 
 
+def test_refresh_ingests_omitted_verdict_id_for_submission_stored_under_alias(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A pre-upgrade submission keeps its recorded alias as the verdict linkage."""
+
+    from trip_planner.persistence.models.session import PersistedPlanningSessionState
+
+    monkeypatch.setenv("TPP_BASE_URL", "https://tpp.example.test")
+    monkeypatch.setenv("TPP_ACCESS_TOKEN", "token-123")
+    monkeypatch.setenv("TPP_OIDC_PROVIDER", "okta")
+    submission, poll = _deferred_submission_and_poll()
+    evaluation = _FakeHTTPResponse(
+        200,
+        {
+            "trip_id": "placeholder",
+            "proposal_id": "proposal:placeholder",
+            "proposal_version": "proposal-v3",
+            "execution_id": "exec-live-009",
+            "request_id": "ignored",
+            "correlation_id": {"value": "ignored", "issued_by": "tpp"},
+            "outcome": "compliant",
+            "result_endpoint": "GET /api/planner/executions/exec-live-009/evaluation-result",
+            "status_endpoint": "https://tpp.example.test/api/planner/proposals/p/executions/exec-live-009",
+            "policy_result": {"status": "pass", "issues": [], "policy_version": "policy-v1"},
+            "blocking_issues": [],
+            "preferred_alternatives": [],
+            "exception_requirements": [],
+            "reoptimization_guidance": [],
+            "generated_at": "2026-09-22T23:57:06Z",
+        },
+    )
+    _install_fake_http(monkeypatch, [submission, poll, evaluation])
+    trip_id = _submit_deferred_trip(client)
+    evaluation._payload["trip_id"] = trip_id
+    evaluation._payload["proposal_id"] = f"proposal:{trip_id}"
+    evaluation.text = json.dumps(evaluation._payload)
+
+    workspace = client.get(f"/api/workspace/{trip_id}").json()
+    measured = next(
+        row for row in workspace["route_comparison"]["scenarios"] if row.get("bundle_id")
+    )
+    alias = f"scenario:{trip_id}:1"
+    assert alias != measured["scenario_id"]
+    with get_session_factory()() as session:
+        planning = session.get(
+            PersistedPlanningSessionState, workspace["session"]["session_state_id"]
+        )
+        assert planning is not None
+        presentation = dict(planning.recent_option_presentations[0])
+        presentation["scenario_bundle_ids"] = {
+            **(presentation.get("scenario_bundle_ids") or {}),
+            alias: measured["bundle_id"],
+        }
+        planning.recent_option_presentations = [presentation]
+        record = session.get(PersistedProposalState, f"proposal-state:{trip_id}")
+        assert record is not None
+        record.scenario_id = alias
+        session.commit()
+
+    refreshed = client.post(f"/api/workspace/{trip_id}/proposal/refresh")
+
+    assert refreshed.status_code == 200, refreshed.text
+    state = refreshed.json()["proposal_state"]
+    assert state["summary"]["evaluation_result_status"] == "compliant"
+    assert state["evaluation"]["linkage"]["scenario_id"] == alias
+
+
 def test_refresh_with_no_verdict_yet_keeps_waiting_without_recording_a_failure(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,

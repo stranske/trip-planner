@@ -18,14 +18,18 @@ import pytest
 from fastapi.testclient import TestClient
 
 from trip_planner.app.main import create_app
+from trip_planner.app.services import workspace as workspace_service
 from trip_planner.app.services.policy import resolve_configured_organization_id
 from trip_planner.app.services.proposal import (
+    WorkspaceProposalRouteUnavailableError,
     _home_airport_from_workspace,
     _selected_scenario_row,
     _validate_persisted_scenario_id,
 )
-from trip_planner.integrations.tpp import TPPResponseEnvelope
-from trip_planner.persistence.db import reset_database_state
+from trip_planner.integrations.tpp import TPPRequestEnvelope, TPPResponseEnvelope
+from trip_planner.itinerary.search import materialized_itinerary_scenario_id
+from trip_planner.persistence.db import get_session_factory, reset_database_state
+from trip_planner.persistence.models.session import PersistedPlanningSessionState
 
 
 @pytest.fixture
@@ -86,7 +90,12 @@ def test_sync_persists_policy_from_successful_tpp_response(
     )
     fixture = json.loads(fixture_path.read_text(encoding="utf-8"))
 
-    def tpp_response(request, _response_payload, *, trip_plan_payload):
+    def tpp_response(
+        request: TPPRequestEnvelope,
+        _response_payload: dict[str, Any] | None,
+        *,
+        trip_plan_payload: dict[str, Any],
+    ) -> TPPResponseEnvelope:
         assert request.organization_id == "org-acme"
         assert request.trip_id == trip_id
         assert trip_plan_payload
@@ -159,8 +168,70 @@ def test_submission_maps_current_saved_snapshot_to_materialized_row() -> None:
     comparison["lead_scenario_id"] = "saved:one"
     assert _selected_scenario_row(workspace, None) == {"scenario_id": "other"}
     for scenario_id in ("saved:one", "snapshot:one"):
-        with pytest.raises(ValueError, match="rejected route"):
+        with pytest.raises(WorkspaceProposalRouteUnavailableError, match="rejected route"):
             _selected_scenario_row(workspace, scenario_id)
+
+
+def test_submission_resolves_snapshot_and_legacy_rank_id_after_rerank() -> None:
+    saved_row = {
+        "scenario_id": "saved:one",
+        "title": "Saved itinerary",
+        "bundle_id": "bundle:lead",
+        "state": "baseline",
+    }
+    workspace: dict[str, Any] = {
+        "trip_record": {"trip": {"trip_id": "trip-one"}},
+        "route_comparison": {
+            "trip_id": "trip-one",
+            "lead_scenario_id": "scenario:trip-one:bundle:lead",
+            "scenarios": [
+                {
+                    "scenario_id": "scenario:trip-one:bundle:lead",
+                    "bundle_id": "bundle:lead",
+                    "state": "baseline",
+                },
+                {
+                    "scenario_id": "scenario:trip-one:bundle:rejected",
+                    "bundle_id": "bundle:rejected",
+                    "state": "rejected",
+                },
+                saved_row,
+            ],
+        },
+        "session": {
+            "current_saved_scenario_id": "saved:one",
+            "recent_option_presentations": [
+                {
+                    "option_set_id": "option-set:trip-one:workspace-panel",
+                    "rejected_option_ids": ["scenario:trip-one:1"],
+                    "scenario_bundle_ids": {"scenario:trip-one:1": "bundle:rejected"},
+                    "surfaced_option_ids": [
+                        "scenario:trip-one:bundle:lead",
+                        "scenario:trip-one:bundle:rejected",
+                    ],
+                }
+            ],
+        },
+        "saved_scenarios": [
+            {
+                "saved_scenario_id": "saved:one",
+                "current_version_id": "version:one",
+                "versions": [
+                    {
+                        "version_id": "version:one",
+                        "snapshot_refs": {"itinerary_scenario_id": "snapshot:one"},
+                    }
+                ],
+            }
+        ],
+    }
+    assert _selected_scenario_row(workspace, "snapshot:one") == saved_row
+    with pytest.raises(WorkspaceProposalRouteUnavailableError, match="rejected route"):
+        _selected_scenario_row(workspace, "scenario:trip-one:1")
+    workspace["route_comparison"]["scenarios"][1]["state"] = "active"
+    reopened = _selected_scenario_row(workspace, "scenario:trip-one:1")
+    assert reopened is not None
+    assert reopened["scenario_id"] == "scenario:trip-one:bundle:rejected"
 
 
 def test_submission_implicit_selection_uses_comparison_when_saved_ref_is_stale() -> None:
@@ -333,6 +404,128 @@ def test_submit_builds_costed_proposal_not_policy_preview(
     assert "proposal-preview" not in proposal_payload["proposal_id"]
     assert proposal_payload["cost_summary"]["total_estimated_cost"] == 620.0
     assert sum(call["path"] == "/api/planner/proposals" for call in calls) == 1
+
+
+@pytest.mark.parametrize("reference", ["current-id", "recorded-alias", "unbound-snapshot"])
+def test_direct_proposal_submission_refuses_rejected_route_when_another_is_eligible(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, reference: str
+) -> None:
+    from scripts import check_full_product_verification as verifier
+
+    for key, value in _focused_live_tpp_env().items():
+        monkeypatch.setenv(key, value)
+    calls = _install_focused_live_tpp_transport(monkeypatch)
+    build_search = workspace_service._build_runtime_scenario_search_for_trip
+    reranked = False
+
+    def search_with_alternate(**kwargs: Any) -> dict[str, Any]:
+        search = build_search(**kwargs)
+        if search["scenarios"]:
+            lead, *_ = search["scenarios"]
+            bundle_id = "bundle:proposal-alternate"
+            alternate = {
+                **lead,
+                "bundle_id": bundle_id,
+                "rank": 2,
+                "scenario_id": materialized_itinerary_scenario_id(
+                    kwargs["record"].trip_id, bundle_id
+                ),
+            }
+            search["scenarios"] = (
+                [{**alternate, "rank": 1}, {**lead, "rank": 2}] if reranked else [lead, alternate]
+            )
+        return search
+
+    monkeypatch.setattr(
+        workspace_service, "_build_runtime_scenario_search_for_trip", search_with_alternate
+    )
+    trip_id = _business_trip(client)
+    url = f"/api/workspace/{trip_id}"
+    initial = client.get(url)
+    assert initial.status_code == 200, initial.text
+    target, alternate = initial.json()["route_comparison"]["scenarios"]
+    target_id = target["scenario_id"]
+    action_url = f"{url}/route-options/{target_id}/action"
+    rejected = client.post(action_url, json={"action_type": "reject"})
+    assert rejected.status_code == 200, rejected.text
+    scenario_id = target_id if reference == "current-id" else f"scenario:{trip_id}:1"
+    saved = None
+    if reference != "current-id":
+        base_saved = initial.json()["saved_scenarios"][0]
+        base_version = next(
+            version
+            for version in base_saved["versions"]
+            if version["version_id"] == base_saved["current_version_id"]
+        )
+        saved_response = client.post(
+            f"/api/trips/{trip_id}/saved-scenarios",
+            json={
+                "title": "Saved route before reranking",
+                "label": "compliant_first",
+                "snapshot_refs": {
+                    **base_version["snapshot_refs"],
+                    "itinerary_scenario_id": scenario_id,
+                    "policy_state_id": f"policy-state:{trip_id}",
+                },
+            },
+        )
+        assert saved_response.status_code == 201, saved_response.text
+        saved = saved_response.json()["saved_scenario"]
+    if reference == "recorded-alias":
+        with get_session_factory()() as db_session:
+            session = db_session.get(PersistedPlanningSessionState, f"session:{trip_id}")
+            assert session is not None
+            presentation = session.recent_option_presentations[0]
+            session.recent_option_presentations = [
+                {
+                    **presentation,
+                    "scenario_bundle_ids": {
+                        **presentation["scenario_bundle_ids"],
+                        scenario_id: target["bundle_id"],
+                    },
+                }
+            ]
+            db_session.commit()
+
+    reranked = True
+    comparison_response = client.get(url)
+    assert comparison_response.status_code == 200, comparison_response.text
+    workspace = comparison_response.json()
+    first, second = workspace["route_comparison"]["scenarios"]
+    assert (first["scenario_id"], second["scenario_id"]) == (alternate["scenario_id"], target_id)
+    assert second["state"] == "rejected"
+    assert _selected_scenario_row(workspace, None) == first
+
+    proposal = verifier._proposal_payload(trip_id)
+    payload = {
+        "scenario_id": scenario_id,
+        "proposal_version": "v1",
+        "proposal": proposal,
+        "request": verifier._prepared_submission_request(trip_id, proposal["proposal_id"]),
+    }
+    direct = client.put(f"{url}/proposal", json=payload)
+    assert direct.status_code == 400
+    expected_error = "could not be matched" if reference == "unbound-snapshot" else "rejected route"
+    assert expected_error in direct.json()["detail"]
+    assert not any(call["path"] == "/api/planner/proposals" for call in calls)
+    if reference == "unbound-snapshot":
+        return
+
+    reopened = client.post(action_url, json={"action_type": "reopen"})
+    assert reopened.status_code == 200, reopened.text
+    if saved is not None:
+        response = verifier._fixture("proposal_submit_deferred.json")["response"]
+        payload["response"] = {
+            **response,
+            "result_payload": {**response["result_payload"], "scenario_id": scenario_id},
+        }
+    submitted = client.put(f"{url}/proposal", json=payload)
+    assert submitted.status_code == 200, submitted.text
+    state = submitted.json()["proposal_state"]
+    assert state["scenario_id"] == target_id
+    if saved is not None:
+        assert state["submission"]["linkage"]["scenario_id"] == target_id
+        assert state["proposal"]["source_version"]["version_id"] == saved["current_version_id"]
 
 
 def _focused_live_tpp_env() -> dict[str, str]:
