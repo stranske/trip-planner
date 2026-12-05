@@ -40,6 +40,23 @@ _LEGACY_FIXTURE_BUNDLE_IDS = {
     "bundle-kyoto-culture-day",
     "bundle-osaka-arrival",
 }
+
+
+def _planner_feedback_body(
+    workspace_payload: dict[str, Any],
+    *,
+    action_type: str,
+    decision_id: str | None = None,
+    presentation_id: str | None = None,
+) -> dict[str, Any]:
+    resolved_presentation_id = presentation_id or workspace_payload["session"][
+        "recent_option_presentations"
+    ][0]["presentation_id"]
+    return {
+        "action_type": action_type,
+        "decision_id": decision_id,
+        "presentation_id": resolved_presentation_id,
+    }
 _FIXTURE_ADAPTER_MARKERS = {
     "PersistedTripInventoryFixtureAdapter",
     "persisted-trip-fixture-inventory",
@@ -2738,7 +2755,8 @@ def test_workspace_option_feedback_feeds_preference_evidence(
     assert before_evidence == []
 
     updated = client.post(
-        f"{url}/planner/options/{option_id}/feedback", json={"action_type": "accept"}
+        f"{url}/planner/options/{option_id}/feedback",
+        json=_planner_feedback_body(initial.json(), action_type="accept"),
     )
     assert updated.status_code == 200, updated.text
     evidence, after = resolutions[-1]
@@ -2748,6 +2766,125 @@ def test_workspace_option_feedback_feeds_preference_evidence(
     assert evidence[0].affected_dimensions == [dimension]
     assert before.profile.tradeoff_dimensions[dimension].value == pytest.approx(-0.2)
     assert after.profile.tradeoff_dimensions[dimension].value > -0.2
+
+
+def test_workspace_option_feedback_preference_evidence_respects_presentation_revision(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolve = scenarios_service.resolve_leisure_profile
+    resolutions: list[tuple[list[Any], Any]] = []
+    fixture = (
+        Path(__file__).resolve().parents[1]
+        / "fixtures"
+        / "itinerary"
+        / "feasibility"
+        / "coherent_low_friction_route.json"
+    )
+    one_base = json.loads(fixture.read_text(encoding="utf-8"))
+    two_bases = deepcopy(one_base)
+    two_bases["bundle_id"] = "bundle:kyoto-and-osaka"
+    osaka_lodging = deepcopy(one_base["lodging_options"][0])
+    osaka_lodging.update(option_id="lodg-osaka", name="Osaka Hotel", destination_id="dest-osaka")
+    osaka_lodging["location_summary"]["destination_id"] = "dest-osaka"
+    two_bases["lodging_options"].append(osaka_lodging)
+    two_bases["composition_summary"]["component_option_ids"].append("lodg-osaka")
+    bundles = [InventoryBundle.from_dict(payload) for payload in (one_base, two_bases)]
+    monkeypatch.setattr(
+        workspace_service, "assemble_inventory_bundles_for_trip", lambda **_: bundles
+    )
+
+    def capture_resolution(profile, evidence):
+        resolved = resolve(profile, evidence)
+        resolutions.append((list(evidence), resolved))
+        return resolved
+
+    monkeypatch.setattr(scenarios_service, "resolve_leisure_profile", capture_resolution)
+
+    original_runtime_search = workspace_service._build_runtime_scenario_search_for_trip
+    workspace_reads = 0
+
+    def swap_ranked_scenarios(*args, **kwargs):
+        nonlocal workspace_reads
+        workspace_reads += 1
+        search = original_runtime_search(*args, **kwargs)
+        if workspace_reads > 1:
+            scenarios = list(search.get("scenarios") or [])
+            if len(scenarios) >= 2:
+                search = {**search, "scenarios": [scenarios[1], scenarios[0], *scenarios[2:]]}
+        return search
+
+    monkeypatch.setattr(
+        workspace_service, "_build_runtime_scenario_search_for_trip", swap_ranked_scenarios
+    )
+
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Kyoto bundle comparison",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 4, "primary_regions": ["Kyoto"]},
+        },
+    )
+    assert created.status_code == 201, created.text
+    trip_id = created.json()["trip"]["trip_id"]
+    workspace_url = f"/api/workspace/{trip_id}"
+
+    initial = client.get(workspace_url)
+    assert initial.status_code == 200, initial.text
+    initial_payload = initial.json()
+    stale_presentation_id = initial_payload["session"]["recent_option_presentations"][0][
+        "presentation_id"
+    ]
+    scenarios = initial_payload["scenario_search"]["scenarios"]
+    options_by_bundle = {scenario["bundle_id"]: scenario["scenario_id"] for scenario in scenarios}
+    ranked_first = scenarios[0]["scenario_id"]
+    stale_option_id = ranked_first
+
+    refreshed = client.get(workspace_url)
+    assert refreshed.status_code == 200, refreshed.text
+    refreshed_payload = refreshed.json()
+    fresh_presentation_id = refreshed_payload["session"]["recent_option_presentations"][0][
+        "presentation_id"
+    ]
+    assert fresh_presentation_id != stale_presentation_id
+    refreshed_scenarios = refreshed_payload["scenario_search"]["scenarios"]
+    assert refreshed_scenarios[0]["scenario_id"] != ranked_first
+    fresh_option_id = refreshed_scenarios[0]["scenario_id"]
+
+    evidence_before_stale = resolutions[-1][0]
+    stale_feedback = client.post(
+        f"{workspace_url}/planner/options/{stale_option_id}/feedback",
+        json=_planner_feedback_body(
+            initial_payload,
+            action_type="accept",
+            presentation_id=stale_presentation_id,
+        ),
+    )
+    assert stale_feedback.status_code == 400, stale_feedback.text
+    assert resolutions[-1][0] == evidence_before_stale
+
+    first_accept = client.post(
+        f"{workspace_url}/planner/options/{fresh_option_id}/feedback",
+        json=_planner_feedback_body(refreshed_payload, action_type="accept"),
+    )
+    assert first_accept.status_code == 200, first_accept.text
+    evidence_after_first, profile_after_first = resolutions[-1]
+    assert len(evidence_after_first) == 1
+    assert evidence_after_first[0].option_evidence.option_id == fresh_option_id
+    expected_base_count = 1 if options_by_bundle[one_base["bundle_id"]] == fresh_option_id else 2
+    if expected_base_count == 1:
+        assert profile_after_first.profile.tradeoff_dimensions["breadth_vs_depth"].value > -0.2
+    else:
+        assert profile_after_first.profile.tradeoff_dimensions["breadth_vs_depth"].value < -0.2
+
+    duplicate_accept = client.post(
+        f"{workspace_url}/planner/options/{fresh_option_id}/feedback",
+        json=_planner_feedback_body(first_accept.json(), action_type="accept"),
+    )
+    assert duplicate_accept.status_code == 200, duplicate_accept.text
+    evidence_after_retry, profile_after_retry = resolutions[-1]
+    assert evidence_after_retry == evidence_after_first
+    assert profile_after_retry.profile.tradeoff_dimensions == profile_after_first.profile.tradeoff_dimensions
 
 
 def test_workspace_option_feedback_persists_across_reload(client: TestClient) -> None:
@@ -2768,7 +2905,7 @@ def test_workspace_option_feedback_persists_across_reload(client: TestClient) ->
 
     updated = client.post(
         f"/api/workspace/{trip_id}/planner/options/{option_id}/feedback",
-        json={"action_type": "save_as_fallback", "decision_id": None},
+        json=_planner_feedback_body(initial.json(), action_type="save_as_fallback", decision_id=None),
     )
 
     assert updated.status_code == 200
@@ -2873,7 +3010,7 @@ def test_workspace_option_feedback_reuses_recent_presentation_ids(client: TestCl
 
     updated = client.post(
         f"/api/workspace/{trip_id}/planner/options/{option_id}/feedback",
-        json={"action_type": "accept", "decision_id": None},
+        json=_planner_feedback_body(initial.json(), action_type="accept", decision_id=None),
     )
 
     assert updated.status_code == 200
@@ -3136,10 +3273,11 @@ def test_workspace_option_feedback_rejects_unknown_option_id(client: TestClient)
         },
     )
     trip_id = created.json()["trip"]["trip_id"]
+    initial = client.get(f"/api/workspace/{trip_id}")
 
     invalid = client.post(
         f"/api/workspace/{trip_id}/planner/options/option:missing/feedback",
-        json={"action_type": "save_as_fallback", "decision_id": None},
+        json=_planner_feedback_body(initial.json(), action_type="save_as_fallback", decision_id=None),
     )
 
     assert invalid.status_code == 400
@@ -3160,12 +3298,13 @@ def test_workspace_activity_log_is_capped_for_persisted_trips(client: TestClient
     trip_id = created.json()["trip"]["trip_id"]
     initial = client.get(f"/api/workspace/{trip_id}")
     assert initial.status_code == 200, initial.text
-    option_id = initial.json()["planner_panel_state"]["option_set"]["options"][0]["option_id"]
+    workspace_payload = initial.json()
+    option_id = workspace_payload["planner_panel_state"]["option_set"]["options"][0]["option_id"]
     for index in range(55):
         action_type = "save_as_fallback" if index % 2 == 0 else "reject"
         response = client.post(
             f"/api/workspace/{trip_id}/planner/options/{option_id}/feedback",
-            json={"action_type": action_type, "decision_id": None},
+            json=_planner_feedback_body(workspace_payload, action_type=action_type, decision_id=None),
         )
         assert response.status_code == 200
 

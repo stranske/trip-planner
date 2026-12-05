@@ -942,6 +942,33 @@ def _bootstrap_option_set_id(trip_id: str) -> str:
     return f"option-set:{trip_id}:workspace-panel"
 
 
+def _workspace_panel_presentation_id(trip_id: str) -> str:
+    return f"presentation:{trip_id}:workspace-panel:{secrets.token_hex(4)}"
+
+
+def _current_workspace_presentation_snapshot(
+    session_record: PersistedPlanningSessionState,
+) -> dict[str, Any]:
+    if not session_record.recent_option_presentations:
+        return {}
+    presentation = session_record.recent_option_presentations[0]
+    return presentation if isinstance(presentation, dict) else {}
+
+
+def _require_matching_workspace_presentation(
+    session_record: PersistedPlanningSessionState,
+    *,
+    presentation_id: str,
+) -> dict[str, Any]:
+    current = _current_workspace_presentation_snapshot(session_record)
+    current_id = current.get("presentation_id")
+    if not current_id or presentation_id != current_id:
+        raise ValueError(
+            "Workspace planner presentation is stale; refresh the workspace before submitting feedback."
+        )
+    return current
+
+
 def _bootstrap_scope_label(record: PersistedTrip) -> str:
     primary_regions = [region for region in record.primary_regions if region]
     if primary_regions:
@@ -1945,37 +1972,33 @@ def _sync_workspace_session_record(
         if session_record.recent_option_presentations
         else None
     )
+    # Snapshot bundle features alongside the IDs the traveler sees. Scenario IDs
+    # encode rank and cannot identify a bundle after a rerank, so bump the
+    # presentation revision whenever rank order or bundle features change.
     if (
         presentation is None
         or presentation.get("option_set_id") != option_set_id
         or presentation.get("surfaced_option_ids") != surfaced_option_ids
         or presentation.get("highlighted_option_id") not in surfaced_option_ids
+        or presentation.get("lodging_base_counts") != lodging_base_counts
     ):
-        session_record.recent_option_presentations = [
-            OptionPresentationRecord(
-                presentation_id=f"presentation:{record.trip_id}:workspace-panel",
-                option_set_id=option_set_id,
-                shown_at=session_record.last_updated_at,
-                surface_kind="scenario_comparison",
-                surfaced_option_ids=surfaced_option_ids,
-                highlighted_option_id=surfaced_option_ids[0],
-                summary=(
-                    "Runtime workspace scenarios are ready for comparison."
-                    if runtime_option_ids
-                    else "Persisted workspace bootstrap scenarios are ready for comparison."
-                ),
-                notes=["Initial workspace planner presentation."],
-            ).to_dict()
-        ]
-        updated = True
-
-    # Snapshot the feature alongside the IDs that the traveler actually sees.
-    # Scenario IDs encode rank and cannot identify a bundle after a rerank.
-    presentation = session_record.recent_option_presentations[0]
-    if presentation.get("lodging_base_counts") != lodging_base_counts:
-        session_record.recent_option_presentations = [
-            {**presentation, "lodging_base_counts": lodging_base_counts}
-        ]
+        refreshed = OptionPresentationRecord(
+            presentation_id=_workspace_panel_presentation_id(record.trip_id),
+            option_set_id=option_set_id,
+            shown_at=session_record.last_updated_at,
+            surface_kind="scenario_comparison",
+            surfaced_option_ids=surfaced_option_ids,
+            highlighted_option_id=surfaced_option_ids[0],
+            summary=(
+                "Runtime workspace scenarios are ready for comparison."
+                if runtime_option_ids
+                else "Persisted workspace bootstrap scenarios are ready for comparison."
+            ),
+            notes=["Initial workspace planner presentation."],
+        ).to_dict()
+        if lodging_base_counts is not None:
+            refreshed["lodging_base_counts"] = lodging_base_counts
+        session_record.recent_option_presentations = [refreshed]
         updated = True
 
     if _workspace_bootstrap_decision_needs_link(session_record, record.trip_id):
@@ -3240,6 +3263,7 @@ def _record_workspace_preference_evidence(
     session_record: PersistedPlanningSessionState,
     *,
     record: PersistedTrip,
+    presentation_snapshot: dict[str, Any],
     option_set_id: str,
     option_id: str,
     action_type: str,
@@ -3249,8 +3273,7 @@ def _record_workspace_preference_evidence(
 ) -> None:
     if record.mode != "leisure" or action_type != "accept" or already_selected:
         return
-    snapshot = session_record.recent_option_presentations[0]
-    lodging_base_counts = snapshot.get("lodging_base_counts") or {}
+    lodging_base_counts = presentation_snapshot.get("lodging_base_counts") or {}
     preference_update = build_lodging_base_reaction_update(
         _runtime_leisure_profile(
             primary_regions=tuple(record.primary_regions),
@@ -3281,11 +3304,15 @@ def submit_workspace_option_feedback(
     option_id: str,
     action_type: str,
     decision_id: str | None = None,
+    presentation_id: str,
     include_debug: bool = True,
 ) -> dict[str, Any]:
     _lock_workspace_trip(db_session, trip_id=trip_id, user_id=user.user_id)
     record = _get_owned_trip_record(db_session, user=user, trip_id=trip_id)
     session_record = _get_or_create_workspace_session_record(db_session, record=record)
+    presentation_snapshot = _require_matching_workspace_presentation(
+        session_record, presentation_id=presentation_id
+    )
     session = PlanningSessionState.from_dict(_serialize_session_record(session_record))
     option_set_id, valid_option_ids = _current_workspace_option_set(session, trip_id=trip_id)
     if option_id not in valid_option_ids:
@@ -3367,6 +3394,7 @@ def submit_workspace_option_feedback(
     _record_workspace_preference_evidence(
         session_record,
         record=record,
+        presentation_snapshot=presentation_snapshot,
         option_set_id=option_set_id,
         option_id=option_id,
         action_type=action_type,

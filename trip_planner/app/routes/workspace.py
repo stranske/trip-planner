@@ -343,6 +343,7 @@ def record_planner_option_feedback(
             option_id=option_id,
             action_type=payload.action_type,
             decision_id=payload.decision_id,
+            presentation_id=payload.presentation_id,
             include_debug=False,
         )
     except WorkspaceTripNotFoundError as error:

@@ -1639,6 +1639,11 @@ function WorkspacePageContent({
     setPlannerBusyLabel("Saving planner feedback...");
     plannerSessionLoadVersion.current += 1;
     try {
+      const presentationId =
+        currentWorkspace.session.recent_option_presentations[0]?.presentation_id;
+      if (!presentationId) {
+        throw new Error("Planner options are not ready for feedback yet.");
+      }
       const nextWorkspace = await submitPlannerOptionFeedback(
         trip.trip_id,
         optionId,
@@ -1648,7 +1653,8 @@ function WorkspacePageContent({
           | "revise"
           | "save_as_fallback"
           | "do_more_before_asking_again",
-        decisionId
+        decisionId,
+        presentationId
       );
       setCurrentWorkspace(nextWorkspace);
       if (actionType === "reject" && selectedScenarioId === optionId) {
