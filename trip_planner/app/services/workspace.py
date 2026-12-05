@@ -68,6 +68,7 @@ from trip_planner.itinerary import (
 )
 from trip_planner.itinerary.search import (
     bundle_ids_for_itinerary_scenario_ids,
+    itinerary_bundle_id_from_scenario_id,
     itinerary_scenario_ids_for_bundles,
 )
 from trip_planner.options import InventoryBundle
@@ -400,6 +401,8 @@ def _trip_id_from_option_set_id(option_set_id: str) -> str | None:
 def _merged_scenario_bundle_ids(
     presentation: dict[str, Any],
     scenarios: Sequence[dict[str, Any]],
+    *,
+    trip_id: str,
 ) -> dict[str, str]:
     merged = {
         str(option_id): str(bundle_id)
@@ -412,28 +415,25 @@ def _merged_scenario_bundle_ids(
         if (
             isinstance(scenario_id, str)
             and isinstance(bundle_id, str)
-            and scenario_id not in merged
+            # Rank aliases are historical evidence only when already recorded.
+            and not scenario_id.removeprefix(f"scenario:{trip_id}:").isdigit()
         ):
             merged[scenario_id] = bundle_id
     return merged
 
 
-def _bind_scenario_bundle(presentation: dict[str, Any], scenario_id: str, bundle_id: str) -> None:
-    bindings = dict(presentation.get("scenario_bundle_ids") or {})
-    bindings[scenario_id] = bundle_id
-    presentation["scenario_bundle_ids"] = bindings
-
-
-def _rejected_bundle_ids(presentation: dict[str, Any]) -> set[str]:
+def _rejected_bundle_ids(
+    presentation: dict[str, Any], *, trip_id: str, scenario_bundle_ids: dict[str, str]
+) -> set[str]:
     return {
         item
         for item in presentation.get("rejected_bundle_ids", [])
         if isinstance(item, str) and item
-    }
-
-
-def _set_rejected_bundle_ids(presentation: dict[str, Any], bundle_ids: set[str]) -> None:
-    presentation["rejected_bundle_ids"] = sorted(bundle_ids)
+    } or bundle_ids_for_itinerary_scenario_ids(
+        presentation.get("rejected_option_ids", []),
+        trip_id=trip_id,
+        scenario_bundle_ids=scenario_bundle_ids,
+    )
 
 
 def _normalize_option_ids_for_bundles(
@@ -460,15 +460,11 @@ def _refresh_presentation_scenario_bindings(
     if not scenarios:
         return presentation
 
-    scenario_bundle_ids = _merged_scenario_bundle_ids(presentation, scenarios)
+    scenario_bundle_ids = _merged_scenario_bundle_ids(presentation, scenarios, trip_id=trip_id)
     surfaced_option_ids = [str(scenario["scenario_id"]) for scenario in scenarios]
-    rejected_bundles = _rejected_bundle_ids(presentation)
-    if not rejected_bundles:
-        rejected_bundles = bundle_ids_for_itinerary_scenario_ids(
-            presentation.get("rejected_option_ids", []),
-            trip_id=trip_id,
-            scenario_bundle_ids=scenario_bundle_ids,
-        )
+    rejected_bundles = _rejected_bundle_ids(
+        presentation, trip_id=trip_id, scenario_bundle_ids=scenario_bundle_ids
+    )
     rejected_option_ids = sorted(itinerary_scenario_ids_for_bundles(rejected_bundles, scenarios))
     selected_option_id = presentation.get("selected_option_id")
     normalized_selected: str | None = None
@@ -1063,7 +1059,7 @@ def _default_workspace_session(record: PersistedTrip) -> PlanningSessionState:
 
 
 def _serialize_session_record(record: PersistedPlanningSessionState) -> dict[str, Any]:
-    return PlanningSessionState.from_dict(
+    session = PlanningSessionState.from_dict(
         {
             "session_state_id": record.session_state_id,
             "trip_id": record.trip_id,
@@ -1086,6 +1082,12 @@ def _serialize_session_record(record: PersistedPlanningSessionState) -> dict[str
             "notes": list(record.notes),
         }
     ).to_dict()
+    for stored, serialized in zip(
+        record.recent_option_presentations, session["recent_option_presentations"], strict=True
+    ):
+        serialized["scenario_bundle_ids"] = stored.get("scenario_bundle_ids", {})
+        serialized["rejected_bundle_ids"] = stored.get("rejected_bundle_ids", [])
+    return session
 
 
 def _bootstrap_saved_scenario_id(*, trip_id: str, label: str) -> str:
@@ -1287,14 +1289,12 @@ def _session_feedback_state(
     scenario_list = list(scenarios or ())
     trip_id = _trip_id_from_option_set_id(option_set_id)
     if trip_id and scenario_list:
-        scenario_bundle_ids = _merged_scenario_bundle_ids(presentation, scenario_list)
-        rejected_bundles = _rejected_bundle_ids(presentation)
-        if not rejected_bundles:
-            rejected_bundles = bundle_ids_for_itinerary_scenario_ids(
-                presentation.get("rejected_option_ids", []),
-                trip_id=trip_id,
-                scenario_bundle_ids=scenario_bundle_ids,
-            )
+        scenario_bundle_ids = _merged_scenario_bundle_ids(
+            presentation, scenario_list, trip_id=trip_id
+        )
+        rejected_bundles = _rejected_bundle_ids(
+            presentation, trip_id=trip_id, scenario_bundle_ids=scenario_bundle_ids
+        )
         rejected_option_ids = itinerary_scenario_ids_for_bundles(
             rejected_bundles,
             scenario_list,
@@ -3297,12 +3297,40 @@ def _current_workspace_option_set(
 
 
 def _store_workspace_option_presentation(
-    session_record: PersistedPlanningSessionState, presentation: OptionPresentationRecord
+    session_record: PersistedPlanningSessionState,
+    presentation: OptionPresentationRecord,
+    *,
+    trip_id: str,
+    option_id: str,
+    rejected: bool | None,
 ) -> None:
     previous = session_record.recent_option_presentations
-    session_record.recent_option_presentations = [
-        {**(previous[0] if previous else {}), **presentation.to_dict()}
-    ]
+    stored = previous[0] if previous else {}
+    updated = {**stored, **presentation.to_dict()}
+    bindings = _merged_scenario_bundle_ids(stored, (), trip_id=trip_id)
+    bundle_id = itinerary_bundle_id_from_scenario_id(
+        option_id, trip_id=trip_id, scenario_bundle_ids=bindings
+    )
+    if rejected is not None and bundle_id:
+        rejected_bundles = _rejected_bundle_ids(
+            stored, trip_id=trip_id, scenario_bundle_ids=bindings
+        )
+        if rejected:
+            rejected_bundles.add(bundle_id)
+        else:
+            rejected_bundles.discard(bundle_id)
+        updated["rejected_bundle_ids"] = sorted(rejected_bundles)
+        projected = set(presentation.rejected_option_ids)
+        for surfaced_id in presentation.surfaced_option_ids:
+            surfaced_bundle = itinerary_bundle_id_from_scenario_id(
+                surfaced_id, trip_id=trip_id, scenario_bundle_ids=bindings
+            )
+            if surfaced_bundle in rejected_bundles:
+                projected.add(surfaced_id)
+            elif surfaced_bundle:
+                projected.discard(surfaced_id)
+        updated["rejected_option_ids"] = sorted(projected)
+    session_record.recent_option_presentations = [updated]
 
 
 def _append_activity_event(
@@ -3570,39 +3598,13 @@ def submit_workspace_option_feedback(
             )
         ]
 
-    # Update bundle rejection state using the binding from the presentation the traveler acted on
-    bundle_id = None
-    previous_presentation = (
-        session_record.recent_option_presentations[0]
-        if session_record.recent_option_presentations
-        else {}
+    _store_workspace_option_presentation(
+        session_record,
+        presentation,
+        trip_id=trip_id,
+        option_id=option_id,
+        rejected={"reject": True, "accept": False}.get(action_type),
     )
-    scenario_bundle_ids = dict(previous_presentation.get("scenario_bundle_ids") or {})
-    if option_id in scenario_bundle_ids:
-        bundle_id = scenario_bundle_ids[option_id]
-    else:
-        # Fall back to loading from persisted workspace inputs
-        inputs = _load_persisted_workspace_inputs(
-            db_session,
-            record=record,
-            trip_id=trip_id,
-            policy_context=None,
-        )
-        if inputs is not None:
-            for scenario in inputs.scenario_search.get("scenarios", []):
-                if scenario.get("scenario_id") == option_id:
-                    bundle_id = scenario.get("bundle_id")
-                    break
-    merged_presentation = {**previous_presentation, **presentation.to_dict()}
-    if isinstance(bundle_id, str) and bundle_id:
-        _bind_scenario_bundle(merged_presentation, option_id, bundle_id)
-        rejected_bundles = _rejected_bundle_ids(merged_presentation)
-        if action_type == "reject":
-            rejected_bundles.add(bundle_id)
-        elif action_type == "accept":
-            rejected_bundles.discard(bundle_id)
-        _set_rejected_bundle_ids(merged_presentation, rejected_bundles)
-    session_record.recent_option_presentations = [merged_presentation]
     session_record.pending_decisions = [item.to_dict() for item in session.pending_decisions]
     session_record.interaction_state = session.interaction_state.to_dict()
     session_record.notes = list(session.notes)
@@ -3777,30 +3779,6 @@ def submit_workspace_route_option_action(
     ]
     presentation.notes = _without_route_option_notes(list(presentation.notes), option_id)
 
-    # Use the binding from the presentation the traveler acted on
-    bundle_id = None
-    previous_presentation = (
-        session_record.recent_option_presentations[0]
-        if session_record.recent_option_presentations
-        else {}
-    )
-    scenario_bundle_ids = dict(previous_presentation.get("scenario_bundle_ids") or {})
-    if option_id in scenario_bundle_ids:
-        bundle_id = scenario_bundle_ids[option_id]
-    else:
-        # Fall back to loading from persisted workspace inputs
-        inputs = _load_persisted_workspace_inputs(
-            db_session,
-            record=record,
-            trip_id=trip_id,
-            policy_context=None,
-        )
-        if inputs is not None:
-            for scenario in inputs.scenario_search.get("scenarios", []):
-                if scenario.get("scenario_id") == option_id:
-                    bundle_id = scenario.get("bundle_id")
-                    break
-
     event_kind, summary = _apply_route_option_action(
         session, presentation, action_type=action_type, option_id=option_id
     )
@@ -3824,21 +3802,13 @@ def submit_workspace_route_option_action(
             )
         ]
 
-    previous_presentation = (
-        session_record.recent_option_presentations[0]
-        if session_record.recent_option_presentations
-        else {}
+    _store_workspace_option_presentation(
+        session_record,
+        presentation,
+        trip_id=trip_id,
+        option_id=option_id,
+        rejected={"reject": True, "reopen": False}.get(action_type),
     )
-    merged_presentation = {**previous_presentation, **presentation.to_dict()}
-    if isinstance(bundle_id, str) and bundle_id:
-        _bind_scenario_bundle(merged_presentation, option_id, bundle_id)
-        rejected_bundles = _rejected_bundle_ids(merged_presentation)
-        if action_type == "reject":
-            rejected_bundles.add(bundle_id)
-        elif action_type == "reopen":
-            rejected_bundles.discard(bundle_id)
-        _set_rejected_bundle_ids(merged_presentation, rejected_bundles)
-    session_record.recent_option_presentations = [merged_presentation]
     session_record.pending_decisions = [item.to_dict() for item in session.pending_decisions]
     session_record.interaction_state = session.interaction_state.to_dict()
     session_record.notes = list(session.notes)

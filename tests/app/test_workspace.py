@@ -33,7 +33,9 @@ from trip_planner.persistence.db import (
 from trip_planner.persistence.models.activity import PersistedPlannerAction
 from trip_planner.persistence.models.policy import PersistedPolicyState
 from trip_planner.persistence.models.proposal import PersistedProposalState
+from trip_planner.persistence.models.session import PersistedPlanningSessionState
 from trip_planner.persistence.models.trip import PersistedTrip
+from trip_planner.ranking.models import RankedResultSet
 
 _LEGACY_FIXTURE_BUNDLE_IDS = {
     "bundle-osaka-gateway",
@@ -3022,38 +3024,9 @@ def test_workspace_reject_top_ranked_route_keeps_active_lead(
     ]
 
 
-_RERANK_BUNDLE_ORDER = ["bundle:route-a", "bundle:route-b"]
-
-
-def _rerank_search_payload(trip_id: str, bundles: list[Any]) -> dict[str, Any]:
-    bundle_by_id = {bundle.bundle_id: bundle for bundle in bundles}
-    scenarios = []
-    for rank, bundle_id in enumerate(_RERANK_BUNDLE_ORDER, start=1):
-        bundle = bundle_by_id.get(bundle_id)
-        if bundle is None:
-            continue
-        scenario_id = f"scenario:{trip_id}:{rank}"
-        scenarios.append(
-            {
-                **_route_option_scenario(
-                    scenario_id,
-                    feasible=True,
-                    recommended=rank == 1,
-                    rank=rank,
-                ),
-                "bundle_id": bundle_id,
-            }
-        )
-    return {
-        "title": "Ranked routes",
-        "explanation": ["Ranked by current workspace context."],
-        "scenarios": scenarios,
-        "source_refs": ["test"],
-    }
-
-
+@pytest.mark.parametrize("legacy_rejection", [False, True], ids=["current-ids", "recorded-alias"])
 def test_workspace_reject_after_rerank_keeps_bundle_rejection_and_reopen_restores_eligibility(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, legacy_rejection: bool
 ) -> None:
     fixture_path = (
         Path(__file__).resolve().parents[1]
@@ -3073,15 +3046,21 @@ def test_workspace_reject_after_rerank_keeps_bundle_rejection_and_reopen_restore
     def inventory(**_kwargs: Any) -> list[InventoryBundle]:
         return bundles
 
-    def ranked_search(**kwargs: Any) -> dict[str, Any]:
-        return _rerank_search_payload(kwargs["record"].trip_id, bundles)
+    bundle_order = ["bundle:route-a", "bundle:route-b"]
+    bundle_ranked_results = scenarios_service._bundle_ranked_results
+
+    def controlled_ranks(
+        ranked_results: RankedResultSet, bundles: list[InventoryBundle]
+    ) -> RankedResultSet:
+        ranked = bundle_ranked_results(ranked_results, bundles)
+        ranks = {bundle_id: rank for rank, bundle_id in enumerate(bundle_order, start=1)}
+        for result in ranked.results:
+            assert result.target_bundle_id is not None
+            result.rank = ranks[result.target_bundle_id]
+        return ranked
 
     monkeypatch.setattr(workspace_service, "assemble_inventory_bundles_for_trip", inventory)
-    monkeypatch.setattr(
-        workspace_service,
-        "_build_runtime_scenario_search_for_trip",
-        ranked_search,
-    )
+    monkeypatch.setattr(scenarios_service, "_bundle_ranked_results", controlled_ranks)
 
     created = client.post(
         "/api/trips",
@@ -3103,8 +3082,33 @@ def test_workspace_reject_after_rerank_keeps_bundle_rejection_and_reopen_restore
     }
     rejected_bundle_id = "bundle:route-a"
     rejected_scenario_id = scenario_by_bundle[rejected_bundle_id]["scenario_id"]
-    assert rejected_scenario_id.endswith(":1")
+    other_bundle_id = "bundle:route-b"
+    other_scenario_id = scenario_by_bundle[other_bundle_id]["scenario_id"]
+    assert scenario_by_bundle[rejected_bundle_id]["rank"] == 1
+    assert scenario_by_bundle[other_bundle_id]["rank"] == 2
     action_url = f"{url}/route-options/{rejected_scenario_id}/action"
+
+    if legacy_rejection:
+        # Simulate a persisted presentation spanning the ID rollout. The recorded
+        # rank-2 ID belongs to B even after A takes that rank.
+        legacy_id = f"scenario:{trip_id}:2"
+        with get_session_factory()() as db_session:
+            session = db_session.get(PersistedPlanningSessionState, f"session:{trip_id}")
+            assert session is not None
+            presentation = session.recent_option_presentations[0]
+            session.recent_option_presentations = [
+                {
+                    **presentation,
+                    "surfaced_option_ids": [*presentation["surfaced_option_ids"], legacy_id],
+                    "rejected_option_ids": [legacy_id],
+                    "rejected_bundle_ids": [],
+                    "scenario_bundle_ids": {
+                        **presentation["scenario_bundle_ids"],
+                        legacy_id: other_bundle_id,
+                    },
+                }
+            ]
+            db_session.commit()
 
     rejected = client.post(action_url, json={"action_type": "reject"})
     assert rejected.status_code == 200, rejected.text
@@ -3113,32 +3117,32 @@ def test_workspace_reject_after_rerank_keeps_bundle_rejection_and_reopen_restore
     }
     assert after_reject[rejected_bundle_id]["state"] == "rejected"
 
-    _RERANK_BUNDLE_ORDER[:] = ["bundle:route-b", "bundle:route-a"]
+    bundle_order.reverse()
     reranked = client.get(url)
     assert reranked.status_code == 200, reranked.text
     reranked_scenarios = reranked.json()["scenario_search"]["scenarios"]
-    assert [scenario["rank"] for scenario in reranked_scenarios] == [1, 2]
-    assert reranked_scenarios[0]["bundle_id"] == "bundle:route-b"
-    assert reranked_scenarios[1]["bundle_id"] == rejected_bundle_id
+    assert [(scenario["rank"], scenario["scenario_id"]) for scenario in reranked_scenarios] == [
+        (1, other_scenario_id),
+        (2, rejected_scenario_id),
+    ]
     reranked_rows = {
         row["bundle_id"]: row for row in reranked.json()["route_comparison"]["scenarios"]
     }
     assert reranked_rows[rejected_bundle_id]["state"] == "rejected"
-    assert reranked_rows["bundle:route-b"]["state"] == "baseline"
-    assert reranked_scenarios[1]["scenario_id"].endswith(":2")
-    stable_rejected_scenario_id = reranked_scenarios[1]["scenario_id"]
-
-    reopened = client.post(
-        f"{url}/route-options/{stable_rejected_scenario_id}/action",
-        json={"action_type": "reopen"},
+    assert reranked_rows[other_bundle_id]["state"] == (
+        "rejected" if legacy_rejection else "baseline"
     )
+
+    reopened = client.post(action_url, json={"action_type": "reopen"})
     assert reopened.status_code == 200, reopened.text
+    reloaded = client.get(url)
+    assert reloaded.status_code == 200, reloaded.text
     reopened_rows = {
-        row["bundle_id"]: row for row in reopened.json()["route_comparison"]["scenarios"]
+        row["bundle_id"]: row for row in reloaded.json()["route_comparison"]["scenarios"]
     }
-    assert reopened_rows[rejected_bundle_id]["state"] == "active"
-    assert reopened_rows[rejected_bundle_id]["scenario_id"] == stable_rejected_scenario_id
-    _RERANK_BUNDLE_ORDER[:] = ["bundle:route-a", "bundle:route-b"]
+    assert reopened_rows[rejected_bundle_id]["recommended_for_selection"] is True
+    assert reopened_rows[rejected_bundle_id]["scenario_id"] == rejected_scenario_id
+    assert reopened_rows[other_bundle_id]["state"] == reranked_rows[other_bundle_id]["state"]
 
 
 def test_workspace_route_option_actions_update_comparison_and_ledger(
