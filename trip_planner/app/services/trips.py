@@ -55,7 +55,9 @@ def _bad_request(detail: str) -> HTTPException:
     return HTTPException(status_code=400, detail=detail)
 
 
-def _reject_invalid_date(field: str, value: str | None) -> None:
+def _reject_invalid_date(field: str, value: object) -> None:
+    if value is not None and not isinstance(value, str):
+        raise _bad_request(f"{field}: Expected YYYY-MM-DD.")
     try:
         validate_iso_date(value)
     except ValueError as error:
@@ -174,18 +176,16 @@ def create_trip(
     if not normalized_title:
         raise _bad_request("Trip title is required.")
 
-    normalized_start = start_date.strip() if start_date else None
-    normalized_end = end_date.strip() if end_date else None
-    _reject_invalid_date("start_date", normalized_start)
-    _reject_invalid_date("end_date", normalized_end)
+    _reject_invalid_date("start_date", start_date)
+    _reject_invalid_date("end_date", end_date)
 
     record = _build_trip_record(
         user=user,
         title=normalized_title,
         summary=summary,
         mode=mode,
-        start_date=normalized_start,
-        end_date=normalized_end,
+        start_date=start_date,
+        end_date=end_date,
         duration_days=duration_days,
         primary_regions=_normalize_regions(primary_regions),
         traveler_kind=traveler_kind,
@@ -276,13 +276,10 @@ def update_trip(
     )
     if record is None:
         return None
-    changes = _normalized_changes(changes)
     for field in ("start_date", "end_date"):
-        if field not in changes:
-            continue
-        value = changes[field]
-        if isinstance(value, str) or value is None:
-            _reject_invalid_date(field, value)
+        if field in changes:
+            _reject_invalid_date(field, changes[field])
+    changes = _normalized_changes(changes)
 
     changed: list[str] = []
     for field, value in changes.items():
