@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
 from trip_planner.app.main import create_app
 from trip_planner.app.services.inventory import (
@@ -11,7 +12,7 @@ from trip_planner.app.services.inventory import (
     assemble_inventory_bundles_for_trip,
     build_inventory_summary_payload,
 )
-from trip_planner.persistence.db import reset_database_state
+from trip_planner.persistence.db import get_session_factory, reset_database_state
 from trip_planner.persistence.models.trip import PersistedTrip
 
 _LEGACY_FIXTURE_BUNDLE_IDS = {
@@ -159,6 +160,43 @@ def test_inventory_endpoint_assembles_bundles_for_persisted_trip(client: TestCli
     serialized_source_metadata = json.dumps(source_metadata, sort_keys=True).lower()
     for forbidden_marker in ("fixture", "seed", "demo", "persistedtripinventoryfixtureadapter"):
         assert forbidden_marker not in serialized_source_metadata
+
+
+def test_inventory_endpoint_keeps_bundles_with_partial_state_for_legacy_malformed_date(
+    client: TestClient,
+) -> None:
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Kyoto spring",
+            "summary": "Legacy malformed date should warn without dropping bundles.",
+            "mode": "leisure",
+            "trip_frame": {
+                "start_date": "2026-06-04",
+                "end_date": "2026-06-07",
+                "duration_days": 4,
+                "primary_regions": ["Kyoto"],
+            },
+        },
+    )
+    assert created.status_code == 201
+    trip_id = created.json()["trip"]["trip_id"]
+
+    with get_session_factory()() as session:
+        trip = session.scalar(select(PersistedTrip).where(PersistedTrip.trip_id == trip_id))
+        assert trip is not None
+        trip.start_date = "not-a-date"
+        session.commit()
+
+    response = client.get(f"/api/inventory/{trip_id}")
+    assert response.status_code == 200
+    payload = response.json()
+    assert payload["bundle_count"] >= 1
+    runtime_state = payload["summary"]["runtime_state"]
+    assert runtime_state["status"] == "partial"
+    issue_codes = [issue["code"] for issue in runtime_state["issues"]]
+    assert issue_codes[0] == "malformed_inventory_date"
+    assert "malformed_inventory_date" in issue_codes
 
 
 def test_inventory_endpoint_avoids_legacy_fixture_bundle_ids_for_arbitrary_persisted_trip(

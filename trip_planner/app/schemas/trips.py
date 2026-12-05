@@ -18,10 +18,12 @@ def _validate_iso_date(value: str | None) -> str | None:
     if value is None:
         return None
     try:
-        date.fromisoformat(value)
-        return value
+        parsed = date.fromisoformat(value)
     except ValueError:
         raise ValueError(f"Invalid ISO date format: {value!r}. Expected YYYY-MM-DD.")
+    if parsed.isoformat() != value:
+        raise ValueError(f"Invalid ISO date format: {value!r}. Expected YYYY-MM-DD.")
+    return value
 
 
 class _StrictRequest(BaseModel):

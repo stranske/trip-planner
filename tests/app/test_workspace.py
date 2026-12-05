@@ -4177,3 +4177,4 @@ def test_malformed_date_regression_seeded_bad_date_returns_200_with_inventory_is
         len(malformed_date_issues) >= 1
     ), f"Expected malformed_inventory_date issue in runtime_state.issues, got: {issues}"
     assert "malformed" in malformed_date_issues[0]["message"].lower()
+    assert payload["inventory_summary"]["runtime_state"]["status"] == "partial"

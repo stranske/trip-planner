@@ -636,8 +636,10 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
         for date_str in (self.start_date, self.end_date):
             if date_str:
                 try:
-                    date.fromisoformat(date_str)
+                    parsed = date.fromisoformat(date_str)
                 except ValueError:
+                    return True
+                if parsed.isoformat() != date_str:
                     return True
         return False
 
@@ -1398,6 +1400,20 @@ def _rail_lookup_state(assembly_input: InventoryAssemblyInput | None) -> dict[st
     }
 
 
+def _runtime_state_for_bundled_inventory(runtime_issues: list[dict[str, Any]]) -> dict[str, Any]:
+    if any(issue.get("code") == "malformed_inventory_date" for issue in runtime_issues):
+        return _runtime_state_for_remaining_inventory_issue(
+            "malformed_inventory_date", runtime_issues
+        )
+    return {
+        "status": "ready",
+        "title": "Runtime inventory is ready",
+        "summary": "Persisted trip context is rich enough to assemble comparison-ready inventory bundles.",
+        "commerciality_preference": 0.5,
+        "issues": runtime_issues,
+    }
+
+
 def _runtime_state_for_remaining_inventory_issue(
     issue_code: str, runtime_issues: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -1503,13 +1519,7 @@ def build_inventory_summary_payload(
 
     runtime_state: dict[str, Any]
     if bundles:
-        runtime_state = {
-            "status": "ready",
-            "title": "Runtime inventory is ready",
-            "summary": "Persisted trip context is rich enough to assemble comparison-ready inventory bundles.",
-            "commerciality_preference": 0.5,
-            "issues": runtime_issues,
-        }
+        runtime_state = _runtime_state_for_bundled_inventory(runtime_issues)
     elif assembly_input is not None and assembly_input.snapshot.issues:
         issue = assembly_input.snapshot.issues[0]
         if issue.code == "unsupported_inventory_destination":
