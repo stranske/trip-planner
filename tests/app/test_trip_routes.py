@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Iterator
 from pathlib import Path
+from typing import cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -572,6 +573,16 @@ _PATCH_INVALID_DATE_CASES = (
     ("end_date", "2026-W10-1"),
 )
 
+_SERVICE_INVALID_DATE_CASES = (
+    *_PATCH_INVALID_DATE_CASES,
+    ("start_date", ""),
+    ("end_date", "  "),
+    ("start_date", " 2026-10-05"),
+    ("end_date", "2026-10-07 "),
+    ("start_date", 20261005),
+    ("end_date", 20261007),
+)
+
 
 def _json_bytes(value: object) -> bytes:
     return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
@@ -700,3 +711,113 @@ def test_update_trip_request_validates_before_update_trip_reaches_verdict_invali
     assert response.status_code == 422
     assert "start_date" in response.text
     assert called == []
+
+
+def _tpp_authenticated_user(session):
+    from trip_planner.app.services.auth import AuthenticatedUser
+    from trip_planner.persistence.models.account import UserAccount
+
+    account = session.scalar(select(UserAccount).where(UserAccount.email == "p@example.com"))
+    assert account is not None
+    return AuthenticatedUser(
+        user_id=account.user_id,
+        email=account.email,
+        display_name=account.display_name,
+    )
+
+
+@pytest.mark.parametrize(("field", "invalid_value"), _SERVICE_INVALID_DATE_CASES)
+def test_date_service_rejects_invalid_dates_on_direct_create_without_inserting_row(
+    tpp_client: TestClient, field: str, invalid_value: str | int
+) -> None:
+    from fastapi import HTTPException
+
+    from trip_planner.app.services.trips import create_trip
+
+    del tpp_client  # uses seeded DB and signup from tpp_client fixture
+    dates = {"start_date": "2026-10-05", "end_date": "2026-10-07"}
+    dates[field] = cast(str, invalid_value)
+    with get_session_factory()() as session:
+        user = _tpp_authenticated_user(session)
+        trip_ids_before = {
+            record.trip_id
+            for record in session.scalars(
+                select(PersistedTrip).where(PersistedTrip.user_id == user.user_id)
+            ).all()
+        }
+        with pytest.raises(HTTPException) as raised:
+            create_trip(
+                session,
+                user=user,
+                title="Direct create date guard",
+                summary="Service-layer validation",
+                mode="business",
+                start_date=dates["start_date"],
+                end_date=dates["end_date"],
+                duration_days=3,
+                primary_regions=["Chicago, IL"],
+                traveler_kind="solo",
+                traveler_count=1,
+                traveler_notes="",
+            )
+        assert raised.value.status_code == 400
+        assert str(raised.value.detail).startswith(f"{field}:")
+        assert not session.new
+        trip_ids_after = {
+            record.trip_id
+            for record in session.scalars(
+                select(PersistedTrip).where(PersistedTrip.user_id == user.user_id)
+            ).all()
+        }
+        assert trip_ids_after == trip_ids_before
+
+
+@pytest.mark.parametrize(("field", "invalid_value"), _SERVICE_INVALID_DATE_CASES)
+def test_date_service_rejects_invalid_dates_on_direct_update_without_mutating_persistence(
+    tpp_client: TestClient, field: str, invalid_value: str | int
+) -> None:
+    from fastapi import HTTPException
+
+    from trip_planner.app.services.trips import update_trip
+
+    trip_id = _seed_submitted_trip_with_terminal_evaluation(tpp_client)
+    trip_before, proposal_before, evaluation_before = _persisted_snapshot(trip_id)
+
+    with get_session_factory()() as session:
+        user = _tpp_authenticated_user(session)
+        with pytest.raises(HTTPException) as raised:
+            update_trip(
+                session,
+                user=user,
+                trip_id=trip_id,
+                changes={"title": "Changed title", field: invalid_value},
+            )
+        assert raised.value.status_code == 400
+        assert str(raised.value.detail).startswith(f"{field}:")
+        assert not session.dirty
+
+    trip_after, proposal_after, evaluation_after = _persisted_snapshot(trip_id)
+    assert trip_after == trip_before
+    assert proposal_after == proposal_before
+    assert evaluation_after == evaluation_before
+
+
+def test_date_service_patch_clears_explicit_null_and_keeps_omitted_date(
+    tpp_client: TestClient,
+) -> None:
+    from trip_planner.app.services.trips import update_trip
+
+    trip_id = _seed_submitted_trip_with_terminal_evaluation(tpp_client)
+    with get_session_factory()() as session:
+        result = update_trip(
+            session,
+            user=_tpp_authenticated_user(session),
+            trip_id=trip_id,
+            changes={"start_date": None},
+        )
+
+    assert result is not None
+    trip, determinants = result
+    assert determinants == ["start_date"]
+    assert trip["trip_frame"]["start_date"] is None
+    assert trip["trip_frame"]["end_date"] == "2026-10-07"
