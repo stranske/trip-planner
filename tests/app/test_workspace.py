@@ -4381,3 +4381,62 @@ def test_workspace_invalid_stored_comparable_counts_remain_unavailable(
     assert response.status_code == 200
     assert response.json()["scenario_search"]["scenarios"]
     assert client.get(f"/api/workspace/{trip_id}/scenarios/compare").status_code == 200
+
+
+def test_malformed_date_regression_seeded_bad_date_returns_200_with_inventory_issue(
+    client: TestClient,
+) -> None:
+    """Malformed date regression: seeded bad-date workspace returns 200 with an inventory issue."""
+    from trip_planner.persistence.db import get_session_factory
+    from trip_planner.persistence.models.trip import PersistedTrip
+
+    # First, create a valid trip via API to get authentication working
+    # The client fixture signs up workspace@example.com but doesn't login
+    # So we need to create a trip that belongs to that user
+    client.post(
+        "/api/auth/login",
+        json={"email": "workspace@example.com", "password": "password123"},
+    )
+
+    # Create a valid trip first
+    create_response = client.post(
+        "/api/trips",
+        json={
+            "title": "Malformed date test",
+            "summary": "Test",
+            "mode": "leisure",
+            "trip_frame": {
+                "start_date": "2026-10-05",
+                "duration_days": 5,
+                "primary_regions": ["Kyoto"],
+            },
+        },
+    )
+    assert create_response.status_code == 201
+    trip_id = create_response.json()["trip"]["trip_id"]
+
+    # Now manually update the database to have a malformed date
+    with get_session_factory()() as session:
+        trip = session.scalar(select(PersistedTrip).where(PersistedTrip.trip_id == trip_id))
+        assert trip is not None
+        trip.start_date = "not-a-date"  # Malformed date
+        session.commit()
+
+    # Force a new request to ensure we get fresh data
+    # Get workspace should return 200
+    response = client.get(f"/api/workspace/{trip_id}")
+    assert response.status_code == 200, response.text
+
+    # Check for inventory issue
+    payload = response.json()
+    assert "inventory_summary" in payload
+    assert "runtime_state" in payload["inventory_summary"]
+    issues = payload["inventory_summary"]["runtime_state"].get("issues", [])
+    malformed_date_issues = [
+        issue for issue in issues if issue.get("code") == "malformed_inventory_date"
+    ]
+    assert (
+        len(malformed_date_issues) >= 1
+    ), f"Expected malformed_inventory_date issue in runtime_state.issues, got: {issues}"
+    assert "malformed" in malformed_date_issues[0]["message"].lower()
+    assert payload["inventory_summary"]["runtime_state"]["status"] == "partial"

@@ -139,3 +139,49 @@ def test_deleting_a_trip_removes_its_prices(client: TestClient) -> None:
 
     with get_session_factory()() as session:
         assert session.query(PersistedTripPrice).filter_by(trip_id=trip_id).count() == 0
+
+
+_POST_INVALID_DATE_CASES = (
+    ("start_date", "not-a-date"),
+    ("end_date", "not-a-date"),
+    ("start_date", "2026-02-30"),
+    ("end_date", "2026-02-30"),
+    ("start_date", "20261005"),
+    ("end_date", "20261005"),
+    ("start_date", "2026W10"),
+    ("end_date", "2026W10"),
+    ("start_date", "2026-W10-1"),
+    ("end_date", "2026-W10-1"),
+)
+
+
+@pytest.mark.parametrize(("field", "invalid_value"), _POST_INVALID_DATE_CASES)
+def test_date_validation_rejects_invalid_dates_on_create(
+    client: TestClient, field: str, invalid_value: str
+) -> None:
+    response = client.post(
+        "/api/trips",
+        json={
+            "title": "Invalid date trip",
+            "summary": "Test",
+            "mode": "business",
+            "trip_frame": {field: invalid_value, "duration_days": 1},
+        },
+    )
+    assert response.status_code == 422
+    assert field in response.text
+
+
+def test_date_validation_accepts_valid_iso_dates(client: TestClient) -> None:
+    """Valid ISO dates (YYYY-MM-DD) are accepted."""
+    response = client.post(
+        "/api/trips",
+        json={
+            "title": "Valid date trip",
+            "summary": "Test",
+            "mode": "business",
+            "trip_frame": {"start_date": "2026-12-25", "duration_days": 1},
+        },
+    )
+    assert response.status_code == 201
+    assert response.json()["trip"]["trip_frame"]["start_date"] == "2026-12-25"
