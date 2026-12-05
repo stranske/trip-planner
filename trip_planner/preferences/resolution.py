@@ -330,6 +330,7 @@ def _apply_dimension_resolution(
         seed_value = dimension.value
         base_direction = _base_direction(dimension.value)
         base_magnitude = abs(dimension.value)
+        axis_support = 0.0
         positive_support = 0.0
         weakening_support = 0.0
         contradiction_support = 0.0
@@ -352,7 +353,11 @@ def _apply_dimension_resolution(
             )
             explanation.dimension_explanations[dimension_key].influences.append(influence)
             profile.evidence_summary.sources.setdefault(dimension_key, []).append(record.id)
-            if record.signal_direction == "positive":
+            if record.absolute_dimension_direction:
+                axis_support += weight * {"positive": 1.0, "negative": -1.0}.get(
+                    record.signal_direction, 0.0
+                )
+            elif record.signal_direction == "positive":
                 positive_support += weight
             elif record.signal_direction == "negative":
                 weakening_support += weight
@@ -392,7 +397,7 @@ def _apply_dimension_resolution(
                 profile.evidence_summary.confidence_notes.append(
                     f"{dimension_key} received evidence but remained at a zero-direction seed value."
                 )
-        dimension.value = value
+        dimension.value = _clamp_axis(value + axis_support * 0.1)
         dimension.confidence = _clamp_probability(
             max(dimension.confidence, 0.25)
             + (positive_support * 0.32)
@@ -428,6 +433,12 @@ def _apply_dimension_resolution(
         dim_expl.explanation_code = provenance.explanation_code
         dim_expl.explanation_text = provenance.explanation_text
         dim_expl.contributing_evidence_ids = provenance.contributing_evidence_ids
+        if (
+            axis_support
+            and provenance.explanation_code == "conflict_override"
+            and _base_direction(dimension.value) == base_direction
+        ):
+            dim_expl.explanation_code = "behavioral_inference"
 
 
 def _apply_hybrid_resolution(

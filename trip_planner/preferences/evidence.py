@@ -215,6 +215,8 @@ class PreferenceEvidence:
     note: str = ""
     option_evidence: OptionEvidence | None = None
     contradictions: list[ContradictionMarker] = field(default_factory=list)
+    # Positive and negative can refer to fixed dimension poles instead of the seed.
+    absolute_dimension_direction: bool = False
 
     def __post_init__(self) -> None:
         if not self.id:
@@ -261,6 +263,35 @@ class PreferenceEvidence:
         from .evidence_catalog import validate_evidence_support
 
         validate_evidence_support(self)
+
+    @classmethod
+    def from_dict(cls, payload: dict[str, Any]) -> PreferenceEvidence:
+        option_evidence = payload.get("option_evidence")
+        return cls(
+            id=payload["id"],
+            evidence_type=payload["evidence_type"],
+            source_type=payload["source_type"],
+            affected_dimensions=list(payload.get("affected_dimensions", [])),
+            affected_hybrid_factors=list(payload.get("affected_hybrid_factors", [])),
+            anchor_groups=list(payload.get("anchor_groups", [])),
+            signal_direction=payload.get("signal_direction", "positive"),
+            confidence_hint=payload.get(
+                "confidence_hint",
+                baseline_confidence_hint(
+                    evidence_type=payload["evidence_type"],
+                    source_type=payload["source_type"],
+                ),
+            ),
+            salience_hint=payload.get("salience_hint", 0.5),
+            observed_at=payload.get("observed_at"),
+            sequence=payload.get("sequence"),
+            note=payload.get("note", ""),
+            option_evidence=OptionEvidence(**option_evidence) if option_evidence else None,
+            contradictions=[
+                ContradictionMarker(**item) for item in payload.get("contradictions", [])
+            ],
+            absolute_dimension_direction=payload.get("absolute_dimension_direction", False),
+        )
 
     def to_dict(self) -> dict[str, Any]:
         return asdict(self)

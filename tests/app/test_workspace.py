@@ -11,6 +11,7 @@ from sqlalchemy import event, select
 
 from trip_planner.app.main import create_app
 from trip_planner.app.services import proposal as proposal_service
+from trip_planner.app.services import scenarios as scenarios_service
 from trip_planner.app.services import workspace as workspace_service
 from trip_planner.app.services import workspace_fixtures, workspace_view_model
 from trip_planner.app.services.auth import AuthenticatedUser, create_account
@@ -2706,6 +2707,49 @@ def test_workspace_planner_decision_answer_returns_not_found_for_unknown_trip(
     assert response.status_code == 404
 
 
+def test_workspace_option_feedback_feeds_preference_evidence(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolve = scenarios_service.resolve_leisure_profile
+    resolutions = []
+
+    def capture_resolution(profile, evidence):
+        resolved = resolve(profile, evidence)
+        resolutions.append((list(evidence), resolved))
+        return resolved
+
+    monkeypatch.setattr(scenarios_service, "resolve_leisure_profile", capture_resolution)
+    response = client.post(
+        "/api/trips",
+        json={
+            "title": "Kyoto revisit",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 4, "primary_regions": ["Kyoto"]},
+        },
+    )
+    assert response.status_code == 201, response.text
+    trip_id = response.json()["trip"]["trip_id"]
+    url = f"/api/workspace/{trip_id}"
+    initial = client.get(url)
+    assert initial.status_code == 200, initial.text
+    scenario = initial.json()["scenario_search"]["scenarios"][0]
+    option_id = scenario["scenario_id"]
+    before_evidence, before = resolutions[-1]
+    assert before_evidence == []
+
+    updated = client.post(
+        f"{url}/planner/options/{option_id}/feedback", json={"action_type": "accept"}
+    )
+    assert updated.status_code == 200, updated.text
+    evidence, after = resolutions[-1]
+    dimension = "breadth_vs_depth"
+    assert len(evidence) == 1
+    assert evidence[0].option_evidence.option_id == option_id
+    assert evidence[0].affected_dimensions == [dimension]
+    assert before.profile.tradeoff_dimensions[dimension].value == pytest.approx(-0.2)
+    assert after.profile.tradeoff_dimensions[dimension].value > -0.2
+
+
 def test_workspace_option_feedback_persists_across_reload(client: TestClient) -> None:
     created = client.post(
         "/api/trips",
@@ -2896,14 +2940,19 @@ def test_workspace_reject_top_ranked_route_keeps_active_lead(
 ) -> None:
     def search_with_two_routes(**kwargs: Any) -> dict[str, Any]:
         trip_id = kwargs["record"].trip_id
+        bundle_id = kwargs["inventory_bundles"][0].bundle_id
         return {
             "scenarios": [
-                _route_option_scenario(
-                    f"scenario:{trip_id}:1", feasible=True, recommended=True, rank=1
-                ),
-                _route_option_scenario(
-                    f"scenario:{trip_id}:2", feasible=True, recommended=False, rank=2
-                ),
+                {
+                    **_route_option_scenario(
+                        f"scenario:{trip_id}:{rank}",
+                        feasible=True,
+                        recommended=rank == 1,
+                        rank=rank,
+                    ),
+                    "bundle_id": bundle_id,
+                }
+                for rank in (1, 2)
             ]
         }
 

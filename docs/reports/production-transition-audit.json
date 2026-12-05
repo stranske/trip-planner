@@ -145,6 +145,14 @@
       "limit": "Intentional SQL row deletion proves durable-loss sensitivity; not a positive persistence claim."
     },
     {
+      "file": "tests/integrations/test_canonical_state_seam.py",
+      "test": "test_canonical_state_seam_preference_evidence_restart",
+      "seam": "restart",
+      "classification": "exercised_offline",
+      "boundary": "Workspace option feedback -> persisted leisure evidence -> app restart -> resolved preferences with original hard constraints and anchors",
+      "limit": "Uses fixture inventory and in-process app lifecycles with file-backed SQLite."
+    },
+    {
       "file": "tests/app/test_planner_turn_e2e.py",
       "test": "test_planner_turn_e2e_persists_across_app_instances",
       "seam": "restart",
