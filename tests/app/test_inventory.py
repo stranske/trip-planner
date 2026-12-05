@@ -204,11 +204,12 @@ def test_inventory_endpoint_keeps_bundles_with_partial_state_for_legacy_malforme
 
 
 @pytest.mark.parametrize(
-    ("start_date", "end_date", "expected_departure"),
+    ("start_date", "end_date", "expected_departure", "expected_rail_date"),
     [
         # Python accepts compact and ISO-week forms; they are still not YYYY-MM-DD.
-        ("20260604", "2026-06-07", "2026-06-07T09:00:00Z"),
-        ("2026-W23-4", "20260607", "1970-01-01T09:00:00Z"),
+        ("20260604", "2026-06-07", "2026-06-07T09:00:00Z", None),
+        ("2026-W23-4", "20260607", "1970-01-01T09:00:00Z", None),
+        ("2026-06-04", "20260607", "2026-06-04T09:00:00Z", date(2026, 6, 4)),
     ],
 )
 def test_inventory_endpoint_skips_legacy_non_canonical_dates_for_timestamps_and_rail(
@@ -217,6 +218,7 @@ def test_inventory_endpoint_skips_legacy_non_canonical_dates_for_timestamps_and_
     start_date: str,
     end_date: str,
     expected_departure: str,
+    expected_rail_date: date | None,
 ) -> None:
     rail_travel_dates: list[date | None] = []
     real_find_direct_train = inventory_service.rail_schedule.find_direct_train
@@ -274,7 +276,7 @@ def test_inventory_endpoint_skips_legacy_non_canonical_dates_for_timestamps_and_
     assert issue_codes[0] == "malformed_inventory_date"
     transport = payload["bundles"][0]["transport_options"][0]
     assert transport["timing_summary"]["departure_local"] == expected_departure
-    assert rail_travel_dates == [None]
+    assert rail_travel_dates == [expected_rail_date]
 
 
 def test_inventory_endpoint_avoids_legacy_fixture_bundle_ids_for_arbitrary_persisted_trip(
