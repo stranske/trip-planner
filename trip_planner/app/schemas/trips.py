@@ -13,7 +13,7 @@ TravelerPartyKind = Literal["solo", "pair", "family", "friends", "team"]
 DEFAULT_TRAVELER_PARTY_KIND = cast(TravelerPartyKind, TRAVELER_PARTY_KINDS[0])
 
 
-def _validate_iso_date(value: str | None) -> str | None:
+def validate_iso_date(value: str | None) -> str | None:
     """Validate that a string is a valid ISO date (YYYY-MM-DD)."""
     if value is None:
         return None
@@ -54,7 +54,7 @@ class TripFrameRequest(_StrictRequest):
     @field_validator("start_date", "end_date")
     @classmethod
     def _validate_dates(cls, value: str | None) -> str | None:
-        return _validate_iso_date(value)
+        return validate_iso_date(value)
 
 
 class CreateTripRequest(_StrictRequest):
@@ -77,7 +77,7 @@ class TripFramePatch(_StrictRequest):
     @field_validator("start_date", "end_date")
     @classmethod
     def _validate_dates(cls, value: str | None) -> str | None:
-        return _validate_iso_date(value)
+        return validate_iso_date(value)
 
 
 class UpdateTripRequest(_StrictRequest):

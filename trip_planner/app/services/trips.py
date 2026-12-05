@@ -9,6 +9,7 @@ from fastapi import HTTPException
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
 
+from trip_planner.app.schemas.trips import validate_iso_date
 from trip_planner.app.services.auth import AuthenticatedUser
 from trip_planner.contracts.trip import (
     ProfileRefs,
@@ -52,6 +53,13 @@ _MAX_TRIP_ID_SLUG_LENGTH = (
 
 def _bad_request(detail: str) -> HTTPException:
     return HTTPException(status_code=400, detail=detail)
+
+
+def _reject_invalid_date(field: str, value: str | None) -> None:
+    try:
+        validate_iso_date(value)
+    except ValueError as error:
+        raise _bad_request(f"{field}: {error}") from error
 
 
 def _slugify_title(title: str) -> str:
@@ -166,13 +174,18 @@ def create_trip(
     if not normalized_title:
         raise _bad_request("Trip title is required.")
 
+    normalized_start = start_date.strip() if start_date else None
+    normalized_end = end_date.strip() if end_date else None
+    _reject_invalid_date("start_date", normalized_start)
+    _reject_invalid_date("end_date", normalized_end)
+
     record = _build_trip_record(
         user=user,
         title=normalized_title,
         summary=summary,
         mode=mode,
-        start_date=start_date.strip() if start_date else None,
-        end_date=end_date.strip() if end_date else None,
+        start_date=normalized_start,
+        end_date=normalized_end,
         duration_days=duration_days,
         primary_regions=_normalize_regions(primary_regions),
         traveler_kind=traveler_kind,
@@ -264,6 +277,12 @@ def update_trip(
     if record is None:
         return None
     changes = _normalized_changes(changes)
+    for field in ("start_date", "end_date"):
+        if field not in changes:
+            continue
+        value = changes[field]
+        if isinstance(value, str) or value is None:
+            _reject_invalid_date(field, value)
 
     changed: list[str] = []
     for field, value in changes.items():
