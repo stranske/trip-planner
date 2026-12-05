@@ -20,6 +20,7 @@ from trip_planner.app.schemas.workspace import (
 )
 from trip_planner.app.services.auth import AuthenticatedUser, require_authenticated_user
 from trip_planner.app.services.workspace import (
+    WorkspaceStalePresentationError,
     WorkspaceTripNotFoundError,
     answer_workspace_planner_decision,
     create_planning_ledger_entry,
@@ -343,11 +344,21 @@ def record_planner_option_feedback(
             option_id=option_id,
             action_type=payload.action_type,
             decision_id=payload.decision_id,
+            presentation_id=payload.presentation_id,
             include_debug=False,
         )
     except WorkspaceTripNotFoundError as error:
         raise public_http_error(
             error, status_code=404, message="The requested workspace was not found."
+        ) from error
+    except WorkspaceStalePresentationError as error:
+        raise public_http_error(
+            error,
+            status_code=409,
+            message=(
+                "Workspace planner presentation is stale; refresh the workspace before "
+                "submitting feedback."
+            ),
         ) from error
     except ValueError as error:
         raise public_http_error(
