@@ -45,6 +45,7 @@ class PersistedPlanningSessionState(Base):
     last_updated_at: Mapped[str] = mapped_column(String(64), index=True)
     interaction_state: Mapped[dict] = mapped_column(JSON, default=dict)
     recent_option_presentations: Mapped[list[dict]] = mapped_column(JSON, default=list)
+    preference_evidence: Mapped[list[dict]] = mapped_column(JSON, default=list, server_default="[]")
     pending_decisions: Mapped[list[dict]] = mapped_column(JSON, default=list)
     status: Mapped[str] = mapped_column(String(32), default="active")
     selected_planning_mode: Mapped[str] = mapped_column(String(32), default="collaborative")

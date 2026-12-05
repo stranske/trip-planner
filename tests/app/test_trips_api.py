@@ -153,9 +153,7 @@ def test_date_validation_rejects_malformed_dates_with_byte_identical_persistence
 
     # Snapshot the persisted trip, saved proposal, and verdict bytes
     trip_before = bytes(client.get(f"/api/trips/{trip_id}").text, encoding="utf-8")
-    workspace_before = bytes(
-        client.get(f"/api/workspace/{trip_id}").text, encoding="utf-8"
-    )
+    workspace_before = bytes(client.get(f"/api/workspace/{trip_id}").text, encoding="utf-8")
 
     # Submit an invalid date PATCH (not ISO format)
     invalid_date_patch = client.patch(
@@ -167,13 +165,9 @@ def test_date_validation_rejects_malformed_dates_with_byte_identical_persistence
 
     # Compare all three byte-for-byte after rejection
     trip_after = bytes(client.get(f"/api/trips/{trip_id}").text, encoding="utf-8")
-    workspace_after = bytes(
-        client.get(f"/api/workspace/{trip_id}").text, encoding="utf-8"
-    )
+    workspace_after = bytes(client.get(f"/api/workspace/{trip_id}").text, encoding="utf-8")
     assert trip_after == trip_before, "Trip was modified despite validation failure"
-    assert (
-        workspace_after == workspace_before
-    ), "Workspace was modified despite validation failure"
+    assert workspace_after == workspace_before, "Workspace was modified despite validation failure"
 
 
 def test_date_validation_rejects_nonexistent_dates(client: TestClient) -> None:

@@ -644,7 +644,9 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
     def _trip_timestamp(self, *, hour: int, minute: int = 0, add_minutes: int = 0) -> str:
         trip_date = self.start_date or self.end_date or "1970-01-01"
         try:
-            base = datetime.fromisoformat(f"{trip_date}T{hour:02d}:{minute:02d}:00").replace(tzinfo=UTC)
+            base = datetime.fromisoformat(f"{trip_date}T{hour:02d}:{minute:02d}:00").replace(
+                tzinfo=UTC
+            )
         except ValueError:
             # Malformed persisted date: fall back to epoch
             base = datetime(1970, 1, 1, hour, minute, tzinfo=UTC)
@@ -1396,6 +1398,24 @@ def _rail_lookup_state(assembly_input: InventoryAssemblyInput | None) -> dict[st
     }
 
 
+def _runtime_state_for_remaining_inventory_issue(
+    issue_code: str, runtime_issues: list[dict[str, Any]]
+) -> dict[str, Any]:
+    if issue_code == "malformed_inventory_date":
+        return {
+            "status": "partial",
+            "title": "Runtime inventory has a malformed date",
+            "summary": "A date field in the persisted trip is malformed. Workspace reads continue to work.",
+            "issues": runtime_issues,
+        }
+    return {
+        "status": "empty",
+        "title": "Runtime inventory is still empty",
+        "summary": "Add at least one primary region before the workspace can assemble runtime inventory bundles.",
+        "issues": runtime_issues,
+    }
+
+
 def build_inventory_summary_payload(
     bundles: list[InventoryBundle],
     *,
@@ -1519,20 +1539,8 @@ def build_inventory_summary_payload(
                 "summary": "The main workspace no longer falls back to bundled fixture inventory for persisted trips.",
                 "issues": runtime_issues,
             }
-        elif issue.code == "malformed_inventory_date":
-            runtime_state = {
-                "status": "partial",
-                "title": "Runtime inventory has a malformed date",
-                "summary": "A date field in the persisted trip is malformed. Workspace reads continue to work.",
-                "issues": runtime_issues,
-            }
         else:
-            runtime_state = {
-                "status": "empty",
-                "title": "Runtime inventory is still empty",
-                "summary": "Add at least one primary region before the workspace can assemble runtime inventory bundles.",
-                "issues": runtime_issues,
-            }
+            runtime_state = _runtime_state_for_remaining_inventory_issue(issue.code, runtime_issues)
     else:
         runtime_state = {
             "status": "empty",

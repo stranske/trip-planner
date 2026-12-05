@@ -6,12 +6,7 @@ from dataclasses import dataclass
 from importlib import resources
 from typing import Any
 
-from trip_planner.preferences.evidence import (
-    ContradictionMarker,
-    OptionEvidence,
-    PreferenceEvidence,
-    baseline_confidence_hint,
-)
+from trip_planner.preferences.evidence import PreferenceEvidence
 from trip_planner.preferences.models import (
     Anchor,
     BudgetModel,
@@ -250,31 +245,7 @@ def build_profile_from_overrides(overrides: dict[str, Any]) -> LeisurePreference
     )
 
 
-def build_evidence_record(payload: dict[str, Any]) -> PreferenceEvidence:
-    option_evidence = payload.get("option_evidence")
-    contradictions = payload.get("contradictions", [])
-    return PreferenceEvidence(
-        id=payload["id"],
-        evidence_type=payload["evidence_type"],
-        source_type=payload["source_type"],
-        affected_dimensions=list(payload.get("affected_dimensions", [])),
-        affected_hybrid_factors=list(payload.get("affected_hybrid_factors", [])),
-        anchor_groups=list(payload.get("anchor_groups", [])),
-        signal_direction=payload.get("signal_direction", "positive"),
-        confidence_hint=payload.get(
-            "confidence_hint",
-            baseline_confidence_hint(
-                evidence_type=payload["evidence_type"],
-                source_type=payload["source_type"],
-            ),
-        ),
-        salience_hint=payload.get("salience_hint", 0.5),
-        observed_at=payload.get("observed_at"),
-        sequence=payload.get("sequence"),
-        note=payload.get("note", ""),
-        option_evidence=OptionEvidence(**option_evidence) if option_evidence else None,
-        contradictions=[ContradictionMarker(**item) for item in contradictions],
-    )
+build_evidence_record = PreferenceEvidence.from_dict
 
 
 def _default_profile_payload() -> dict[str, Any]:

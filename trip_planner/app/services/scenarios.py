@@ -37,6 +37,7 @@ from trip_planner.preferences import (
     HardConstraints,
     HybridFactor,
     LeisurePreferenceProfile,
+    PreferenceEvidence,
     TradeoffDimension,
     TripFrame,
     resolve_leisure_profile,
@@ -351,6 +352,7 @@ def build_workspace_scenario_search(
     duration_days: int | None = None,
     traveler_party_kind: str | None = None,
     organization_comparable_requirements: dict[str, int] | None = None,
+    preference_evidence: list[dict[str, Any]] | None = None,
 ):
     fixture_seed = _SCENARIO_FIXTURE_SEEDS.get(trip_id)
     title = _default_scenario_title(
@@ -382,7 +384,9 @@ def build_workspace_scenario_search(
                 duration_days=duration_days,
                 traveler_party_kind=traveler_party_kind,
             )
-            evidence_records = []
+            evidence_records = [
+                PreferenceEvidence.from_dict(item) for item in preference_evidence or ()
+            ]
             ranking_title = title
         resolved_profile = resolve_leisure_profile(leisure_profile, evidence_records)
         leisure_objectives = derive_itinerary_objectives(

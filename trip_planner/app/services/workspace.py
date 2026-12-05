@@ -37,6 +37,7 @@ from trip_planner.app.services.scenario_policy_preview import (
     attach_policy_preview_to_row,
 )
 from trip_planner.app.services.scenarios import (
+    _runtime_leisure_profile,
     build_scenario_ranking_outputs,
     build_scenario_ranking_payload,
     build_workspace_scenario_search,
@@ -78,6 +79,7 @@ from trip_planner.persistence.models.scenario import (
 )
 from trip_planner.persistence.models.session import PersistedPlanningSessionState
 from trip_planner.persistence.models.trip import PersistedTrip
+from trip_planner.preferences.revealed_preference import build_lodging_base_reaction_update
 from trip_planner.state import (
     PLANNING_MODES,
     ActivityLogEvent,
@@ -212,6 +214,7 @@ def _build_scenario_search(
     duration_days: int | None = None,
     traveler_party_kind: str | None = None,
     organization_comparable_requirements: dict[str, int] | None = None,
+    preference_evidence: list[dict[str, Any]] | None = None,
 ) -> ScenarioSearchResult:
     return build_workspace_scenario_search(
         trip_id=trip_id,
@@ -222,6 +225,7 @@ def _build_scenario_search(
         duration_days=duration_days,
         traveler_party_kind=traveler_party_kind,
         organization_comparable_requirements=organization_comparable_requirements,
+        preference_evidence=preference_evidence,
     )
 
 
@@ -232,6 +236,7 @@ def _build_runtime_scenario_search_for_trip(
     saved_scenarios: list[dict[str, Any]],
     inventory_status: str = "ready",
     organization_comparable_requirements: dict[str, int] | None = None,
+    preference_evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     # No inventory, no scenario. A trip whose destination could not be located used to be
     # shown its saved baseline/fallback drafts with invented metrics (duration x 120 min,
@@ -254,6 +259,7 @@ def _build_runtime_scenario_search_for_trip(
             duration_days=record.duration_days,
             traveler_party_kind=record.traveler_party_kind,
             organization_comparable_requirements=organization_comparable_requirements,
+            preference_evidence=preference_evidence,
         ).to_dict()
 
     return _empty_workspace_scenario_search()
@@ -466,7 +472,7 @@ def _route_option_purpose(*, state: str, status: str, scenario: dict[str, Any]) 
 def _route_option_confidence(*, scenario: dict[str, Any], state: str) -> float:
     try:
         confidence = float(scenario.get("score", 0.5))
-    except (TypeError, ValueError):
+    except TypeError, ValueError:
         confidence = 0.5
     summary = scenario.get("scenario_summary") or {}
     if not summary.get("feasible", True):
@@ -1815,6 +1821,7 @@ def _build_runtime_scenario_comparison_payload(
             saved_scenarios=persisted_saved_scenarios,
             inventory_status=inventory_status,
             organization_comparable_requirements=_policy_comparable_requirements(policy_context),
+            preference_evidence=session_record.preference_evidence,
         ),
         session=_serialize_session_record(session_record),
         policy_state=raw_policy_state if isinstance(raw_policy_state, dict) else None,
@@ -1891,6 +1898,7 @@ def _sync_workspace_session_record(
     record: PersistedTrip,
     saved_scenarios: list[PersistedSavedScenario],
     runtime_option_ids: list[str] | None = None,
+    lodging_base_counts: dict[str, int] | None = None,
 ) -> bool:
     ordered_ids = [
         scenario["saved_scenario_id"]
@@ -1940,6 +1948,15 @@ def _sync_workspace_session_record(
                 ),
                 notes=["Initial workspace planner presentation."],
             ).to_dict()
+        ]
+        updated = True
+
+    # Snapshot the feature alongside the IDs that the traveler actually sees.
+    # Scenario IDs encode rank and cannot identify a bundle after a rerank.
+    presentation = session_record.recent_option_presentations[0]
+    if presentation.get("lodging_base_counts") != lodging_base_counts:
+        session_record.recent_option_presentations = [
+            {**presentation, "lodging_base_counts": lodging_base_counts}
         ]
         updated = True
 
@@ -2471,7 +2488,19 @@ def _load_persisted_workspace_inputs(
         ],
         inventory_status=inventory_status,
         organization_comparable_requirements=_policy_comparable_requirements(policy_context),
+        preference_evidence=session_record.preference_evidence,
     )
+    runtime_scenarios = runtime_search["scenarios"]
+    lodging_base_counts = None
+    if record.mode == "leisure" and runtime_scenarios:
+        bundle_base_counts = {
+            bundle.bundle_id: len({option.destination_id for option in bundle.lodging_options})
+            for bundle in persisted_inventory_bundles
+        }
+        lodging_base_counts = {
+            scenario["scenario_id"]: bundle_base_counts[scenario["bundle_id"]]
+            for scenario in runtime_scenarios
+        }
     if _workspace_bootstrap_decision_needs_link(session_record, trip_id):
         _lock_workspace_trip(db_session, trip_id=trip_id, user_id=record.user_id)
         db_session.refresh(session_record, attribute_names=["pending_decisions"])
@@ -2479,9 +2508,8 @@ def _load_persisted_workspace_inputs(
         session_record,
         record=record,
         saved_scenarios=persisted_saved_scenarios,
-        runtime_option_ids=[
-            scenario["scenario_id"] for scenario in runtime_search.get("scenarios", [])
-        ],
+        runtime_option_ids=[scenario["scenario_id"] for scenario in runtime_scenarios],
+        lodging_base_counts=lodging_base_counts,
     ):
         bootstrap_updated = True
     if bootstrap_updated:
@@ -3021,6 +3049,15 @@ def _current_workspace_option_set(
     return option_set_id, option_ids
 
 
+def _store_workspace_option_presentation(
+    session_record: PersistedPlanningSessionState, presentation: OptionPresentationRecord
+) -> None:
+    previous = session_record.recent_option_presentations
+    session_record.recent_option_presentations = [
+        {**(previous[0] if previous else {}), **presentation.to_dict()}
+    ]
+
+
 def _append_activity_event(
     db_session: Session,
     *,
@@ -3166,6 +3203,43 @@ def answer_workspace_planner_decision(
     )
 
 
+def _record_workspace_preference_evidence(
+    session_record: PersistedPlanningSessionState,
+    *,
+    record: PersistedTrip,
+    option_set_id: str,
+    option_id: str,
+    action_type: str,
+    already_selected: bool,
+    activity_event_id: str,
+    occurred_at: str,
+) -> None:
+    if record.mode != "leisure" or action_type != "accept" or already_selected:
+        return
+    snapshot = session_record.recent_option_presentations[0]
+    lodging_base_counts = snapshot.get("lodging_base_counts") or {}
+    preference_update = build_lodging_base_reaction_update(
+        _runtime_leisure_profile(
+            primary_regions=tuple(record.primary_regions),
+            duration_days=record.duration_days,
+            traveler_party_kind=record.traveler_party_kind,
+        ),
+        signal_id=activity_event_id,
+        option_set_id=option_set_id,
+        option_id=option_id,
+        action_type=action_type,
+        lodging_base_count=lodging_base_counts.get(option_id, 0),
+    )
+    if preference_update is None:
+        return
+    for evidence in preference_update.emitted_evidence:
+        evidence.observed_at = occurred_at
+    session_record.preference_evidence = [
+        *session_record.preference_evidence,
+        *(evidence.to_dict() for evidence in preference_update.emitted_evidence),
+    ]
+
+
 def submit_workspace_option_feedback(
     db_session: Session,
     *,
@@ -3190,6 +3264,7 @@ def submit_workspace_option_feedback(
         if session.recent_option_presentations
         else _default_workspace_presentation(trip_id, session.updated_at)
     )
+    already_selected = presentation.selected_option_id == option_id
     presentation.surfaced_option_ids = valid_option_ids
     presentation.option_set_id = option_set_id
     if presentation.highlighted_option_id not in valid_option_ids:
@@ -3248,9 +3323,7 @@ def submit_workspace_option_feedback(
             )
         ]
 
-    session_record.recent_option_presentations = [
-        item.to_dict() for item in session.recent_option_presentations
-    ]
+    _store_workspace_option_presentation(session_record, presentation)
     session_record.pending_decisions = [item.to_dict() for item in session.pending_decisions]
     session_record.interaction_state = session.interaction_state.to_dict()
     session_record.notes = list(session.notes)
@@ -3258,6 +3331,16 @@ def submit_workspace_option_feedback(
     record.updated_at = datetime.now(UTC)
     activity_event_id = f"activity:{trip_id}:{secrets.token_hex(4)}"
     occurred_at = _isoformat(datetime.now(UTC))
+    _record_workspace_preference_evidence(
+        session_record,
+        record=record,
+        option_set_id=option_set_id,
+        option_id=option_id,
+        action_type=action_type,
+        already_selected=already_selected,
+        activity_event_id=activity_event_id,
+        occurred_at=occurred_at,
+    )
     _append_activity_event(
         db_session,
         activity_event_id=activity_event_id,
@@ -3438,9 +3521,7 @@ def submit_workspace_route_option_action(
             )
         ]
 
-    session_record.recent_option_presentations = [
-        item.to_dict() for item in session.recent_option_presentations
-    ]
+    _store_workspace_option_presentation(session_record, presentation)
     session_record.pending_decisions = [item.to_dict() for item in session.pending_decisions]
     session_record.interaction_state = session.interaction_state.to_dict()
     session_record.notes = list(session.notes)
