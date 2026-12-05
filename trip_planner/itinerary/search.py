@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 
 from trip_planner.business import BusinessPlanningObjectives
 from trip_planner.candidates import CandidateSet
@@ -20,6 +20,65 @@ from .scenarios import (
     ScenarioSummary,
     ScenarioTradeoff,
 )
+
+
+def materialized_itinerary_scenario_id(trip_id: str, bundle_id: str) -> str:
+    """Stable workspace scenario identity that survives bundle rank changes."""
+
+    return f"scenario:{trip_id}:{bundle_id}"
+
+
+def itinerary_bundle_id_from_scenario_id(
+    scenario_id: str,
+    *,
+    trip_id: str,
+    scenario_bundle_ids: Mapping[str, str] | None = None,
+) -> str | None:
+    """Resolve a bundle id from a runtime scenario id or legacy rank-based id."""
+
+    prefix = f"scenario:{trip_id}:"
+    if not scenario_id.startswith(prefix):
+        return None
+    suffix = scenario_id[len(prefix) :]
+    if suffix.isdigit():
+        return (scenario_bundle_ids or {}).get(scenario_id)
+    return suffix
+
+
+def bundle_ids_for_itinerary_scenario_ids(
+    scenario_ids: Iterable[str],
+    *,
+    trip_id: str,
+    scenario_bundle_ids: Mapping[str, str] | None = None,
+) -> set[str]:
+    bundle_ids: set[str] = set()
+    for scenario_id in scenario_ids:
+        bundle_id = itinerary_bundle_id_from_scenario_id(
+            scenario_id,
+            trip_id=trip_id,
+            scenario_bundle_ids=scenario_bundle_ids,
+        )
+        if bundle_id:
+            bundle_ids.add(bundle_id)
+    return bundle_ids
+
+
+def itinerary_scenario_ids_for_bundles(
+    bundle_ids: Iterable[str],
+    scenarios: Sequence[Mapping[str, object]],
+) -> set[str]:
+    targets = set(bundle_ids)
+    resolved: set[str] = set()
+    for scenario in scenarios:
+        bundle_id = scenario.get("bundle_id")
+        scenario_id = scenario.get("scenario_id")
+        if (
+            isinstance(bundle_id, str)
+            and isinstance(scenario_id, str)
+            and bundle_id in targets
+        ):
+            resolved.add(scenario_id)
+    return resolved
 
 
 def _bundle_total(bundle: InventoryBundle) -> MoneyRange | None:
@@ -292,7 +351,10 @@ def assemble_itinerary_scenarios(
 
         scenarios.append(
             ItineraryScenario(
-                scenario_id=f"scenario:{ranked_results.trip_id}:{result.rank}",
+                scenario_id=materialized_itinerary_scenario_id(
+                    ranked_results.trip_id,
+                    bundle.bundle_id,
+                ),
                 title=bundle.title,
                 rank=result.rank,
                 bundle_id=bundle.bundle_id,

@@ -20,6 +20,7 @@ from fastapi.testclient import TestClient
 from trip_planner.app.main import create_app
 from trip_planner.app.services.policy import resolve_configured_organization_id
 from trip_planner.app.services.proposal import (
+    WorkspaceProposalRouteUnavailableError,
     _home_airport_from_workspace,
     _selected_scenario_row,
     _validate_persisted_scenario_id,
@@ -159,8 +160,71 @@ def test_submission_maps_current_saved_snapshot_to_materialized_row() -> None:
     comparison["lead_scenario_id"] = "saved:one"
     assert _selected_scenario_row(workspace, None) == {"scenario_id": "other"}
     for scenario_id in ("saved:one", "snapshot:one"):
-        with pytest.raises(ValueError, match="rejected route"):
+        with pytest.raises(WorkspaceProposalRouteUnavailableError, match="rejected route"):
             _selected_scenario_row(workspace, scenario_id)
+
+
+def test_submission_resolves_snapshot_and_legacy_rank_id_after_rerank() -> None:
+    saved_row = {
+        "scenario_id": "saved:one",
+        "title": "Saved itinerary",
+        "bundle_id": "bundle:lead",
+        "state": "baseline",
+    }
+    workspace = {
+        "trip_record": {"trip": {"trip_id": "trip-one"}},
+        "route_comparison": {
+            "trip_id": "trip-one",
+            "lead_scenario_id": "scenario:trip-one:bundle:lead",
+            "scenarios": [
+                {
+                    "scenario_id": "scenario:trip-one:bundle:lead",
+                    "bundle_id": "bundle:lead",
+                    "state": "baseline",
+                },
+                {
+                    "scenario_id": "scenario:trip-one:bundle:rejected",
+                    "bundle_id": "bundle:rejected",
+                    "state": "rejected",
+                },
+                saved_row,
+            ],
+        },
+        "session": {
+            "current_saved_scenario_id": "saved:one",
+            "recent_option_presentations": [
+                {
+                    "option_set_id": "option-set:trip-one:workspace-panel",
+                    "rejected_option_ids": ["scenario:trip-one:1"],
+                    "scenario_bundle_ids": {"scenario:trip-one:1": "bundle:rejected"},
+                    "surfaced_option_ids": [
+                        "scenario:trip-one:bundle:lead",
+                        "scenario:trip-one:bundle:rejected",
+                    ],
+                }
+            ],
+        },
+        "saved_scenarios": [
+            {
+                "saved_scenario_id": "saved:one",
+                "current_version_id": "version:one",
+                "versions": [
+                    {
+                        "version_id": "version:one",
+                        "snapshot_refs": {"itinerary_scenario_id": "snapshot:one"},
+                    }
+                ],
+            }
+        ],
+    }
+    assert _selected_scenario_row(workspace, "snapshot:one") == saved_row
+    with pytest.raises(WorkspaceProposalRouteUnavailableError, match="rejected route"):
+        _selected_scenario_row(workspace, "scenario:trip-one:1")
+    workspace["route_comparison"]["scenarios"][1]["state"] = "active"
+    assert (
+        _selected_scenario_row(workspace, "scenario:trip-one:bundle:rejected")["bundle_id"]
+        == "bundle:rejected"
+    )
 
 
 def test_submission_implicit_selection_uses_comparison_when_saved_ref_is_stale() -> None:

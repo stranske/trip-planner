@@ -59,6 +59,7 @@ from trip_planner.integrations.tpp.portal_handoff import (
 )
 from trip_planner.integrations.tpp.portal_receipt_client import OwnerPortalReceiptClient
 from trip_planner.integrations.tpp.reoptimization import REOPTIMIZATION_SOURCE_LABELS
+from trip_planner.itinerary.search import itinerary_bundle_id_from_scenario_id
 from trip_planner.persistence.models.account import UserAccount
 from trip_planner.persistence.models.proposal import PersistedProposalState
 from trip_planner.persistence.models.trip import PersistedTrip
@@ -1388,6 +1389,63 @@ def _submission_comparison_rows(comparison: dict[str, Any]) -> list[dict[str, An
     return [row for row in rows if isinstance(row, dict)] if isinstance(rows, list) else []
 
 
+def _trip_id_from_workspace(workspace: dict[str, Any]) -> str | None:
+    trip_record = workspace.get("trip_record")
+    if isinstance(trip_record, dict):
+        trip = trip_record.get("trip")
+        if isinstance(trip, dict) and trip.get("trip_id"):
+            return str(trip["trip_id"])
+    route_comparison = workspace.get("route_comparison")
+    if isinstance(route_comparison, dict) and route_comparison.get("trip_id"):
+        return str(route_comparison["trip_id"])
+    return None
+
+
+def _presentation_scenario_bundle_ids(
+    workspace: dict[str, Any],
+    rows: list[dict[str, Any]],
+) -> dict[str, str]:
+    merged: dict[str, str] = {}
+    session = workspace.get("session")
+    if isinstance(session, dict):
+        for presentation in session.get("recent_option_presentations") or []:
+            if not isinstance(presentation, dict):
+                continue
+            for option_id, bundle_id in (presentation.get("scenario_bundle_ids") or {}).items():
+                if isinstance(option_id, str) and isinstance(bundle_id, str):
+                    merged[option_id] = bundle_id
+    for row in rows:
+        scenario_id = row.get("scenario_id")
+        bundle_id = row.get("bundle_id")
+        if isinstance(scenario_id, str) and isinstance(bundle_id, str):
+            merged[scenario_id] = bundle_id
+    return merged
+
+
+def _find_submission_comparison_row(
+    workspace: dict[str, Any],
+    rows: list[dict[str, Any]],
+    scenario_id: str,
+) -> dict[str, Any] | None:
+    row = next((row for row in rows if row.get("scenario_id") == scenario_id), None)
+    if row is not None:
+        return row
+    row = _saved_comparison_row(workspace, rows, scenario_id)
+    if row is not None:
+        return row
+    trip_id = _trip_id_from_workspace(workspace)
+    if trip_id is None:
+        return None
+    bundle_id = itinerary_bundle_id_from_scenario_id(
+        scenario_id,
+        trip_id=trip_id,
+        scenario_bundle_ids=_presentation_scenario_bundle_ids(workspace, rows),
+    )
+    if bundle_id is None:
+        return None
+    return next((row for row in rows if row.get("bundle_id") == bundle_id), None)
+
+
 def _submission_comparison_row(
     workspace: dict[str, Any],
     rows: list[dict[str, Any]],
@@ -1397,9 +1455,7 @@ def _submission_comparison_row(
 ) -> dict[str, Any] | None:
     if not scenario_id:
         return None
-    row = next((row for row in rows if row.get("scenario_id") == scenario_id), None)
-    if row is None:
-        row = _saved_comparison_row(workspace, rows, scenario_id)
+    row = _find_submission_comparison_row(workspace, rows, scenario_id)
     if explicit and row is not None and row.get("state") == "rejected":
         raise WorkspaceProposalRouteUnavailableError(
             "Reopen the rejected route before submitting for approval."
