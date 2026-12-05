@@ -1987,6 +1987,34 @@ def save_workspace_proposal_submission(
     }
 
 
+def _evaluation_scenario_id(
+    workspace: dict[str, Any],
+    scenario_id: str | None,
+    *,
+    existing_scenario_id: str | None,
+) -> str | None:
+    """Keep the submission's recorded ID as the linkage a verdict without its own ID is
+    checked against; an explicit alias must prove the same bundle to reuse it."""
+
+    if scenario_id is None or scenario_id == existing_scenario_id:
+        return scenario_id
+    rows = _submission_comparison_rows(_route_comparison(workspace))
+    resolved_row = _find_submission_comparison_row(workspace, rows, scenario_id)
+    if resolved_row is None:
+        return scenario_id
+    stored_row = (
+        _find_submission_comparison_row(workspace, rows, existing_scenario_id)
+        if existing_scenario_id is not None
+        else None
+    )
+    bundle_id = resolved_row.get("bundle_id")
+    if stored_row is not None and (
+        resolved_row is stored_row or (bool(bundle_id) and bundle_id == stored_row.get("bundle_id"))
+    ):
+        return existing_scenario_id
+    return resolved_row.get("scenario_id")
+
+
 def save_workspace_proposal_evaluation(
     db_session: Session,
     *,
@@ -2017,30 +2045,9 @@ def save_workspace_proposal_evaluation(
         scenario_id,
         existing_scenario_id=existing.scenario_id,
     )
-    # The submission's recorded ID stays the linkage a verdict without its own ID is
-    # checked against; an explicit alias must prove the same bundle to reuse it.
-    if scenario_id is not None and scenario_id != existing.scenario_id:
-        rows = _submission_comparison_rows(_route_comparison(workspace))
-        resolved_row = _find_submission_comparison_row(workspace, rows, scenario_id)
-        stored_row = (
-            _find_submission_comparison_row(workspace, rows, existing.scenario_id)
-            if existing.scenario_id is not None
-            else None
-        )
-        if (
-            resolved_row is not None
-            and stored_row is not None
-            and (
-                resolved_row is stored_row
-                or (
-                    bool(resolved_row.get("bundle_id"))
-                    and resolved_row.get("bundle_id") == stored_row.get("bundle_id")
-                )
-            )
-        ):
-            scenario_id = existing.scenario_id
-        elif resolved_row is not None:
-            scenario_id = resolved_row.get("scenario_id")
+    scenario_id = _evaluation_scenario_id(
+        workspace, scenario_id, existing_scenario_id=existing.scenario_id
+    )
 
     request = _normalize_evaluation_request(
         TPPRequestEnvelope.from_dict(request_payload),
