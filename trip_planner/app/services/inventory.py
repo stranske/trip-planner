@@ -633,25 +633,17 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
 
     def _has_malformed_date(self) -> bool:
         """Check if start_date or end_date are malformed ISO dates."""
-        for date_str in (self.start_date, self.end_date):
-            if date_str:
-                try:
-                    parsed = date.fromisoformat(date_str)
-                except ValueError:
-                    return True
-                if parsed.isoformat() != date_str:
-                    return True
-        return False
+        return any(
+            date_str and _canonical_date(date_str) is None
+            for date_str in (self.start_date, self.end_date)
+        )
 
     def _trip_timestamp(self, *, hour: int, minute: int = 0, add_minutes: int = 0) -> str:
-        trip_date = self.start_date or self.end_date or "1970-01-01"
-        try:
-            base = datetime.fromisoformat(f"{trip_date}T{hour:02d}:{minute:02d}:00").replace(
-                tzinfo=UTC
-            )
-        except ValueError:
-            # Malformed persisted date: fall back to epoch
-            base = datetime(1970, 1, 1, hour, minute, tzinfo=UTC)
+        # A malformed persisted date is skipped: valid start, then valid end, then epoch.
+        trip_date = (
+            _canonical_date(self.start_date) or _canonical_date(self.end_date) or date(1970, 1, 1)
+        )
+        base = datetime(trip_date.year, trip_date.month, trip_date.day, hour, minute, tzinfo=UTC)
         if add_minutes:
             base += timedelta(minutes=add_minutes)
         return base.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -729,10 +721,7 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
         origin, destination = resolve_place(self.origin), resolve_place(self.primary_regions[0])
         if origin is None or destination is None:
             return None
-        try:
-            travel_date = date.fromisoformat(self.start_date) if self.start_date else None
-        except ValueError:
-            travel_date = None
+        travel_date = _canonical_date(self.start_date)
         return rail_schedule.find_direct_train(origin, destination, travel_date=travel_date)
 
     def _rail_bundle_payload(
@@ -1388,6 +1377,17 @@ def assemble_inventory_bundles_for_trip(
             if isinstance(bundle_payload, dict):
                 bundles.append(InventoryBundle.from_dict(bundle_payload))
     return bundles
+
+
+def _canonical_date(value: str | None) -> date | None:
+    """Parse a persisted YYYY-MM-DD date; None when missing or not in that exact form."""
+    if not value:
+        return None
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.isoformat() == value else None
 
 
 def _rail_lookup_state(assembly_input: InventoryAssemblyInput | None) -> dict[str, str] | None:
