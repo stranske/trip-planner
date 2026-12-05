@@ -42,6 +42,21 @@ export async function createApiClientError(path: string, response: Response): Pr
   });
 }
 
+export function getApiClientErrorStatus(error: unknown): number | undefined {
+  if (error instanceof ApiClientError) {
+    return error.status;
+  }
+  if (
+    typeof error === "object" &&
+    error !== null &&
+    "status" in error &&
+    typeof (error as { status?: unknown }).status === "number"
+  ) {
+    return (error as { status: number }).status;
+  }
+  return undefined;
+}
+
 export function getErrorMessage(error: unknown, fallback: string): string {
   if (error instanceof ApiClientError) {
     return error.message;

@@ -1,6 +1,7 @@
 import { startTransition, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link, useLoaderData, useLocation, useNavigate } from "react-router-dom";
 
+import { getApiClientErrorStatus } from "../lib/api/errors";
 import { readPolicyContext } from "../lib/proposalSubmission";
 
 import { fetchCurrentSession } from "../api/auth";
@@ -1030,7 +1031,12 @@ function mergePlannerSessionState(
 
   return {
     ...workspace,
-    session: plannerSession.session,
+    session: sessionIncludesWorkspaceActivity
+      ? plannerSession.session
+      : {
+          ...plannerSession.session,
+          recent_option_presentations: workspace.session.recent_option_presentations,
+        },
     planner_panel_state: sessionIncludesWorkspaceActivity
       ? plannerSession.planner_panel_state
       : workspace.planner_panel_state,
@@ -1337,6 +1343,7 @@ function WorkspacePageContent({
   const [showAllActivity, setShowAllActivity] = useState(false);
   const [plannerError, setPlannerError] = useState<string | null>(null);
   const [plannerBusyLabel, setPlannerBusyLabel] = useState<string | null>(null);
+  const [plannerOptionFeedbackBlocked, setPlannerOptionFeedbackBlocked] = useState(false);
   const [planningModeBusy, setPlanningModeBusy] = useState(false);
   const [planningModeError, setPlanningModeError] = useState<string | null>(null);
   const [showWorkspaceDebugDetails, setShowWorkspaceDebugDetails] = useState(false);
@@ -1635,10 +1642,18 @@ function WorkspacePageContent({
     actionType: string,
     decisionId: string | null
   ) {
+    if (plannerOptionFeedbackBlocked) {
+      return;
+    }
     setPlannerError(null);
     setPlannerBusyLabel("Saving planner feedback...");
     plannerSessionLoadVersion.current += 1;
     try {
+      const presentationId =
+        currentWorkspace.session.recent_option_presentations[0]?.presentation_id;
+      if (!presentationId) {
+        throw new Error("Planner options are not ready for feedback yet.");
+      }
       const nextWorkspace = await submitPlannerOptionFeedback(
         trip.trip_id,
         optionId,
@@ -1648,13 +1663,32 @@ function WorkspacePageContent({
           | "revise"
           | "save_as_fallback"
           | "do_more_before_asking_again",
-        decisionId
+        decisionId,
+        presentationId
       );
       setCurrentWorkspace(nextWorkspace);
       if (actionType === "reject" && selectedScenarioId === optionId) {
         setSelectedScenarioId(resolveMapScenarioId(nextWorkspace));
       }
     } catch (error) {
+      if (getApiClientErrorStatus(error) === 409) {
+        setPlannerOptionFeedbackBlocked(true);
+        setPlannerError("Planner options changed. Refreshing the panel...");
+        try {
+          const refreshedWorkspace = await fetchWorkspace(trip.trip_id);
+          setCurrentWorkspace(refreshedWorkspace);
+          setPlannerError(null);
+        } catch (refreshError) {
+          setPlannerError(
+            refreshError instanceof Error
+              ? refreshError.message
+              : "Planner feedback refresh failed."
+          );
+        } finally {
+          setPlannerOptionFeedbackBlocked(false);
+        }
+        return;
+      }
       setPlannerError(error instanceof Error ? error.message : "Planner feedback update failed.");
     } finally {
       setPlannerBusyLabel(null);
