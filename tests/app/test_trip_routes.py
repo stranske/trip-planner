@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import json
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
 
+from tests.app.tpp_intercept import seed_policy
 from trip_planner.app.main import create_app
-from trip_planner.persistence.db import reset_database_state
+from trip_planner.persistence.db import get_session_factory, reset_database_state
+from trip_planner.persistence.models.proposal import PersistedProposalState
+from trip_planner.persistence.models.trip import PersistedTrip
 
 
 @pytest.fixture
@@ -538,3 +543,160 @@ def test_trip_scenario_history_routes_hide_other_users_records(client: TestClien
         ).status_code
         == 404
     )
+
+
+_TRIP_PERSISTED_FIELDS = (
+    "title",
+    "summary",
+    "mode",
+    "start_date",
+    "end_date",
+    "duration_days",
+    "origin",
+    "primary_regions",
+    "traveler_party_kind",
+    "traveler_count",
+    "traveler_notes",
+)
+
+_PATCH_INVALID_DATE_CASES = (
+    ("start_date", "not-a-date"),
+    ("end_date", "not-a-date"),
+    ("start_date", "2026-02-30"),
+    ("end_date", "2026-02-30"),
+    ("start_date", "20261005"),
+    ("end_date", "20261005"),
+    ("start_date", "2026W10"),
+    ("end_date", "2026W10"),
+    ("start_date", "2026-W10-1"),
+    ("end_date", "2026-W10-1"),
+)
+
+
+def _json_bytes(value: object) -> bytes:
+    return json.dumps(value, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
+def _trip_persisted_bytes(session_trip: PersistedTrip) -> bytes:
+    return _json_bytes({field: getattr(session_trip, field) for field in _TRIP_PERSISTED_FIELDS})
+
+
+def _seed_submitted_trip_with_terminal_evaluation(tpp_client: TestClient) -> str:
+    created = tpp_client.post(
+        "/api/trips",
+        json={
+            "title": "Date patch guard",
+            "summary": "Proposal must survive invalid date patches.",
+            "mode": "business",
+            "trip_frame": {
+                "start_date": "2026-10-05",
+                "end_date": "2026-10-07",
+                "duration_days": 3,
+                "primary_regions": ["Chicago, IL"],
+            },
+        },
+    )
+    assert created.status_code == 201, created.text
+    trip_id = str(created.json()["trip"]["trip_id"])
+    seed_policy(tpp_client, trip_id)
+    assert (
+        tpp_client.put(
+            f"/api/workspace/{trip_id}/prices",
+            json={"component": "lodging", "amount": 400.0},
+        ).status_code
+        == 200
+    )
+    assert tpp_client.post(f"/api/workspace/{trip_id}/proposal/submit", json={}).status_code == 200
+    with get_session_factory()() as session:
+        proposal = session.scalar(
+            select(PersistedProposalState).where(PersistedProposalState.trip_id == trip_id)
+        )
+        assert proposal is not None
+        assert proposal.proposal_payload
+        proposal.evaluation_status = "succeeded"
+        proposal.evaluation_record = {
+            "linkage": {
+                "trip_id": trip_id,
+                "proposal_id": proposal.proposal_id,
+                "proposal_version": proposal.proposal_version,
+                "scenario_id": proposal.scenario_id,
+                "execution_id": proposal.execution_id,
+                "organization_id": proposal.organization_id,
+            },
+            "execution_status": {
+                "state": "succeeded",
+                "terminal": True,
+                "summary": "Policy evaluation completed",
+            },
+            "evaluation_result": {
+                "status": "compliant",
+                "proposal_id": proposal.proposal_id,
+            },
+        }
+        session.commit()
+    with get_session_factory()() as session:
+        proposal = session.scalar(
+            select(PersistedProposalState).where(PersistedProposalState.trip_id == trip_id)
+        )
+        assert proposal is not None
+        assert proposal.evaluation_record.get("evaluation_result")
+        assert proposal.evaluation_record.get("execution_status", {}).get("terminal") is True
+    return trip_id
+
+
+def _persisted_snapshot(trip_id: str) -> tuple[bytes, bytes, bytes]:
+    with get_session_factory()() as session:
+        trip = session.scalar(select(PersistedTrip).where(PersistedTrip.trip_id == trip_id))
+        proposal = session.scalar(
+            select(PersistedProposalState).where(PersistedProposalState.trip_id == trip_id)
+        )
+        assert trip is not None
+        assert proposal is not None
+        return (
+            _trip_persisted_bytes(trip),
+            _json_bytes(proposal.proposal_payload),
+            _json_bytes(proposal.evaluation_record),
+        )
+
+
+@pytest.mark.parametrize(("field", "invalid_value"), _PATCH_INVALID_DATE_CASES)
+def test_date_validation_rejects_invalid_dates_on_patch_without_mutating_persistence(
+    tpp_client: TestClient, field: str, invalid_value: str
+) -> None:
+    trip_id = _seed_submitted_trip_with_terminal_evaluation(tpp_client)
+    trip_before, proposal_before, evaluation_before = _persisted_snapshot(trip_id)
+
+    response = tpp_client.patch(
+        f"/api/trips/{trip_id}",
+        json={"trip_frame": {field: invalid_value}},
+    )
+    assert response.status_code == 422
+    assert field in response.text
+
+    trip_after, proposal_after, evaluation_after = _persisted_snapshot(trip_id)
+    assert trip_after == trip_before
+    assert proposal_after == proposal_before
+    assert evaluation_after == evaluation_before
+
+
+def test_update_trip_request_validates_before_update_trip_reaches_verdict_invalidation(
+    tpp_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from trip_planner.app.routes import trips as trips_routes
+
+    trip_id = _seed_submitted_trip_with_terminal_evaluation(tpp_client)
+    called: list[dict[str, object]] = []
+
+    def _forbidden_update_trip(*_args: object, **kwargs: object) -> None:
+        called.append(dict(kwargs))
+        raise AssertionError("update_trip must not run for invalid date patches")
+
+    monkeypatch.setattr(trips_routes, "update_trip", _forbidden_update_trip)
+
+    response = tpp_client.patch(
+        f"/api/trips/{trip_id}",
+        json={"trip_frame": {"start_date": "not-a-date"}},
+    )
+    assert response.status_code == 422
+    assert "start_date" in response.text
+    assert called == []

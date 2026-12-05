@@ -631,9 +631,19 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
         for region in self.primary_regions:
             self._geo_payload(region)
 
+    def _has_malformed_date(self) -> bool:
+        """Check if start_date or end_date are malformed ISO dates."""
+        return any(
+            date_str and _canonical_date(date_str) is None
+            for date_str in (self.start_date, self.end_date)
+        )
+
     def _trip_timestamp(self, *, hour: int, minute: int = 0, add_minutes: int = 0) -> str:
-        trip_date = self.start_date or self.end_date or "1970-01-01"
-        base = datetime.fromisoformat(f"{trip_date}T{hour:02d}:{minute:02d}:00").replace(tzinfo=UTC)
+        # A malformed persisted date is skipped: valid start, then valid end, then epoch.
+        trip_date = (
+            _canonical_date(self.start_date) or _canonical_date(self.end_date) or date(1970, 1, 1)
+        )
+        base = datetime(trip_date.year, trip_date.month, trip_date.day, hour, minute, tzinfo=UTC)
         if add_minutes:
             base += timedelta(minutes=add_minutes)
         return base.strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -711,10 +721,7 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
         origin, destination = resolve_place(self.origin), resolve_place(self.primary_regions[0])
         if origin is None or destination is None:
             return None
-        try:
-            travel_date = date.fromisoformat(self.start_date) if self.start_date else None
-        except ValueError:
-            travel_date = None
+        travel_date = _canonical_date(self.start_date)
         return rail_schedule.find_direct_train(origin, destination, travel_date=travel_date)
 
     def _rail_bundle_payload(
@@ -1109,6 +1116,19 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
                     details={"trip_id": self.trip_id, "trip_mode": self.trip_mode},
                 )
             )
+        if self._has_malformed_date():
+            issues.append(
+                AdapterIssue(
+                    issue_id=f"issue:{self.trip_id}:inventory-malformed-date",
+                    stage="availability",
+                    severity="warning",
+                    code="malformed_inventory_date",
+                    message=(
+                        "A persisted date field is malformed. Workspace reads continue to work, but the date-dependent features use a fallback."
+                    ),
+                    details={"trip_id": self.trip_id, "trip_mode": self.trip_mode},
+                )
+            )
         bundle_payload: dict[str, Any] | None = None
         if not missing_primary_regions and not missing_duration:
             try:
@@ -1359,6 +1379,17 @@ def assemble_inventory_bundles_for_trip(
     return bundles
 
 
+def _canonical_date(value: str | None) -> date | None:
+    """Parse a persisted YYYY-MM-DD date; None when missing or not in that exact form."""
+    if not value:
+        return None
+    try:
+        parsed = date.fromisoformat(value)
+    except ValueError:
+        return None
+    return parsed if parsed.isoformat() == value else None
+
+
 def _rail_lookup_state(assembly_input: InventoryAssemblyInput | None) -> dict[str, str] | None:
     metadata = assembly_input.snapshot.payload_metadata if assembly_input is not None else {}
     if not metadata.get("rail_lookup_status"):
@@ -1366,6 +1397,38 @@ def _rail_lookup_state(assembly_input: InventoryAssemblyInput | None) -> dict[st
     return {
         "status": metadata["rail_lookup_status"],
         "summary": metadata.get("rail_lookup_summary", ""),
+    }
+
+
+def _runtime_state_for_bundled_inventory(runtime_issues: list[dict[str, Any]]) -> dict[str, Any]:
+    if any(issue.get("code") == "malformed_inventory_date" for issue in runtime_issues):
+        return _runtime_state_for_remaining_inventory_issue(
+            "malformed_inventory_date", runtime_issues
+        )
+    return {
+        "status": "ready",
+        "title": "Runtime inventory is ready",
+        "summary": "Persisted trip context is rich enough to assemble comparison-ready inventory bundles.",
+        "commerciality_preference": 0.5,
+        "issues": runtime_issues,
+    }
+
+
+def _runtime_state_for_remaining_inventory_issue(
+    issue_code: str, runtime_issues: list[dict[str, Any]]
+) -> dict[str, Any]:
+    if issue_code == "malformed_inventory_date":
+        return {
+            "status": "partial",
+            "title": "Runtime inventory has a malformed date",
+            "summary": "A date field in the persisted trip is malformed. Workspace reads continue to work.",
+            "issues": runtime_issues,
+        }
+    return {
+        "status": "empty",
+        "title": "Runtime inventory is still empty",
+        "summary": "Add at least one primary region before the workspace can assemble runtime inventory bundles.",
+        "issues": runtime_issues,
     }
 
 
@@ -1441,6 +1504,10 @@ def build_inventory_summary_payload(
             notes = [
                 "Persisted workspace reads no longer assemble inventory from fixtures, so runtime inventory will stay empty until a live adapter is wired in."
             ]
+        elif issue.code == "malformed_inventory_date":
+            notes = [
+                "A persisted date field is malformed. Workspace reads continue to work, but the date-dependent features use a fallback."
+            ]
         else:
             notes = [
                 "No adapter-backed inventory input is available for this persisted trip yet, so the workspace remains available with an empty bundle set."
@@ -1452,13 +1519,7 @@ def build_inventory_summary_payload(
 
     runtime_state: dict[str, Any]
     if bundles:
-        runtime_state = {
-            "status": "ready",
-            "title": "Runtime inventory is ready",
-            "summary": "Persisted trip context is rich enough to assemble comparison-ready inventory bundles.",
-            "commerciality_preference": 0.5,
-            "issues": [],
-        }
+        runtime_state = _runtime_state_for_bundled_inventory(runtime_issues)
     elif assembly_input is not None and assembly_input.snapshot.issues:
         issue = assembly_input.snapshot.issues[0]
         if issue.code == "unsupported_inventory_destination":
@@ -1489,12 +1550,7 @@ def build_inventory_summary_payload(
                 "issues": runtime_issues,
             }
         else:
-            runtime_state = {
-                "status": "empty",
-                "title": "Runtime inventory is still empty",
-                "summary": "Add at least one primary region before the workspace can assemble runtime inventory bundles.",
-                "issues": runtime_issues,
-            }
+            runtime_state = _runtime_state_for_remaining_inventory_issue(issue.code, runtime_issues)
     else:
         runtime_state = {
             "status": "empty",
