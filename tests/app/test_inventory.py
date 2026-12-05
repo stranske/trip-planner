@@ -1,5 +1,6 @@
 import json
 from collections.abc import Iterator
+from datetime import date
 from pathlib import Path
 
 import pytest
@@ -13,8 +14,10 @@ from trip_planner.app.services.inventory import (
     assemble_inventory_bundles_for_trip,
     build_inventory_summary_payload,
 )
+from trip_planner.geo import ResolvedPlace
 from trip_planner.persistence.db import get_session_factory, reset_database_state
 from trip_planner.persistence.models.trip import PersistedTrip
+from trip_planner.sources import rail_schedule
 
 _LEGACY_FIXTURE_BUNDLE_IDS = {
     "bundle-osaka-gateway",
@@ -215,12 +218,20 @@ def test_inventory_endpoint_skips_legacy_non_canonical_dates_for_timestamps_and_
     end_date: str,
     expected_departure: str,
 ) -> None:
-    rail_travel_dates: list[object] = []
+    rail_travel_dates: list[date | None] = []
     real_find_direct_train = inventory_service.rail_schedule.find_direct_train
 
-    def recording_find_direct_train(*args: object, **kwargs: object) -> object:
-        rail_travel_dates.append(kwargs.get("travel_date"))
-        return real_find_direct_train(*args, **kwargs)
+    def recording_find_direct_train(
+        origin: ResolvedPlace,
+        destination: ResolvedPlace,
+        *,
+        travel_date: date | None,
+        feed_path: Path | None = None,
+    ) -> rail_schedule.RailLookup:
+        rail_travel_dates.append(travel_date)
+        return real_find_direct_train(
+            origin, destination, travel_date=travel_date, feed_path=feed_path
+        )
 
     monkeypatch.setattr(
         inventory_service.rail_schedule,
