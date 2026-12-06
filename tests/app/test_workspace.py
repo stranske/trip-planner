@@ -3195,8 +3195,9 @@ def test_openai_planner_chat_model_binds_tool_parameters_and_fallback_schema() -
     }
 
 
+@pytest.mark.parametrize("mixed_feedback", [False, True], ids=["single-feedback", "partial-success"])
 def test_planner_model_turn_binds_option_feedback_to_observed_presentation_revision(
-    client: TestClient, monkeypatch: pytest.MonkeyPatch
+    client: TestClient, monkeypatch: pytest.MonkeyPatch, mixed_feedback: bool
 ) -> None:
     resolve = scenarios_service.resolve_leisure_profile
     resolutions: list[tuple[list[Any], Any]] = []
@@ -3232,6 +3233,7 @@ def test_planner_model_turn_binds_option_feedback_to_observed_presentation_revis
 
     seen_payloads: list[dict[str, Any]] = []
     override_presentation_id: list[str | None] = [None]
+    extra_feedback_calls: list[dict[str, Any]] = []
 
     class _FeedbackCapturingModel:
         def invoke(self, payload: dict[str, Any]) -> dict[str, Any]:
@@ -3256,7 +3258,8 @@ def test_planner_model_turn_binds_option_feedback_to_observed_presentation_revis
                             "action_type": "accept",
                             "presentation_id": presentation_id,
                         },
-                    }
+                    },
+                    *extra_feedback_calls,
                 ],
             }
 
@@ -3315,6 +3318,17 @@ def test_planner_model_turn_binds_option_feedback_to_observed_presentation_revis
 
     # Supplying the traveler's observed presentation_id allows feedback against that revision.
     override_presentation_id[0] = None
+    if mixed_feedback:
+        extra_feedback_calls.append(
+            {
+                "tool_name": "record_option_feedback",
+                "arguments": {
+                    "option_id": rank_one,
+                    "action_type": "reject",
+                    "presentation_id": "presentation:mismatched",
+                },
+            }
+        )
     turn = client.post(
         f"/api/planner/{trip_id}/turns",
         json={
@@ -3322,6 +3336,7 @@ def test_planner_model_turn_binds_option_feedback_to_observed_presentation_revis
             "observed_presentation_id": initial_presentation_id,
         },
     )
+    extra_feedback_calls.clear()
     assert turn.status_code == 200, turn.text
     assert (
         seen_payloads[-1]["runtime_context"]["observed_option_presentation_id"]
@@ -3333,8 +3348,20 @@ def test_planner_model_turn_binds_option_feedback_to_observed_presentation_revis
         for call in assistant_messages[-1]["tool_calls"]
         if call["tool_name"] == "record_option_feedback"
     ]
-    assert len(feedback_calls) == 1
+    assert len(feedback_calls) == (2 if mixed_feedback else 1)
     assert feedback_calls[0]["status"] == "completed"
+    if mixed_feedback:
+        assert feedback_calls[1]["status"] == "error"
+        assert feedback_calls[1]["error_code"] == "stale_presentation"
+        assert "Recorded 'accept' feedback" in assistant_messages[-1]["content"]
+        assert "Some option feedback was not recorded" in assistant_messages[-1]["content"]
+        stale_block = next(
+            block
+            for block in assistant_messages[-1]["structured_blocks"]
+            if block["kind"] == "stale_option_feedback"
+        )
+        assert stale_block["title"] == "Some option feedback not recorded"
+        assert "Some option feedback was not recorded" in stale_block["body"]
     assert _stored_presentation(trip_id)["selected_option_id"] == rank_one
     evidence_after_first, _ = resolutions[-1]
     assert len(evidence_after_first) == 1

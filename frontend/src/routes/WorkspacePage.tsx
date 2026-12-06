@@ -1030,10 +1030,25 @@ function workspaceIncludesActivity(
   current: WorkspaceData,
   nextWorkspace: WorkspaceData
 ): boolean {
-  const nextActivityIds = new Set(
-    nextWorkspace.activity_log.map((entry) => entry.activity_event_id)
+  const nextActivity = nextWorkspace.activity_log;
+  const nextActivityIds = new Set(nextActivity.map((entry) => entry.activity_event_id));
+  if (current.activity_log.every((entry) => nextActivityIds.has(entry.activity_event_id))) {
+    return true;
+  }
+
+  // The workspace API returns at most 50 events, newest first. A full window
+  // can drop an older tail, but must still include the newer part of our window.
+  const activityWindowLimit = 50;
+  if (nextActivity.length !== activityWindowLimit) {
+    return false;
+  }
+  const oldestNextId = nextActivity[activityWindowLimit - 1].activity_event_id;
+  const overlapEnd = current.activity_log.findIndex(
+    (entry) => entry.activity_event_id === oldestNextId
   );
-  return current.activity_log.every((entry) => nextActivityIds.has(entry.activity_event_id));
+  return overlapEnd >= 0 && current.activity_log
+    .slice(0, overlapEnd + 1)
+    .every((entry) => nextActivityIds.has(entry.activity_event_id));
 }
 
 function mergePlanningModeMutation(
@@ -1097,35 +1112,18 @@ function canInstallPlannerSessionPanel(
 function mergePlannerSessionState(
   workspace: WorkspaceData,
   plannerSession: PlannerSessionResponse,
-  rejectedPresentationIds?: ReadonlySet<string>,
-  options?: { allowPanelReplacement?: boolean }
+  rejectedPresentationIds?: ReadonlySet<string>
 ): WorkspaceData {
-  const allowPanelReplacement = options?.allowPanelReplacement ?? true;
-  const installsPlannerPanel =
-    allowPanelReplacement &&
-    canInstallPlannerSessionPanel(
-      workspace,
-      plannerSession,
-      rejectedPresentationIds
-    );
+  if (!canInstallPlannerSessionPanel(workspace, plannerSession, rejectedPresentationIds)) {
+    return workspace;
+  }
 
   return {
     ...workspace,
-    session: installsPlannerPanel
-      ? plannerSession.session
-      : {
-          ...plannerSession.session,
-          recent_option_presentations: workspace.session.recent_option_presentations,
-        },
-    planner_panel_state: installsPlannerPanel
-      ? plannerSession.planner_panel_state
-      : workspace.planner_panel_state,
-    planner_memory: installsPlannerPanel
-      ? plannerSession.planner_memory
-      : workspace.planner_memory,
-    activity_log: installsPlannerPanel
-      ? plannerSession.activity_log
-      : workspace.activity_log,
+    session: plannerSession.session,
+    planner_panel_state: plannerSession.planner_panel_state,
+    planner_memory: plannerSession.planner_memory,
+    activity_log: plannerSession.activity_log,
   };
 }
 
@@ -1541,9 +1539,11 @@ function WorkspacePageContent({
   const plannerSessionLoadVersion = useRef(0);
   const staleFeedbackRecoveryVersion = useRef(0);
   const staleFeedbackConflictVersionRef = useRef(0);
+  const staleFeedbackRecoveryInstallVersion = useRef(0);
   const staleFeedbackRecoveryInFlightRef = useRef(false);
   const feedbackRequestVersionRef = useRef(0);
   const planningModeRequestVersionRef = useRef(0);
+  const planningModeBusyOwner = useRef(0);
   const decisionAnswerRequestVersionRef = useRef(0);
   const workspaceEpochRef = useRef(0);
   const rejectedPresentationIdsRef = useRef<Set<string>>(new Set());
@@ -1844,6 +1844,7 @@ function WorkspacePageContent({
       return;
     }
     const requestVersion = ++planningModeRequestVersionRef.current;
+    planningModeBusyOwner.current = requestVersion;
     const startConflictVersion = staleFeedbackConflictVersionRef.current;
     const startWorkspaceEpoch = workspaceEpochRef.current;
     setPlanningModeError(null);
@@ -1894,11 +1895,7 @@ function WorkspacePageContent({
         setPlanningModeError(error instanceof Error ? error.message : "Planning mode update failed.");
       }
     } finally {
-      if (
-        isMountedRef.current &&
-        workspaceEpochRef.current === startWorkspaceEpoch &&
-        planningModeRequestVersionRef.current === requestVersion
-      ) {
+      if (isMountedRef.current && planningModeBusyOwner.current === requestVersion) {
         setPlanningModeBusy(false);
       }
     }
@@ -1991,6 +1988,7 @@ function WorkspacePageContent({
       }
       const answeredDecisionIds = new Set(answeredDecisionIdsDuringRecoveryRef.current);
       answeredDecisionIdsDuringRecoveryRef.current.clear();
+      staleFeedbackRecoveryInstallVersion.current += 1;
       currentWorkspaceRef.current = mergeStalePlannerRefresh(
         currentWorkspaceRef.current,
         refreshedWorkspace,
@@ -2139,6 +2137,7 @@ function WorkspacePageContent({
       },
     ];
     const turnConflictVersion = staleFeedbackConflictVersionRef.current;
+    const recoveryInstallVersionAtTurnStart = staleFeedbackRecoveryInstallVersion.current;
     const startWorkspaceEpoch = workspaceEpochRef.current;
     const previousPlannerMessageIds = new Set(
       (plannerSession?.messages ?? [])
@@ -2176,6 +2175,7 @@ function WorkspacePageContent({
         turnConflictVersion !== staleFeedbackConflictVersionRef.current;
       const installsFreshPanel =
         !startedBeforeConflict &&
+        recoveryInstallVersionAtTurnStart === staleFeedbackRecoveryInstallVersion.current &&
         canInstallPlannerSessionPanel(
           currentWorkspaceRef.current,
           nextPlannerSession,
@@ -2197,22 +2197,22 @@ function WorkspacePageContent({
         currentWorkspaceRef.current = mergePlannerSessionState(
           currentWorkspaceRef.current,
           nextPlannerSession,
-          rejectedPresentationIdsRef.current,
-          { allowPanelReplacement: !startedBeforeConflict }
+          rejectedPresentationIdsRef.current
         );
       }
       startTransition(() => {
         setPlannerSession(nextPlannerSession);
-        setCurrentWorkspace((current) => {
-          const merged = mergePlannerSessionState(
-            current,
-            nextPlannerSession,
-            rejectedPresentationIdsRef.current,
-            { allowPanelReplacement: !startedBeforeConflict }
-          );
-          currentWorkspaceRef.current = merged;
-          return merged;
-        });
+        if (installsFreshPanel) {
+          setCurrentWorkspace((current) => {
+            const merged = mergePlannerSessionState(
+              current,
+              nextPlannerSession,
+              rejectedPresentationIdsRef.current
+            );
+            currentWorkspaceRef.current = merged;
+            return merged;
+          });
+        }
         setPlannerConversationDraft("");
       });
       if (staleOptionFeedback) {
@@ -2227,9 +2227,8 @@ function WorkspacePageContent({
           !staleFeedbackRecoveryInFlightRef.current &&
           currentPanelStillNeedsRecovery
         ) {
-          setPlannerConversationBusyLabel(null);
           staleFeedbackConflictVersionRef.current += 1;
-          await refreshStalePlannerPanel();
+          void refreshStalePlannerPanel();
         }
       }
     } catch (error) {

@@ -2292,8 +2292,13 @@ def _apply_stale_option_feedback_notice(
 ) -> tuple[str, list[dict[str, Any]]]:
     if not stale_feedback_calls:
         return reply_content, reply_structured_blocks
+    feedback_completed = any(
+        item.get("tool_name") == "record_option_feedback" and item.get("status") == "completed"
+        for item in executed_tool_calls
+    )
+    notice_subject = "Some option feedback" if feedback_completed else "Option feedback"
     stale_notice = (
-        "Option feedback was not recorded because the planner options changed "
+        f"{notice_subject} was not recorded because the planner options changed "
         "before your request was applied. Review the updated options before "
         "submitting feedback again."
     )
@@ -2310,7 +2315,7 @@ def _apply_stale_option_feedback_notice(
     stale_output = dict(stale_feedback_calls[0].get("output") or {})
     stale_block = _structured_block(
         kind="stale_option_feedback",
-        title="Option feedback not recorded",
+        title=f"{notice_subject} not recorded",
         body=stale_notice,
         metadata={
             "error_code": "stale_presentation",

@@ -2120,6 +2120,86 @@ describe("WorkspacePage", () => {
     });
   });
 
+  it("releases the planning mode control when its request settles after a loader replacement", async () => {
+    const pending = deferred<WorkspaceData>();
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(workspacePayload) });
+    mockedUpdateWorkspacePlanningMode.mockReturnValue(pending.promise);
+    const view = renderWorkspacePage();
+
+    const delegated = await screen.findByRole("radio", { name: /Delegated/ });
+    await userEvent.setup().click(delegated);
+    expect(delegated).toBeDisabled();
+
+    const replacement = {
+      ...workspacePayload,
+      trip_record: {
+        ...workspacePayload.trip_record,
+        trip: { ...workspacePayload.trip_record.trip, title: "Reloaded Kyoto workspace" },
+      },
+    };
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(replacement) });
+    view.rerender(
+      <TestMemoryRouter>
+        <WorkspacePage />
+      </TestMemoryRouter>
+    );
+    await screen.findByRole("heading", { name: "Reloaded Kyoto workspace" });
+
+    await act(async () => {
+      pending.resolve({
+        ...workspacePayload,
+        session: { ...workspacePayload.session, selected_planning_mode: "delegated" },
+      });
+    });
+    expect(screen.getByRole("radio", { name: /Delegated/ })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: /Collaborative/ })).toBeChecked();
+  });
+
+  it("shows a decision answer when its activity displaces the oldest event", async () => {
+    const activityLog = Array.from({ length: 50 }, (_, index) => ({
+      activity_event_id: `activity:existing:${index}`,
+      occurred_at: new Date(Date.UTC(2026, 3, 12, 9, 0, -index)).toISOString(),
+      event_kind: "planner_message",
+      summary: "Existing activity",
+    }));
+    const fullWorkspace = { ...workspacePayload, activity_log: activityLog };
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(fullWorkspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      activity_log: activityLog,
+    });
+    mockedAnswerPlannerDecision.mockResolvedValue({
+      ...fullWorkspace,
+      session: { ...fullWorkspace.session, pending_decisions: [] },
+      planner_panel_state: { ...fullWorkspace.planner_panel_state, pending_decisions: [] },
+      activity_log: [
+        {
+          activity_event_id: "activity:answer",
+          occurred_at: "2026-04-12T09:01:00Z",
+          event_kind: "decision_recorded",
+          summary: "Recorded the Kyoto baseline decision.",
+        },
+        ...activityLog.slice(0, -1),
+      ],
+    });
+    renderWorkspacePage();
+    const choice = await waitFor(() => {
+      const button = getPlannerHost().shadowRoot?.querySelector<HTMLButtonElement>(
+        '[data-planner-decision-choice="Keep the current direction."]'
+      );
+      expect(button).toBeTruthy();
+      return button!;
+    });
+    await userEvent.setup().click(choice);
+    expect(mockedAnswerPlannerDecision).toHaveBeenCalledWith(
+      "trip-leisure-kyoto-draft",
+      "decision:save-baseline",
+      "Keep the current direction."
+    );
+
+    await screen.findByText("Recorded the Kyoto baseline decision.");
+  });
+
   it("submits planner conversation turns through the trip-scoped planner API", async () => {
     const user = userEvent.setup();
     const nextPlannerSession = {
@@ -6260,6 +6340,7 @@ describe("WorkspacePage", () => {
 
     const delayedTurnDeferred = deferred<PlannerSessionResponse>();
     const recoveryDeferred = deferred<WorkspaceData>();
+    const planningModeDeferred = deferred<WorkspaceData>();
     mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(p1Workspace) });
     mockedFetchPlannerSession.mockResolvedValue({
       ...plannerSessionPayload,
@@ -6268,6 +6349,7 @@ describe("WorkspacePage", () => {
     });
     mockedSubmitPlannerTurn.mockReturnValue(delayedTurnDeferred.promise);
     mockedFetchWorkspace.mockReturnValue(recoveryDeferred.promise);
+    mockedUpdateWorkspacePlanningMode.mockReturnValue(planningModeDeferred.promise);
     mockedSubmitPlannerOptionFeedback
       .mockRejectedValueOnce(
         new ApiClientError("Workspace planner presentation is stale.", {
@@ -6289,6 +6371,7 @@ describe("WorkspacePage", () => {
     const composer = screen.getByLabelText("Message the planner");
     fireEvent.change(composer, { target: { value: "Compare updated routes" } });
     fireEvent.submit(composer.closest("form") as HTMLFormElement);
+    await userEvent.setup().click(screen.getByRole("radio", { name: /Delegated/ }));
 
     // P1 feedback receives 409 and starts recovery GET for P3.
     await waitFor(() => {
@@ -6307,6 +6390,13 @@ describe("WorkspacePage", () => {
       expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
     });
 
+    await act(async () => {
+      planningModeDeferred.resolve({
+        ...p1Workspace,
+        session: { ...p1Workspace.session, selected_planning_mode: "delegated" },
+      });
+    });
+
     // Pre-conflict turn finishes carrying P2 (not in rejectedPresentationIdsRef).
     delayedTurnDeferred.resolve(delayedP2TurnSession);
     await waitFor(() => {
@@ -6315,6 +6405,7 @@ describe("WorkspacePage", () => {
 
     // Pre-conflict turn must not install P2 or cancel recovery.
     expect(getPlannerHost().shadowRoot?.textContent).not.toContain("Intermediate P2 turn route");
+    expect(screen.getByRole("radio", { name: /Delegated/ })).toBeChecked();
     const blockedMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
     expect(blockedMountNode).not.toBeNull();
     fireEvent(
@@ -6553,13 +6644,16 @@ describe("WorkspacePage", () => {
     };
 
     const recoveryDeferred = deferred<WorkspaceData>();
+    const secondTurn = deferred<PlannerSessionResponse>();
     mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(p1Workspace) });
     mockedFetchPlannerSession.mockResolvedValue({
       ...plannerSessionPayload,
       session: p1Workspace.session,
       activity_log: p1Workspace.activity_log,
     });
-    mockedSubmitPlannerTurn.mockResolvedValue(turnStillCarryingP1);
+    mockedSubmitPlannerTurn
+      .mockResolvedValueOnce(turnStillCarryingP1)
+      .mockReturnValueOnce(secondTurn.promise);
     mockedFetchWorkspace.mockReturnValue(recoveryDeferred.promise);
     mockedSubmitPlannerOptionFeedback.mockResolvedValue(recoveredP2Workspace);
 
@@ -6592,11 +6686,35 @@ describe("WorkspacePage", () => {
     );
     expect(mockedSubmitPlannerOptionFeedback).not.toHaveBeenCalled();
 
+    fireEvent.change(composer, { target: { value: "Compare Kyoto routes" } });
+    fireEvent.submit(composer.closest("form") as HTMLFormElement);
+    expect(mockedSubmitPlannerTurn).toHaveBeenCalledTimes(2);
+
     // Once recovery resolves with P2, P2 is installed and feedback submits P2.
     recoveryDeferred.resolve(recoveredP2Workspace);
     await waitFor(() => {
       expect(getPlannerHost().shadowRoot?.textContent).toContain("Recovered P2 after stale turn");
     });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+
+    await act(async () => {
+      secondTurn.resolve({
+        ...plannerSessionPayload,
+        activity_log: recoveredP2Workspace.activity_log,
+        session: {
+          ...p1Workspace.session,
+          recent_option_presentations: [
+            {
+              presentation_id: `${p1}:intermediate`,
+              summary: "Intermediate panel",
+              surfaced_option_ids: [optionId],
+            },
+          ],
+        },
+      });
+    });
+    expect(screen.queryByText("Sending planner turn...")).not.toBeInTheDocument();
+    expect(getPlannerHost().shadowRoot?.textContent).toContain("Recovered P2 after stale turn");
 
     await waitFor(() => {
       const recoveredMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
