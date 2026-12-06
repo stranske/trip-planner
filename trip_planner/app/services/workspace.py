@@ -2064,6 +2064,12 @@ def _workspace_bootstrap_decision_needs_link(
     )
 
 
+def _rendered_bundle_ids(scenarios: list[dict[str, Any]] | None) -> dict[str, str] | None:
+    if not scenarios:
+        return None
+    return {scenario["scenario_id"]: scenario["bundle_id"] for scenario in scenarios}
+
+
 def _refresh_rendered_scenario_bindings(
     presentation: dict[str, Any], *, trip_id: str, scenarios: list[dict[str, Any]]
 ) -> dict[str, Any]:
@@ -2167,11 +2173,7 @@ def _sync_workspace_session_record(
         original_presentation,
         {
             **presentation,
-            "bundle_ids_by_option": (
-                {scenario["scenario_id"]: scenario["bundle_id"] for scenario in runtime_scenarios}
-                if runtime_scenarios
-                else None
-            ),
+            "bundle_ids_by_option": _rendered_bundle_ids(runtime_scenarios),
             "lodging_base_counts": lodging_base_counts,
         },
         trip_id=record.trip_id,
