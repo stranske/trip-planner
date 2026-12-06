@@ -3301,6 +3301,15 @@ def test_planner_model_turn_binds_option_feedback_to_observed_presentation_revis
     ]
     assert len(unobserved_calls) == 1
     assert unobserved_calls[0]["status"] == "error"
+    assert unobserved_calls[0]["error_code"] == "stale_presentation"
+    assert unobserved_calls[0]["output"]["error_code"] == "stale_presentation"
+    assert unobserved_calls[0]["output"]["rejected_presentation_id"] is None
+    assert "Option feedback was not recorded" in unobserved_assistant["content"]
+    assert "Recording feedback for the observed option." not in unobserved_assistant["content"]
+    assert any(
+        block["kind"] == "stale_option_feedback" and not block["hidden"]
+        for block in unobserved_assistant["structured_blocks"]
+    )
     assert _stored_presentation(trip_id)["selected_option_id"] is None
     assert resolutions[-1][0] == []
 
@@ -3369,6 +3378,15 @@ def test_planner_model_turn_binds_option_feedback_to_observed_presentation_revis
     ]
     assert len(stale_calls) == 1
     assert stale_calls[0]["status"] == "error"
+    assert stale_calls[0]["error_code"] == "stale_presentation"
+    assert stale_calls[0]["output"]["error_code"] == "stale_presentation"
+    assert stale_calls[0]["output"]["rejected_presentation_id"] == initial_presentation_id
+    assert "Option feedback was not recorded" in stale_assistant["content"]
+    assert "Recording feedback for the observed option." not in stale_assistant["content"]
+    assert any(
+        block["kind"] == "stale_option_feedback" and not block["hidden"]
+        for block in stale_assistant["structured_blocks"]
+    )
     after_stale = client.get(f"/api/workspace/{trip_id}").json()
     assert after_stale["route_comparison"]["lead_scenario_id"] == lead_before_stale_turn
     assert [
@@ -3397,6 +3415,15 @@ def test_planner_model_turn_binds_option_feedback_to_observed_presentation_revis
     ]
     assert len(mismatched_calls) == 1
     assert mismatched_calls[0]["status"] == "error"
+    assert mismatched_calls[0]["error_code"] == "stale_presentation"
+    assert mismatched_calls[0]["output"]["error_code"] == "stale_presentation"
+    assert mismatched_calls[0]["output"]["rejected_presentation_id"] is None
+    assert "Option feedback was not recorded" in mismatched_assistant["content"]
+    assert "Recording feedback for the observed option." not in mismatched_assistant["content"]
+    assert any(
+        block["kind"] == "stale_option_feedback" and not block["hidden"]
+        for block in mismatched_assistant["structured_blocks"]
+    )
     after_mismatched = client.get(f"/api/workspace/{trip_id}").json()
     assert after_mismatched["route_comparison"]["lead_scenario_id"] == lead_before_stale_turn
     assert [

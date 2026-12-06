@@ -820,6 +820,15 @@ test("planner side panel carries the rendered presentation revision in structure
   controller.setActiveSection("options");
   assert.match(mountNode.innerHTML, /data-planner-presentation-id="presentation:lisbon:rev-1"/);
 
+  controller.replaceState({
+    ...stateWithPresentation,
+    option_set: {
+      ...stateWithPresentation.option_set,
+      presentation_id: "presentation:lisbon:rev-2",
+    },
+  });
+  assert.match(mountNode.innerHTML, /data-planner-presentation-id="presentation:lisbon:rev-2"/);
+
   mountNode.click(
     new FakeButton({
       plannerResponseAction: "accept",

@@ -21,6 +21,7 @@ class PlannerToolCallResponse(BaseModel):
     mutates_state: bool
     refs: list[str] = Field(default_factory=list)
     output: dict[str, Any] = Field(default_factory=dict)
+    error_code: str | None = None
 
 
 class PlannerVisibleResponseBlock(BaseModel):

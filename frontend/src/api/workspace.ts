@@ -513,6 +513,8 @@ export type ActivityLogEntry = {
   summary: string;
 };
 
+export type PlannerToolCallErrorCode = "stale_presentation" | (string & {});
+
 export type PlannerToolCallResponse = {
   tool_name: string;
   status: string;
@@ -520,6 +522,7 @@ export type PlannerToolCallResponse = {
   mutates_state: boolean;
   refs: string[];
   output: Record<string, unknown>;
+  error_code?: PlannerToolCallErrorCode | null;
 };
 
 export type PlannerTurnMetadata = {
