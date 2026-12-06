@@ -40,6 +40,7 @@ from trip_planner.app.services.planner_tools import (
 )
 from trip_planner.app.services.workspace import (
     WORKSPACE_ACTIVITY_LOG_LIMIT,
+    WorkspaceStalePresentationError,
     _add_planning_ledger_entry,
     _append_activity_event,
     _get_or_create_workspace_session_record,
@@ -104,6 +105,7 @@ class _PlannerTurnRuntime:
     fleet_context: PlannerFleetContext
     activity_log: list[dict[str, Any]]
     executed_tool_calls: list[dict[str, Any]]
+    observed_presentation_id: str | None = None
 
 
 class PlannerChatModel(Protocol):
@@ -1617,7 +1619,8 @@ class _OpenAIPlannerChatModel:
                 "function": {
                     "name": tool["tool_name"],
                     "description": tool["description"],
-                    "parameters": {
+                    "parameters": tool.get("parameters")
+                    or {
                         "type": "object",
                         "properties": {},
                         "additionalProperties": True,
@@ -1828,6 +1831,7 @@ def _planner_runtime_context(
     session: PlanningSessionState,
     planner_memory: dict[str, Any],
     activity_log: list[dict[str, Any]],
+    observed_presentation_id: str | None = None,
 ) -> dict[str, Any]:
     panel = workspace_payload["planner_panel_state"]
     required_sections = {
@@ -1843,6 +1847,7 @@ def _planner_runtime_context(
         "trip": panel["trip"],
         "pending_decisions": panel.get("pending_decisions") or [],
         "option_set": panel.get("option_set") or {},
+        "observed_option_presentation_id": observed_presentation_id,
         "outputs": panel.get("outputs") or [],
         "planning_ledger": planning_ledger,
         **required_sections,
@@ -1930,17 +1935,34 @@ def _execute_model_tool_calls(
     user: AuthenticatedUser,
     trip_id: str,
     tool_calls: list[dict[str, Any]] | None,
+    observed_presentation_id: str | None = None,
 ) -> list[dict[str, Any]]:
     executed: list[dict[str, Any]] = []
     for tool_call in tool_calls or []:
         tool_name = str(tool_call.get("tool_name") or "")
         try:
+            arguments = dict(tool_call.get("arguments") or {})
+            if tool_name == "record_option_feedback":
+                raw_presentation_id = arguments.get("presentation_id")
+                if raw_presentation_id is None or not str(raw_presentation_id).strip():
+                    raise ValueError("record_option_feedback requires presentation_id.")
+                submitted_presentation_id = str(raw_presentation_id).strip()
+                if not observed_presentation_id:
+                    raise WorkspaceStalePresentationError(
+                        "Planner turn did not include an observed presentation_id; "
+                        "refresh the workspace before submitting feedback."
+                    )
+                if submitted_presentation_id != observed_presentation_id:
+                    raise WorkspaceStalePresentationError(
+                        "Workspace planner presentation is stale; refresh the workspace "
+                        "before submitting feedback."
+                    )
             result = execute_planner_tool_call(
                 db_session,
                 user=user,
                 trip_id=trip_id,
                 tool_name=tool_name,
-                arguments=tool_call.get("arguments") or {},
+                arguments=arguments,
             )
         except Exception as error:
             executed.append(_tool_call_error(tool_name, str(error)))
@@ -2015,10 +2037,16 @@ def _prepare_planner_turn_runtime(
     trip_id: str,
     message: str,
     tool_calls: list[dict[str, Any]] | None = None,
+    observed_presentation_id: str | None = None,
 ) -> _PlannerTurnRuntime:
     normalized_message = message.strip()
     if not normalized_message:
         raise ValueError("Planner turn message is required.")
+    normalized_observed_presentation_id: str | None = None
+    if observed_presentation_id is not None:
+        normalized_observed_presentation_id = str(observed_presentation_id).strip()
+        if not normalized_observed_presentation_id:
+            raise ValueError("observed_presentation_id must be non-empty when provided.")
 
     try:
         record = _get_owned_trip_record(db_session, user=user, trip_id=trip_id)
@@ -2118,6 +2146,7 @@ def _prepare_planner_turn_runtime(
         session=session,
         planner_memory=planner_memory,
         activity_log=activity_log,
+        observed_presentation_id=normalized_observed_presentation_id,
     )
     return _PlannerTurnRuntime(
         normalized_message=normalized_message,
@@ -2131,6 +2160,7 @@ def _prepare_planner_turn_runtime(
         fleet_context=fleet_context,
         activity_log=activity_log,
         executed_tool_calls=executed_tool_calls,
+        observed_presentation_id=normalized_observed_presentation_id,
     )
 
 
@@ -2216,6 +2246,7 @@ def _assemble_planner_reply(
         user=user,
         trip_id=trip_id,
         tool_calls=reply.requested_tool_calls,
+        observed_presentation_id=runtime.observed_presentation_id,
     )
     executed_tool_calls = [*runtime.executed_tool_calls, *model_tool_calls]
     model_runtime_failed = any(
@@ -2365,6 +2396,7 @@ def submit_planner_turn(
     trip_id: str,
     message: str,
     tool_calls: list[dict[str, Any]] | None = None,
+    observed_presentation_id: str | None = None,
 ) -> dict[str, Any]:
     runtime = _prepare_planner_turn_runtime(
         db_session,
@@ -2372,6 +2404,7 @@ def submit_planner_turn(
         trip_id=trip_id,
         message=message,
         tool_calls=tool_calls,
+        observed_presentation_id=observed_presentation_id,
     )
     reply = _invoke_planner_runtime(runtime)
     reply = _assemble_planner_reply(

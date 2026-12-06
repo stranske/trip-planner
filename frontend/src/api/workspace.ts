@@ -870,7 +870,8 @@ export type PlannerToolCallRequest = {
 export async function submitPlannerTurn(
   tripId: string,
   message: string,
-  toolCalls: PlannerToolCallRequest[] = []
+  toolCalls: PlannerToolCallRequest[] = [],
+  observedPresentationId?: string | null
 ): Promise<PlannerSessionResponse> {
   return fetchJson<PlannerSessionResponse>({
     path: `/api/planner/${tripId}/turns`,
@@ -879,7 +880,11 @@ export async function submitPlannerTurn(
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ message, tool_calls: toolCalls }),
+    body: JSON.stringify({
+      message,
+      tool_calls: toolCalls,
+      ...(observedPresentationId ? { observed_presentation_id: observedPresentationId } : {}),
+    }),
   });
 }
 
@@ -1212,7 +1217,8 @@ export async function submitPlannerOptionFeedback(
   tripId: string,
   optionId: string,
   actionType: "accept" | "reject" | "revise" | "save_as_fallback" | "do_more_before_asking_again",
-  decisionId: string | null
+  decisionId: string | null,
+  presentationId: string
 ): Promise<WorkspaceData> {
   return fetchJson<WorkspaceData>({
     path: `/api/workspace/${tripId}/planner/options/${optionId}/feedback`,
@@ -1224,6 +1230,7 @@ export async function submitPlannerOptionFeedback(
     body: JSON.stringify({
       action_type: actionType,
       decision_id: decisionId,
+      presentation_id: presentationId,
     }),
   });
 }

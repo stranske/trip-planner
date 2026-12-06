@@ -407,6 +407,7 @@ class PlannerOptionFeedbackRequest(BaseModel):
         "do_more_before_asking_again",
     ]
     decision_id: str | None = Field(default=None, max_length=96)
+    presentation_id: str = Field(min_length=1, max_length=192)
 
 
 class RouteOptionActionRequest(BaseModel):

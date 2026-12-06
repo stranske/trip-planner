@@ -10,7 +10,22 @@ from trip_planner.itinerary.search import (
     itinerary_bundle_id_from_scenario_id,
     itinerary_scenario_ids_for_bundles,
 )
-from trip_planner.state import OptionPresentationRecord
+from trip_planner.state import OptionPresentationRecord, PlanningSessionState
+
+
+def _is_rank_alias(scenario_id: str, *, trip_id: str) -> bool:
+    return scenario_id.removeprefix(f"scenario:{trip_id}:").isdigit()
+
+
+def _rendered_bundle_ids(scenarios: Sequence[dict[str, Any]] | None) -> dict[str, str] | None:
+    if not scenarios:
+        return None
+    return {
+        str(scenario["scenario_id"]): str(scenario["bundle_id"])
+        for scenario in scenarios
+        if isinstance(scenario.get("scenario_id"), str)
+        and isinstance(scenario.get("bundle_id"), str)
+    }
 
 
 def _merged_scenario_bundle_ids(
@@ -24,6 +39,9 @@ def _merged_scenario_bundle_ids(
         for option_id, bundle_id in (presentation.get("scenario_bundle_ids") or {}).items()
         if isinstance(option_id, str) and isinstance(bundle_id, str)
     }
+    for option_id, bundle_id in (presentation.get("bundle_ids_by_option") or {}).items():
+        if isinstance(option_id, str) and isinstance(bundle_id, str):
+            merged[option_id] = bundle_id
     for scenario in scenarios:
         scenario_id = scenario.get("scenario_id")
         bundle_id = scenario.get("bundle_id")
@@ -31,10 +49,29 @@ def _merged_scenario_bundle_ids(
             isinstance(scenario_id, str)
             and isinstance(bundle_id, str)
             # Rank aliases are historical evidence only when already recorded.
-            and not scenario_id.removeprefix(f"scenario:{trip_id}:").isdigit()
+            and not _is_rank_alias(scenario_id, trip_id=trip_id)
         ):
             merged[scenario_id] = bundle_id
     return merged
+
+
+def _stored_scenario_bundle_ids(
+    presentation: dict[str, Any],
+    scenarios: Sequence[dict[str, Any]],
+    *,
+    trip_id: str,
+) -> dict[str, str]:
+    """Persist durable scenario bindings without leaving stale rendered rank aliases."""
+    rendered = _rendered_bundle_ids(scenarios) or {}
+    stored = {
+        str(option_id): str(bundle_id)
+        for option_id, bundle_id in (presentation.get("scenario_bundle_ids") or {}).items()
+        if isinstance(option_id, str) and isinstance(bundle_id, str)
+    }
+    for scenario_id, bundle_id in rendered.items():
+        if not _is_rank_alias(scenario_id, trip_id=trip_id) or scenario_id in stored:
+            stored[scenario_id] = bundle_id
+    return stored
 
 
 def _rejected_bundle_ids(
@@ -157,3 +194,40 @@ def _workspace_option_is_rejected(
     return bundle_id is not None and bundle_id in _rejected_bundle_ids(
         stored, trip_id=trip_id, scenario_bundle_ids=bindings
     )
+
+
+def _apply_workspace_option_feedback_action(
+    session: PlanningSessionState,
+    presentation: OptionPresentationRecord,
+    *,
+    option_id: str,
+    action_type: str,
+) -> tuple[str, str]:
+    if action_type == "accept":
+        presentation.selected_option_id = option_id
+        presentation.rejected_option_ids = [
+            item for item in presentation.rejected_option_ids if item != option_id
+        ]
+        event_kind = "decision_recorded"
+        summary = f"Traveler accepted option '{option_id}' from the workspace planner panel."
+    elif action_type == "reject":
+        if option_id not in presentation.rejected_option_ids:
+            presentation.rejected_option_ids.append(option_id)
+        if presentation.selected_option_id == option_id:
+            presentation.selected_option_id = None
+        event_kind = "option_rejected"
+        summary = f"Traveler rejected option '{option_id}' from the workspace planner panel."
+    elif action_type == "save_as_fallback":
+        presentation.notes = [
+            note for note in presentation.notes if not note.startswith("fallback:")
+        ]
+        presentation.notes.append(f"fallback:{option_id}")
+        event_kind = "decision_recorded"
+        summary = (
+            f"Traveler saved option '{option_id}' as a fallback in the workspace planner panel."
+        )
+    else:
+        session.interaction_state.auto_advance_research_passes += 1
+        event_kind = "rerank_requested"
+        summary = f"Traveler requested '{action_type}' for option '{option_id}' in the workspace planner panel."
+    return event_kind, summary

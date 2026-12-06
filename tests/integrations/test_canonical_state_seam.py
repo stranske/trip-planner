@@ -450,12 +450,18 @@ def test_canonical_state_seam_preference_evidence_restart(
         }
         first_option = options[one_base["bundle_id"]]
         feedback_url = f"{workspace_url}/planner/options/{first_option}/feedback"
+        initial_presentation_id = initial.json()["session"]["recent_option_presentations"][0][
+            "presentation_id"
+        ]
         baseline_evidence, baseline = resolutions[-1]
         assert not baseline_evidence
         assert baseline.hard_constraints.must_include_places == ["Kyoto"]
         assert baseline.anchors["place_anchors"][0].label == "Kyoto"
 
-        accepted = client.post(feedback_url, json={"action_type": "accept"})
+        accepted = client.post(
+            feedback_url,
+            json={"action_type": "accept", "presentation_id": initial_presentation_id},
+        )
         assert accepted.status_code == 200, accepted.text
         accepted_evidence, accepted_profile = resolutions[-1]
         assert len(accepted_evidence) == 1
@@ -463,16 +469,25 @@ def test_canonical_state_seam_preference_evidence_restart(
         assert baseline.tradeoff_dimensions[dimension].value == pytest.approx(-0.2)
         assert accepted_profile.tradeoff_dimensions[dimension].value == pytest.approx(-0.15008)
 
-        rejected = client.post(feedback_url, json={"action_type": "reject"})
+        accepted_presentation_id = accepted.json()["session"]["recent_option_presentations"][0][
+            "presentation_id"
+        ]
+        rejected = client.post(
+            feedback_url,
+            json={"action_type": "reject", "presentation_id": accepted_presentation_id},
+        )
         assert rejected.status_code == 200, rejected.text
         assert rejected.json()["activity_log"][0]["event_kind"] == "option_rejected"
         assert resolutions[-1] == (accepted_evidence, accepted_profile)
 
         if conflicting_acceptance:
             opposite_option = options[two_bases["bundle_id"]]
+            rejected_presentation_id = rejected.json()["session"]["recent_option_presentations"][0][
+                "presentation_id"
+            ]
             opposite = client.post(
                 f"{workspace_url}/planner/options/{opposite_option}/feedback",
-                json={"action_type": "accept"},
+                json={"action_type": "accept", "presentation_id": rejected_presentation_id},
             )
             assert opposite.status_code == 200, opposite.text
             conflicting_evidence, conflicting_profile = resolutions[-1]

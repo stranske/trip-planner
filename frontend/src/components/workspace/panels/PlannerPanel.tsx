@@ -13,6 +13,7 @@ type PlannerPanelProps = {
   planningModeControl: ReactNode;
   busyLabel: string | null;
   errorMessage: string | null;
+  errorAction?: ReactNode;
   plannerSurface: ReactNode;
   conversationPanel: ReactNode;
 };
@@ -27,6 +28,7 @@ export function PlannerPanel({
   planningModeControl,
   busyLabel,
   errorMessage,
+  errorAction,
   plannerSurface,
   conversationPanel,
 }: PlannerPanelProps) {
@@ -62,6 +64,7 @@ export function PlannerPanel({
       {planningModeControl}
       {busyLabel ? <p className="muted-copy">{busyLabel}</p> : null}
       {errorMessage ? <p className="planner-inline-error">{errorMessage}</p> : null}
+      {errorAction ?? null}
       {plannerSurface}
       {conversationPanel}
     </section>
