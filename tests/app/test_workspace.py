@@ -3195,7 +3195,9 @@ def test_openai_planner_chat_model_binds_tool_parameters_and_fallback_schema() -
     }
 
 
-@pytest.mark.parametrize("mixed_feedback", [False, True], ids=["single-feedback", "partial-success"])
+@pytest.mark.parametrize(
+    "mixed_feedback", [False, True], ids=["single-feedback", "partial-success"]
+)
 def test_planner_model_turn_binds_option_feedback_to_observed_presentation_revision(
     client: TestClient, monkeypatch: pytest.MonkeyPatch, mixed_feedback: bool
 ) -> None:
