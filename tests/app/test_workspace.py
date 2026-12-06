@@ -3,7 +3,7 @@ from collections.abc import Iterator
 from copy import deepcopy
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -3165,7 +3165,7 @@ def test_openai_planner_chat_model_binds_tool_parameters_and_fallback_schema() -
             return _FakeBoundModel()
 
     adapter = object.__new__(planner_service._OpenAIPlannerChatModel)
-    adapter._model = _FakeChatModel()
+    adapter._model = cast(Any, _FakeChatModel())
 
     response = adapter.invoke(
         {
