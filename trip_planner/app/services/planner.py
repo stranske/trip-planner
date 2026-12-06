@@ -2268,6 +2268,69 @@ def _invoke_planner_runtime(runtime: _PlannerTurnRuntime) -> PlannerConversation
     return reply
 
 
+def _stale_option_feedback_calls(
+    executed_tool_calls: list[dict[str, Any]],
+) -> list[dict[str, Any]]:
+    return [
+        item
+        for item in executed_tool_calls
+        if item.get("tool_name") == "record_option_feedback"
+        and item.get("status") == "error"
+        and (
+            item.get("error_code") == "stale_presentation"
+            or (item.get("output") or {}).get("error_code") == "stale_presentation"
+        )
+    ]
+
+
+def _apply_stale_option_feedback_notice(
+    reply_content: str,
+    reply_structured_blocks: list[dict[str, Any]],
+    *,
+    executed_tool_calls: list[dict[str, Any]],
+    stale_feedback_calls: list[dict[str, Any]],
+) -> tuple[str, list[dict[str, Any]]]:
+    if not stale_feedback_calls:
+        return reply_content, reply_structured_blocks
+    stale_notice = (
+        "Option feedback was not recorded because the planner options changed "
+        "before your request was applied. Review the updated options before "
+        "submitting feedback again."
+    )
+    completed_mutations = [
+        str(item.get("summary") or "").strip()
+        for item in executed_tool_calls
+        if item.get("status") == "completed"
+        and item.get("mutates_state")
+        and str(item.get("summary") or "").strip()
+    ]
+    updated_content = (
+        f"{stale_notice} {' '.join(completed_mutations)}" if completed_mutations else stale_notice
+    )
+    stale_output = dict(stale_feedback_calls[0].get("output") or {})
+    stale_block = _structured_block(
+        kind="stale_option_feedback",
+        title="Option feedback not recorded",
+        body=stale_notice,
+        metadata={
+            "error_code": "stale_presentation",
+            "tool_name": "record_option_feedback",
+            "observed_presentation_id": stale_output.get("observed_presentation_id"),
+            "submitted_presentation_id": stale_output.get("submitted_presentation_id"),
+            "rejected_presentation_id": stale_output.get("rejected_presentation_id"),
+        },
+    )
+    updated_blocks = [
+        stale_block,
+        *[
+            block
+            for block in reply_structured_blocks
+            if str(block.get("kind") or "") != "stale_option_feedback"
+        ],
+    ]
+    return updated_content, updated_blocks
+
+
 def _assemble_planner_reply(
     db_session: Session,
     *,
@@ -2299,58 +2362,14 @@ def _assemble_planner_reply(
                     tool_calls=grounding_tool_calls,
                 )
             )
-    stale_feedback_calls = [
-        item
-        for item in executed_tool_calls
-        if item.get("tool_name") == "record_option_feedback"
-        and item.get("status") == "error"
-        and (
-            item.get("error_code") == "stale_presentation"
-            or (item.get("output") or {}).get("error_code") == "stale_presentation"
-        )
-    ]
+    stale_feedback_calls = _stale_option_feedback_calls(executed_tool_calls)
     if executed_tool_calls:
-        reply_content = reply.content
-        reply_structured_blocks = list(reply.structured_blocks or [])
-        if stale_feedback_calls:
-            stale_notice = (
-                "Option feedback was not recorded because the planner options changed "
-                "before your request was applied. Review the updated options before "
-                "submitting feedback again."
-            )
-            completed_mutations = [
-                str(item.get("summary") or "").strip()
-                for item in executed_tool_calls
-                if item.get("status") == "completed"
-                and item.get("mutates_state")
-                and str(item.get("summary") or "").strip()
-            ]
-            reply_content = (
-                f"{stale_notice} {' '.join(completed_mutations)}"
-                if completed_mutations
-                else stale_notice
-            )
-            stale_output = dict(stale_feedback_calls[0].get("output") or {})
-            stale_block = _structured_block(
-                kind="stale_option_feedback",
-                title="Option feedback not recorded",
-                body=stale_notice,
-                metadata={
-                    "error_code": "stale_presentation",
-                    "tool_name": "record_option_feedback",
-                    "observed_presentation_id": stale_output.get("observed_presentation_id"),
-                    "submitted_presentation_id": stale_output.get("submitted_presentation_id"),
-                    "rejected_presentation_id": stale_output.get("rejected_presentation_id"),
-                },
-            )
-            reply_structured_blocks = [
-                stale_block,
-                *[
-                    block
-                    for block in reply_structured_blocks
-                    if str(block.get("kind") or "") != "stale_option_feedback"
-                ],
-            ]
+        reply_content, reply_structured_blocks = _apply_stale_option_feedback_notice(
+            reply.content,
+            list(reply.structured_blocks or []),
+            executed_tool_calls=executed_tool_calls,
+            stale_feedback_calls=stale_feedback_calls,
+        )
         reply = PlannerConversationReply(
             content=reply_content,
             refs=list(
@@ -2363,23 +2382,12 @@ def _assemble_planner_reply(
             structured_blocks=reply_structured_blocks or None,
             turn_metadata=reply.turn_metadata,
         )
-    if not reply.structured_blocks:
-        reply = PlannerConversationReply(
-            content=reply.content,
-            refs=reply.refs,
-            tool_calls=reply.tool_calls,
-            requested_tool_calls=reply.requested_tool_calls,
-            structured_blocks=_planner_response_structured_blocks(
-                content=reply.content,
-                metadata=reply.turn_metadata or {},
-                panel=runtime.workspace_payload["planner_panel_state"],
-                runtime_context=runtime.runtime_context,
-                tool_calls=reply.tool_calls,
-            ),
-            turn_metadata=reply.turn_metadata,
+    if not reply.structured_blocks or (
+        stale_feedback_calls
+        and all(
+            str(block.get("kind") or "") == "stale_option_feedback"
+            for block in reply.structured_blocks
         )
-    elif stale_feedback_calls and all(
-        str(block.get("kind") or "") == "stale_option_feedback" for block in reply.structured_blocks
     ):
         generated_blocks = _planner_response_structured_blocks(
             content=reply.content,
@@ -2393,7 +2401,7 @@ def _assemble_planner_reply(
             refs=reply.refs,
             tool_calls=reply.tool_calls,
             requested_tool_calls=reply.requested_tool_calls,
-            structured_blocks=[*reply.structured_blocks, *generated_blocks],
+            structured_blocks=[*(reply.structured_blocks or []), *generated_blocks],
             turn_metadata=reply.turn_metadata,
         )
     return PlannerConversationReply(
