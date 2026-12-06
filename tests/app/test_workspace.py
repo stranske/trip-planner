@@ -11,6 +11,7 @@ from sqlalchemy import event, select
 
 from trip_planner.app.main import create_app
 from trip_planner.app.services import planner as planner_service
+from trip_planner.app.services import planner_tools as planner_tools_service
 from trip_planner.app.services import proposal as proposal_service
 from trip_planner.app.services import scenarios as scenarios_service
 from trip_planner.app.services import workspace as workspace_service
@@ -21,7 +22,10 @@ from trip_planner.app.services.feasibility import (
     build_feasibility_summary_payload,
 )
 from trip_planner.app.services.planner_runtime_config import PlannerRuntimeConfig
-from trip_planner.app.services.planner_tools import execute_planner_tool_call, list_planner_tools
+from trip_planner.app.services.planner_tools import (
+    execute_planner_tool_call,
+    list_planner_tools,
+)
 from trip_planner.app.services.scenarios import _runtime_business_profile
 from trip_planner.app.services.trips import create_trip
 from trip_planner.app.services.workspace import (
@@ -3073,11 +3077,139 @@ def test_workspace_option_feedback_accepts_max_length_trip_id_presentation_id(
     assert updated.status_code == 200, updated.text
 
 
-def test_planner_model_turn_exposes_presentation_revision_for_option_feedback(
+def test_record_option_feedback_tool_requires_explicit_option_id(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Explicit option id check",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 4, "primary_regions": ["Kyoto"]},
+        },
+    )
+    assert created.status_code == 201, created.text
+    trip_id = created.json()["trip"]["trip_id"]
+    initial = client.get(f"/api/workspace/{trip_id}")
+    assert initial.status_code == 200, initial.text
+    payload = initial.json()
+    option_id = payload["planner_panel_state"]["option_set"]["options"][0]["option_id"]
+    presentation_id = payload["session"]["recent_option_presentations"][0]["presentation_id"]
+
+    submit_calls: list[dict[str, Any]] = []
+    real_submit = planner_tools_service.submit_workspace_option_feedback
+
+    def spy_submit(*args: Any, **kwargs: Any) -> dict[str, Any]:
+        submit_calls.append({"args": args, "kwargs": kwargs})
+        return real_submit(*args, **kwargs)
+
+    monkeypatch.setattr(planner_tools_service, "submit_workspace_option_feedback", spy_submit)
+    tool_user = _workspace_owner_user()
+
+    with get_session_factory()() as db_session:
+        with pytest.raises(ValueError, match="requires option_id"):
+            execute_planner_tool_call(
+                db_session,
+                user=tool_user,
+                trip_id=trip_id,
+                tool_name="record_option_feedback",
+                arguments={
+                    "action_type": "accept",
+                    "presentation_id": presentation_id,
+                },
+            )
+        with pytest.raises(ValueError, match="requires option_id"):
+            execute_planner_tool_call(
+                db_session,
+                user=tool_user,
+                trip_id=trip_id,
+                tool_name="record_option_feedback",
+                arguments={
+                    "action_type": "accept",
+                    "option_id": "   ",
+                    "presentation_id": presentation_id,
+                },
+            )
+        assert submit_calls == []
+
+        result = execute_planner_tool_call(
+            db_session,
+            user=tool_user,
+            trip_id=trip_id,
+            tool_name="record_option_feedback",
+            arguments={
+                "action_type": "accept",
+                "option_id": option_id,
+                "presentation_id": presentation_id,
+            },
+        )
+        assert result.status == "completed"
+        assert result.output["option_id"] == option_id
+        assert result.output["presentation_id"] == presentation_id
+
+    assert len(submit_calls) == 1
+    assert _stored_presentation(trip_id)["selected_option_id"] == option_id
+
+
+def test_openai_planner_chat_model_binds_tool_parameters_and_fallback_schema() -> None:
+    bound_tools: list[dict[str, Any]] = []
+
+    class _FakeBoundModel:
+        def invoke(self, messages: Any, **kwargs: Any) -> Any:
+            del messages, kwargs
+            return type("_Response", (), {"content": "Recorded.", "tool_calls": []})()
+
+    class _FakeChatModel:
+        def bind_tools(self, tools: list[dict[str, Any]]) -> _FakeBoundModel:
+            bound_tools.extend(tools)
+            return _FakeBoundModel()
+
+    adapter = object.__new__(planner_service._OpenAIPlannerChatModel)
+    adapter._model = _FakeChatModel()
+
+    response = adapter.invoke(
+        {
+            "message": "Accept option 1",
+            "available_tools": list_planner_tools(),
+            "runtime_context": {"observed_option_presentation_id": "presentation:trip:1"},
+        }
+    )
+    assert response == {"content": "Recorded.", "tool_calls": []}
+
+    tools_by_name = {entry["function"]["name"]: entry["function"] for entry in bound_tools}
+    feedback_schema = tools_by_name["record_option_feedback"]["parameters"]
+    assert feedback_schema["required"] == ["option_id", "action_type", "presentation_id"]
+    assert feedback_schema["additionalProperties"] is False
+    assert set(feedback_schema["properties"]) == {
+        "option_id",
+        "action_type",
+        "presentation_id",
+        "decision_id",
+    }
+
+    fallback_schema = tools_by_name["read_workspace_state"]["parameters"]
+    assert fallback_schema == {
+        "type": "object",
+        "properties": {},
+        "additionalProperties": True,
+    }
+
+
+def test_planner_model_turn_binds_option_feedback_to_observed_presentation_revision(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    resolve = scenarios_service.resolve_leisure_profile
+    resolutions: list[tuple[list[Any], Any]] = []
     payloads, visible_bundle_order = _rank_controlled_bundles_fixture(monkeypatch, bundle_count=2)
     one_base, two_bases = payloads
+
+    def capture_resolution(profile: Any, evidence: Any) -> Any:
+        resolved = resolve(profile, evidence)
+        resolutions.append((list(evidence), resolved))
+        return resolved
+
+    monkeypatch.setattr(scenarios_service, "resolve_leisure_profile", capture_resolution)
+
     created = client.post(
         "/api/trips",
         json={
@@ -3108,9 +3240,12 @@ def test_planner_model_turn_exposes_presentation_revision_for_option_feedback(
                     "content": json.dumps({"task_class": "option_feedback", "intent": "accept"})
                 }
             seen_payloads.append(payload)
-            revision = payload["runtime_context"]["option_presentation_revision"]
-            option_id = revision["option_ids"][0]
-            presentation_id = override_presentation_id[0] or revision["presentation_id"]
+            options = payload["runtime_context"]["option_set"]["options"]
+            option_id = options[0]["option_id"]
+            presentation_id = (
+                override_presentation_id[0]
+                or payload["runtime_context"]["observed_option_presentation_id"]
+            )
             return {
                 "content": "Recording feedback for the observed option.",
                 "tool_calls": [
@@ -3140,19 +3275,49 @@ def test_planner_model_turn_exposes_presentation_revision_for_option_feedback(
 
     initial = client.get(f"/api/workspace/{trip_id}")
     assert initial.status_code == 200, initial.text
-    initial_presentation_id = initial.json()["session"]["recent_option_presentations"][0][
+    initial_payload = initial.json()
+    initial_presentation_id = initial_payload["session"]["recent_option_presentations"][0][
         "presentation_id"
     ]
+    rank_one = initial_payload["scenario_search"]["scenarios"][0]["scenario_id"]
 
+    # Without observed_presentation_id, the runtime context must not leak the latest revision
+    # and model-generated feedback must be rejected even if the model guesses the current ID.
+    override_presentation_id[0] = initial_presentation_id
+    unobserved_turn = client.post(
+        f"/api/planner/{trip_id}/turns",
+        json={"message": "Accept the first option"},
+    )
+    assert unobserved_turn.status_code == 200, unobserved_turn.text
+    assert seen_payloads[-1]["runtime_context"]["observed_option_presentation_id"] is None
+    assert initial_presentation_id not in json.dumps(seen_payloads[-1]["runtime_context"])
+    unobserved_assistant = [
+        m for m in unobserved_turn.json()["messages"] if m["role"] == "planner"
+    ][-1]
+    unobserved_calls = [
+        call
+        for call in unobserved_assistant["tool_calls"]
+        if call["tool_name"] == "record_option_feedback"
+    ]
+    assert len(unobserved_calls) == 1
+    assert unobserved_calls[0]["status"] == "error"
+    assert _stored_presentation(trip_id)["selected_option_id"] is None
+    assert resolutions[-1][0] == []
+
+    # Supplying the traveler's observed presentation_id allows feedback against that revision.
+    override_presentation_id[0] = None
     turn = client.post(
         f"/api/planner/{trip_id}/turns",
-        json={"message": "Accept the top Kyoto option"},
+        json={
+            "message": "Accept the top Kyoto option",
+            "observed_presentation_id": initial_presentation_id,
+        },
     )
     assert turn.status_code == 200, turn.text
-    assert seen_payloads
-    observed_revision = seen_payloads[-1]["runtime_context"]["option_presentation_revision"]
-    assert observed_revision["presentation_id"] == initial_presentation_id
-    assert observed_revision["option_ids"]
+    assert (
+        seen_payloads[-1]["runtime_context"]["observed_option_presentation_id"]
+        == initial_presentation_id
+    )
     assistant_messages = [m for m in turn.json()["messages"] if m["role"] == "planner"]
     feedback_calls = [
         call
@@ -3161,20 +3326,41 @@ def test_planner_model_turn_exposes_presentation_revision_for_option_feedback(
     ]
     assert len(feedback_calls) == 1
     assert feedback_calls[0]["status"] == "completed"
-    assert _stored_presentation(trip_id)["selected_option_id"] == observed_revision["option_ids"][0]
+    assert _stored_presentation(trip_id)["selected_option_id"] == rank_one
+    evidence_after_first, _ = resolutions[-1]
+    assert len(evidence_after_first) == 1
 
-    # Rerank so the old presentation_id becomes stale, then verify stale model tool call errors cleanly.
+    # Rerank so bundle B reuses rank 1 under a new revision (P2).
     visible_bundle_order[:] = [two_bases["bundle_id"], one_base["bundle_id"]]
     refreshed = client.get(f"/api/workspace/{trip_id}")
     assert refreshed.status_code == 200, refreshed.text
-    lead_before_stale_turn = refreshed.json()["route_comparison"]["lead_scenario_id"]
-    override_presentation_id[0] = initial_presentation_id
+    refreshed_payload = refreshed.json()
+    refreshed_presentation_id = refreshed_payload["session"]["recent_option_presentations"][0][
+        "presentation_id"
+    ]
+    assert refreshed_presentation_id != initial_presentation_id
+    lead_before_stale_turn = refreshed_payload["route_comparison"]["lead_scenario_id"]
+    decision_events_before = [
+        entry
+        for entry in refreshed_payload["activity_log"]
+        if entry["event_kind"] == "decision_recorded"
+    ]
 
+    # A turn carrying the stale observed revision (P1) must not receive P2 in runtime context
+    # and must reject model feedback against P1 without mutating selection, activity, or evidence.
     stale_turn = client.post(
         f"/api/planner/{trip_id}/turns",
-        json={"message": "Accept using the stale presentation"},
+        json={
+            "message": "Accept the first one",
+            "observed_presentation_id": initial_presentation_id,
+        },
     )
     assert stale_turn.status_code == 200, stale_turn.text
+    assert (
+        seen_payloads[-1]["runtime_context"]["observed_option_presentation_id"]
+        == initial_presentation_id
+    )
+    assert refreshed_presentation_id not in json.dumps(seen_payloads[-1]["runtime_context"])
     stale_assistant = [m for m in stale_turn.json()["messages"] if m["role"] == "planner"][-1]
     stale_calls = [
         call
@@ -3183,9 +3369,42 @@ def test_planner_model_turn_exposes_presentation_revision_for_option_feedback(
     ]
     assert len(stale_calls) == 1
     assert stale_calls[0]["status"] == "error"
-    assert client.get(f"/api/workspace/{trip_id}").json()["route_comparison"][
-        "lead_scenario_id"
-    ] == (lead_before_stale_turn)
+    after_stale = client.get(f"/api/workspace/{trip_id}").json()
+    assert after_stale["route_comparison"]["lead_scenario_id"] == lead_before_stale_turn
+    assert [
+        entry for entry in after_stale["activity_log"] if entry["event_kind"] == "decision_recorded"
+    ] == decision_events_before
+    assert resolutions[-1][0] == evidence_after_first
+
+    # Even if the model attempts to submit the newer revision (P2) during a turn that observed P1,
+    # the server must reject it and leave selection, activity, and evidence unchanged.
+    override_presentation_id[0] = refreshed_presentation_id
+    mismatched_turn = client.post(
+        f"/api/planner/{trip_id}/turns",
+        json={
+            "message": "Accept the first one",
+            "observed_presentation_id": initial_presentation_id,
+        },
+    )
+    assert mismatched_turn.status_code == 200, mismatched_turn.text
+    mismatched_assistant = [
+        m for m in mismatched_turn.json()["messages"] if m["role"] == "planner"
+    ][-1]
+    mismatched_calls = [
+        call
+        for call in mismatched_assistant["tool_calls"]
+        if call["tool_name"] == "record_option_feedback"
+    ]
+    assert len(mismatched_calls) == 1
+    assert mismatched_calls[0]["status"] == "error"
+    after_mismatched = client.get(f"/api/workspace/{trip_id}").json()
+    assert after_mismatched["route_comparison"]["lead_scenario_id"] == lead_before_stale_turn
+    assert [
+        entry
+        for entry in after_mismatched["activity_log"]
+        if entry["event_kind"] == "decision_recorded"
+    ] == decision_events_before
+    assert resolutions[-1][0] == evidence_after_first
 
 
 def test_workspace_option_feedback_persists_across_reload(client: TestClient) -> None:

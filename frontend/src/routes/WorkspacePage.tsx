@@ -1018,6 +1018,13 @@ function mergeWorkspaceBudgetState(
   };
 }
 
+function workspacePresentationId(
+  session: Pick<WorkspaceData["session"], "recent_option_presentations"> | null | undefined
+): string | null {
+  const presentationId = session?.recent_option_presentations?.[0]?.presentation_id?.trim();
+  return presentationId ? presentationId : null;
+}
+
 function plannerSessionIncludesWorkspaceActivity(
   workspace: WorkspaceData,
   plannerSession: PlannerSessionResponse
@@ -1030,32 +1037,72 @@ function plannerSessionIncludesWorkspaceActivity(
   );
 }
 
+function canInstallPlannerSessionPanel(
+  workspace: WorkspaceData,
+  plannerSession: PlannerSessionResponse,
+  rejectedPresentationIds?: ReadonlySet<string>
+): boolean {
+  const nextPresentationId = workspacePresentationId(plannerSession.session);
+  if (nextPresentationId !== null && rejectedPresentationIds?.has(nextPresentationId)) {
+    return false;
+  }
+  return plannerSessionIncludesWorkspaceActivity(workspace, plannerSession);
+}
+
 function mergePlannerSessionState(
   workspace: WorkspaceData,
-  plannerSession: PlannerSessionResponse
+  plannerSession: PlannerSessionResponse,
+  rejectedPresentationIds?: ReadonlySet<string>
 ): WorkspaceData {
-  const sessionIncludesWorkspaceActivity = plannerSessionIncludesWorkspaceActivity(
+  const installsPlannerPanel = canInstallPlannerSessionPanel(
     workspace,
-    plannerSession
+    plannerSession,
+    rejectedPresentationIds
   );
 
   return {
     ...workspace,
-    session: sessionIncludesWorkspaceActivity
+    session: installsPlannerPanel
       ? plannerSession.session
       : {
           ...plannerSession.session,
           recent_option_presentations: workspace.session.recent_option_presentations,
         },
-    planner_panel_state: sessionIncludesWorkspaceActivity
+    planner_panel_state: installsPlannerPanel
       ? plannerSession.planner_panel_state
       : workspace.planner_panel_state,
-    planner_memory: sessionIncludesWorkspaceActivity
+    planner_memory: installsPlannerPanel
       ? plannerSession.planner_memory
       : workspace.planner_memory,
-    activity_log: sessionIncludesWorkspaceActivity
+    activity_log: installsPlannerPanel
       ? plannerSession.activity_log
       : workspace.activity_log,
+  };
+}
+
+function mergeStalePlannerRefresh(
+  current: WorkspaceData,
+  refreshed: WorkspaceData
+): WorkspaceData {
+  return {
+    ...current,
+    session: {
+      ...refreshed.session,
+      active_budget_plan_id: current.session.active_budget_plan_id,
+    },
+    saved_scenarios: refreshed.saved_scenarios,
+    scenario_comparison: refreshed.scenario_comparison,
+    scenario_search: refreshed.scenario_search,
+    ranking: refreshed.ranking,
+    route_comparison: refreshed.route_comparison,
+    runtime_scenario_comparison: refreshed.runtime_scenario_comparison,
+    activity_log: refreshed.activity_log,
+    planner_memory: refreshed.planner_memory,
+    planning_ledger: refreshed.planning_ledger,
+    planner_panel_state: refreshed.planner_panel_state,
+    runtime_state: refreshed.runtime_state,
+    feasibility_summary: refreshed.feasibility_summary,
+    inventory_summary: refreshed.inventory_summary,
   };
 }
 
@@ -1386,6 +1433,9 @@ function WorkspacePageContent({
   });
   const plannerSessionLoadVersion = useRef(0);
   const staleFeedbackRecoveryVersion = useRef(0);
+  const feedbackRequestVersionRef = useRef(0);
+  const rejectedPresentationIdsRef = useRef<Set<string>>(new Set());
+  const renderedPresentationIdRef = useRef<string | null>(null);
   const plannerOptionFeedbackBlockedRef = useRef(false);
   const currentWorkspaceRef = useRef(currentWorkspace);
   currentWorkspaceRef.current = currentWorkspace;
@@ -1435,6 +1485,8 @@ function WorkspacePageContent({
     previousWorkspaceRef.current = workspace;
     if (previousWorkspace !== workspace) {
       proposalRefreshVersion.current += 1;
+      feedbackRequestVersionRef.current += 1;
+      rejectedPresentationIdsRef.current.clear();
       setProposalBusyLabel(null);
       invalidateStaleFeedbackRecovery(true);
       setPlannerError(null);
@@ -1489,11 +1541,17 @@ function WorkspacePageContent({
         }
         startTransition(() => {
           setPlannerSession(nextPlannerSession);
-          const installsFreshPanel = plannerSessionIncludesWorkspaceActivity(
+          const nextPresentationId = workspacePresentationId(nextPlannerSession.session);
+          const installsFreshPanel = canInstallPlannerSessionPanel(
             currentWorkspaceRef.current,
-            nextPlannerSession
+            nextPlannerSession,
+            rejectedPresentationIdsRef.current
           );
-          if (installsFreshPanel) {
+          const supersedesRecovery =
+            installsFreshPanel &&
+            (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
+          if (supersedesRecovery) {
+            feedbackRequestVersionRef.current += 1;
             invalidateStaleFeedbackRecovery(true);
             setPlannerError(null);
             setPlannerBusyLabel(null);
@@ -1507,7 +1565,11 @@ function WorkspacePageContent({
             ) {
               return current;
             }
-            const merged = mergePlannerSessionState(current, nextPlannerSession);
+            const merged = mergePlannerSessionState(
+              current,
+              nextPlannerSession,
+              rejectedPresentationIdsRef.current
+            );
             currentWorkspaceRef.current = merged;
             return merged;
           });
@@ -1665,6 +1727,7 @@ function WorkspacePageContent({
     plannerSessionLoadVersion.current += 1;
     try {
       const nextWorkspace = await updateWorkspacePlanningMode(trip.trip_id, mode);
+      feedbackRequestVersionRef.current += 1;
       invalidateStaleFeedbackRecovery(true);
       currentWorkspaceRef.current = nextWorkspace;
       setCurrentWorkspace(nextWorkspace);
@@ -1681,6 +1744,7 @@ function WorkspacePageContent({
     plannerSessionLoadVersion.current += 1;
     try {
       const nextWorkspace = await answerPlannerDecision(trip.trip_id, decisionId, choice);
+      feedbackRequestVersionRef.current += 1;
       invalidateStaleFeedbackRecovery(true);
       currentWorkspaceRef.current = nextWorkspace;
       setCurrentWorkspace(nextWorkspace);
@@ -1703,8 +1767,15 @@ function WorkspacePageContent({
       if (!isMountedRef.current || staleFeedbackRecoveryVersion.current !== recoveryVersion) {
         return;
       }
-      currentWorkspaceRef.current = refreshedWorkspace;
-      setCurrentWorkspace(refreshedWorkspace);
+      currentWorkspaceRef.current = mergeStalePlannerRefresh(
+        currentWorkspaceRef.current,
+        refreshedWorkspace
+      );
+      setCurrentWorkspace((current) => {
+        const merged = mergeStalePlannerRefresh(current, refreshedWorkspace);
+        currentWorkspaceRef.current = merged;
+        return merged;
+      });
       const availableScenarioIds = new Set(
         resolveRouteComparison(refreshedWorkspace).scenarios.map((scenario) => scenario.scenario_id)
       );
@@ -1734,19 +1805,20 @@ function WorkspacePageContent({
   async function handleOptionFeedback(
     optionId: string,
     actionType: string,
-    decisionId: string | null
+    decisionId: string | null,
+    presentationId: string | null
   ) {
     if (plannerOptionFeedbackBlockedRef.current) {
       return;
     }
+    const requestVersion = ++feedbackRequestVersionRef.current;
     setPlannerError(null);
     setPlannerBusyLabel("Saving planner feedback...");
     plannerSessionLoadVersion.current += 1;
     let refreshingStalePanel = false;
     try {
-      const presentationId =
-        currentWorkspaceRef.current.session.recent_option_presentations[0]?.presentation_id;
-      if (!presentationId) {
+      const normalizedPresentationId = presentationId?.trim() || null;
+      if (!normalizedPresentationId) {
         throw new Error("Planner options are not ready for feedback yet.");
       }
       const nextWorkspace = await submitPlannerOptionFeedback(
@@ -1759,7 +1831,7 @@ function WorkspacePageContent({
           | "save_as_fallback"
           | "do_more_before_asking_again",
         decisionId,
-        presentationId
+        normalizedPresentationId
       );
       invalidateStaleFeedbackRecovery(true);
       currentWorkspaceRef.current = nextWorkspace;
@@ -1768,14 +1840,27 @@ function WorkspacePageContent({
         setSelectedScenarioId(resolveMapScenarioId(nextWorkspace));
       }
     } catch (error) {
+      const normalizedPresentationId = presentationId?.trim() || null;
       if (getApiClientErrorStatus(error) === 409) {
+        if (normalizedPresentationId) {
+          rejectedPresentationIdsRef.current.add(normalizedPresentationId);
+        }
+        if (workspacePresentationId(currentWorkspaceRef.current.session) !== normalizedPresentationId) {
+          return;
+        }
         refreshingStalePanel = true;
         await refreshStalePlannerPanel();
         return;
       }
+      if (
+        normalizedPresentationId &&
+        workspacePresentationId(currentWorkspaceRef.current.session) !== normalizedPresentationId
+      ) {
+        return;
+      }
       setPlannerError(error instanceof Error ? error.message : "Planner feedback update failed.");
     } finally {
-      if (!refreshingStalePanel) {
+      if (!refreshingStalePanel && feedbackRequestVersionRef.current === requestVersion) {
         setPlannerBusyLabel(null);
       }
     }
@@ -1788,6 +1873,7 @@ function WorkspacePageContent({
     plannerSessionLoadVersion.current += 1;
     try {
       const nextWorkspace = await submitRouteOptionAction(trip.trip_id, optionId, actionType);
+      feedbackRequestVersionRef.current += 1;
       invalidateStaleFeedbackRecovery(true);
       setPlannerError(null);
       setPlannerBusyLabel(null);
@@ -1826,12 +1912,21 @@ function WorkspacePageContent({
       },
     ];
     try {
-      const nextPlannerSession = await submitPlannerTurn(trip.trip_id, message, toolCalls);
-      const installsFreshPanel = plannerSessionIncludesWorkspaceActivity(
+      const observedPresentationId = renderedPresentationIdRef.current;
+      const nextPlannerSession = observedPresentationId
+        ? await submitPlannerTurn(trip.trip_id, message, toolCalls, observedPresentationId)
+        : await submitPlannerTurn(trip.trip_id, message, toolCalls);
+      const nextPresentationId = workspacePresentationId(nextPlannerSession.session);
+      const installsFreshPanel = canInstallPlannerSessionPanel(
         currentWorkspaceRef.current,
-        nextPlannerSession
+        nextPlannerSession,
+        rejectedPresentationIdsRef.current
       );
-      if (installsFreshPanel) {
+      const supersedesRecovery =
+        installsFreshPanel &&
+        (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
+      if (supersedesRecovery) {
+        feedbackRequestVersionRef.current += 1;
         invalidateStaleFeedbackRecovery(true);
         setPlannerError(null);
         setPlannerBusyLabel(null);
@@ -1839,7 +1934,11 @@ function WorkspacePageContent({
       startTransition(() => {
         setPlannerSession(nextPlannerSession);
         setCurrentWorkspace((current) => {
-          const merged = mergePlannerSessionState(current, nextPlannerSession);
+          const merged = mergePlannerSessionState(
+            current,
+            nextPlannerSession,
+            rejectedPresentationIdsRef.current
+          );
           currentWorkspaceRef.current = merged;
           return merged;
         });
@@ -2701,6 +2800,10 @@ function WorkspacePageContent({
             <PlannerSidePanelSurface
               key={currentWorkspace.planner_panel_state === workspace.planner_panel_state ? "loader" : "workspace"}
               state={currentWorkspace.planner_panel_state}
+              presentationId={workspacePresentationId(currentWorkspace.session)}
+              onRenderedPresentationChange={(nextPresentationId) => {
+                renderedPresentationIdRef.current = nextPresentationId;
+              }}
               onDecisionAnswer={handleDecisionAnswer}
               onOptionFeedback={handleOptionFeedback}
             />

@@ -63,6 +63,7 @@ def create_planner_turn(
             trip_id=trip_id,
             message=payload.message,
             tool_calls=[item.model_dump() for item in payload.tool_calls],
+            observed_presentation_id=payload.observed_presentation_id,
         )
     except WorkspacePlannerTripNotFoundError as error:
         raise public_http_error(

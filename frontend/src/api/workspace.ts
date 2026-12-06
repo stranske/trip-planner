@@ -870,7 +870,8 @@ export type PlannerToolCallRequest = {
 export async function submitPlannerTurn(
   tripId: string,
   message: string,
-  toolCalls: PlannerToolCallRequest[] = []
+  toolCalls: PlannerToolCallRequest[] = [],
+  observedPresentationId?: string | null
 ): Promise<PlannerSessionResponse> {
   return fetchJson<PlannerSessionResponse>({
     path: `/api/planner/${tripId}/turns`,
@@ -879,7 +880,11 @@ export async function submitPlannerTurn(
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ message, tool_calls: toolCalls }),
+    body: JSON.stringify({
+      message,
+      tool_calls: toolCalls,
+      ...(observedPresentationId ? { observed_presentation_id: observedPresentationId } : {}),
+    }),
   });
 }
 
