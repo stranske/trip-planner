@@ -42,6 +42,7 @@ class PlannerToolDefinition:
     tool_name: str
     description: str
     mutates_state: bool = False
+    parameters: dict[str, Any] | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -135,8 +136,39 @@ _TOOL_DEFINITIONS: tuple[PlannerToolDefinition, ...] = (
     ),
     PlannerToolDefinition(
         tool_name="record_option_feedback",
-        description="Accept, reject, revise, or save a planner option through the workspace service.",
+        description=(
+            "Accept, reject, revise, or save a planner option through the workspace service "
+            "using the observed presentation_id."
+        ),
         mutates_state=True,
+        parameters={
+            "type": "object",
+            "properties": {
+                "option_id": {
+                    "type": "string",
+                    "description": "Option ID from the observed option presentation.",
+                },
+                "action_type": {
+                    "type": "string",
+                    "enum": [
+                        "accept",
+                        "reject",
+                        "revise",
+                        "save_as_fallback",
+                        "do_more_before_asking_again",
+                    ],
+                },
+                "presentation_id": {
+                    "type": "string",
+                    "description": "Presentation revision ID attached to the observed options.",
+                },
+                "decision_id": {
+                    "type": ["string", "null"],
+                },
+            },
+            "required": ["option_id", "action_type", "presentation_id"],
+            "additionalProperties": False,
+        },
     ),
     PlannerToolDefinition(
         tool_name="capture_notebook_item",
@@ -166,14 +198,17 @@ _NOTEBOOK_CONTEXT_NOTE_MAX_CHARS = 320
 
 
 def list_planner_tools() -> list[dict[str, Any]]:
-    return [
-        {
+    tools: list[dict[str, Any]] = []
+    for item in _TOOL_DEFINITIONS:
+        entry: dict[str, Any] = {
             "tool_name": item.tool_name,
             "description": item.description,
             "mutates_state": item.mutates_state,
         }
-        for item in _TOOL_DEFINITIONS
-    ]
+        if item.parameters is not None:
+            entry["parameters"] = item.parameters
+        tools.append(entry)
+    return tools
 
 
 def _workspace_payload(
@@ -298,6 +333,19 @@ def _category_allocations(
     return allocations
 
 
+def workspace_option_presentation_revision(payload: dict[str, Any]) -> dict[str, Any]:
+    presentations = list((payload.get("session") or {}).get("recent_option_presentations") or [])
+    if not presentations:
+        return {"presentation_id": "", "option_ids": []}
+    presentation = presentations[0]
+    return {
+        "presentation_id": str(presentation.get("presentation_id") or ""),
+        "option_ids": [
+            str(item) for item in list(presentation.get("surfaced_option_ids") or []) if item
+        ],
+    }
+
+
 def _read_workspace_state(
     db_session: Session,
     user: AuthenticatedUser,
@@ -312,6 +360,7 @@ def _read_workspace_state(
         "pending_decision_count": len(planner_panel.get("pending_decisions") or []),
         "option_count": len((planner_panel.get("option_set") or {}).get("options") or []),
         "output_titles": [item["title"] for item in planner_panel.get("outputs") or []][:3],
+        "option_presentation_revision": workspace_option_presentation_revision(payload),
     }
     return PlannerToolResult(
         tool_name="read_workspace_state",
@@ -361,6 +410,7 @@ def _refresh_scenarios(
         "search_title": scenario_search["title"],
         "scenario_titles": [item["title"] for item in scenario_search.get("scenarios") or []],
         "lead_scenario_id": runtime_comparison["lead_scenario_id"],
+        "option_presentation_revision": workspace_option_presentation_revision(payload),
     }
     return PlannerToolResult(
         tool_name="refresh_scenarios",
@@ -1219,13 +1269,14 @@ def _record_option_feedback(
     action_type = str(arguments.get("action_type") or "").strip()
     if not action_type:
         raise ValueError("record_option_feedback requires action_type.")
-    workspace_payload = _workspace_payload(db_session, user=user, trip_id=trip_id)
-    options = list(
-        (workspace_payload["planner_panel_state"].get("option_set") or {}).get("options") or []
-    )
-    if not options:
-        raise ValueError("No planner options are available for this trip.")
-    option_id = str(arguments.get("option_id") or options[0]["option_id"])
+    raw_option_id = arguments.get("option_id")
+    if raw_option_id is None or not str(raw_option_id).strip():
+        raise ValueError("record_option_feedback requires option_id.")
+    option_id = str(raw_option_id).strip()
+    raw_presentation_id = arguments.get("presentation_id")
+    if raw_presentation_id is None or not str(raw_presentation_id).strip():
+        raise ValueError("record_option_feedback requires presentation_id.")
+    presentation_id = str(raw_presentation_id).strip()
     decision_id = arguments.get("decision_id")
     result = submit_workspace_option_feedback(
         db_session,
@@ -1234,9 +1285,11 @@ def _record_option_feedback(
         option_id=option_id,
         action_type=action_type,
         decision_id=str(decision_id) if decision_id else None,
+        presentation_id=presentation_id,
     )
     output = {
         "option_id": option_id,
+        "presentation_id": presentation_id,
         "action_type": action_type,
         "pending_decision_count": len(result["planner_panel_state"].get("pending_decisions") or []),
     }

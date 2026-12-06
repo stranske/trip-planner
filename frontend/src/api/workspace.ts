@@ -1212,7 +1212,8 @@ export async function submitPlannerOptionFeedback(
   tripId: string,
   optionId: string,
   actionType: "accept" | "reject" | "revise" | "save_as_fallback" | "do_more_before_asking_again",
-  decisionId: string | null
+  decisionId: string | null,
+  presentationId: string
 ): Promise<WorkspaceData> {
   return fetchJson<WorkspaceData>({
     path: `/api/workspace/${tripId}/planner/options/${optionId}/feedback`,
@@ -1224,6 +1225,7 @@ export async function submitPlannerOptionFeedback(
     body: JSON.stringify({
       action_type: actionType,
       decision_id: decisionId,
+      presentation_id: presentationId,
     }),
   });
 }

@@ -37,6 +37,7 @@ from trip_planner.app.services.planner_tools import (
     execute_planner_tool_call,
     get_cached_workspace_payload,
     list_planner_tools,
+    workspace_option_presentation_revision,
 )
 from trip_planner.app.services.workspace import (
     WORKSPACE_ACTIVITY_LOG_LIMIT,
@@ -1617,7 +1618,8 @@ class _OpenAIPlannerChatModel:
                 "function": {
                     "name": tool["tool_name"],
                     "description": tool["description"],
-                    "parameters": {
+                    "parameters": tool.get("parameters")
+                    or {
                         "type": "object",
                         "properties": {},
                         "additionalProperties": True,
@@ -1843,6 +1845,7 @@ def _planner_runtime_context(
         "trip": panel["trip"],
         "pending_decisions": panel.get("pending_decisions") or [],
         "option_set": panel.get("option_set") or {},
+        "option_presentation_revision": workspace_option_presentation_revision(workspace_payload),
         "outputs": panel.get("outputs") or [],
         "planning_ledger": planning_ledger,
         **required_sections,
