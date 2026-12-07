@@ -2039,6 +2039,8 @@ function WorkspacePageContent({
     setPlannerError(null);
     setPlannerBusyLabel("Saving planner feedback...");
     plannerSessionLoadVersion.current += 1;
+    const startWorkspaceEpoch = workspaceEpochRef.current;
+    const startConflictVersion = staleFeedbackConflictVersionRef.current;
     let refreshingStalePanel = false;
     try {
       const normalizedPresentationId = presentationId?.trim() || null;
@@ -2057,11 +2059,16 @@ function WorkspacePageContent({
         decisionId,
         normalizedPresentationId
       );
-      invalidateStaleFeedbackRecovery(true);
-      currentWorkspaceRef.current = nextWorkspace;
-      setCurrentWorkspace(nextWorkspace);
-      if (actionType === "reject" && selectedScenarioId === optionId) {
-        setSelectedScenarioId(resolveMapScenarioId(nextWorkspace));
+      if (
+        workspaceEpochRef.current === startWorkspaceEpoch &&
+        staleFeedbackConflictVersionRef.current === startConflictVersion
+      ) {
+        invalidateStaleFeedbackRecovery(true);
+        currentWorkspaceRef.current = nextWorkspace;
+        setCurrentWorkspace(nextWorkspace);
+        if (actionType === "reject" && selectedScenarioId === optionId) {
+          setSelectedScenarioId(resolveMapScenarioId(nextWorkspace));
+        }
       }
     } catch (error) {
       const normalizedPresentationId = presentationId?.trim() || null;
@@ -2085,7 +2092,12 @@ function WorkspacePageContent({
       }
       setPlannerError(error instanceof Error ? error.message : "Planner feedback update failed.");
     } finally {
-      if (!refreshingStalePanel && feedbackRequestVersionRef.current === requestVersion) {
+      if (
+        !refreshingStalePanel &&
+        feedbackRequestVersionRef.current === requestVersion &&
+        workspaceEpochRef.current === startWorkspaceEpoch &&
+        staleFeedbackConflictVersionRef.current === startConflictVersion
+      ) {
         setPlannerBusyLabel(null);
       }
     }
