@@ -2060,6 +2060,8 @@ function WorkspacePageContent({
         normalizedPresentationId
       );
       if (
+        isMountedRef.current &&
+        feedbackRequestVersionRef.current === requestVersion &&
         workspaceEpochRef.current === startWorkspaceEpoch &&
         staleFeedbackConflictVersionRef.current === startConflictVersion
       ) {

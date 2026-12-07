@@ -7492,6 +7492,82 @@ describe("WorkspacePage", () => {
     }
   });
 
+  it("keeps the newer planning mode and panel when an older feedback success arrives", async () => {
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const firstPresentation = "presentation:kyoto:before-mode-change";
+    const updatedPresentation = "presentation:kyoto:after-mode-change";
+    const initialWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          { presentation_id: firstPresentation, summary: "Initial panel", surfaced_option_ids: [optionId] },
+        ],
+      },
+    };
+    const updatedWorkspace: WorkspaceData = {
+      ...initialWorkspace,
+      session: {
+        ...initialWorkspace.session,
+        selected_planning_mode: "delegated",
+        recent_option_presentations: [
+          { presentation_id: updatedPresentation, summary: "Updated panel", surfaced_option_ids: [optionId] },
+        ],
+      },
+    };
+    const earlierFeedback = deferred<WorkspaceData>();
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(initialWorkspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: initialWorkspace.session,
+      activity_log: initialWorkspace.activity_log,
+    });
+    mockedUpdateWorkspacePlanningMode.mockResolvedValue(updatedWorkspace);
+    mockedSubmitPlannerOptionFeedback
+      .mockReturnValueOnce(earlierFeedback.promise)
+      .mockResolvedValueOnce(updatedWorkspace);
+
+    const user = userEvent.setup();
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(screen.queryByText("Loading planner conversation...")).not.toBeInTheDocument();
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    async function acceptRenderedOption(presentationId: string) {
+      const button = await waitFor(() => {
+        const button = getPlannerHost().shadowRoot?.querySelector<HTMLButtonElement>(
+          `[data-planner-response-action="accept"][data-planner-option-id="${optionId}"]` +
+            `[data-planner-presentation-id="${presentationId}"]`
+        );
+        if (!button) {
+          throw new Error(`The accept button for ${presentationId} is not rendered`);
+        }
+        return button;
+      });
+      await user.click(button);
+    }
+
+    await acceptRenderedOption(firstPresentation);
+    expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledWith(
+      "trip-leisure-kyoto-draft", optionId, "accept", "decision:save-baseline", firstPresentation
+    );
+    const delegated = screen.getByRole("radio", { name: /Delegated/ });
+    await user.click(delegated);
+    await waitFor(() => expect(delegated).toBeChecked());
+
+    await act(async () => {
+      earlierFeedback.resolve(initialWorkspace);
+      await earlierFeedback.promise;
+    });
+
+    expect(delegated).toBeChecked();
+    await acceptRenderedOption(updatedPresentation);
+    expect(mockedSubmitPlannerOptionFeedback).toHaveBeenLastCalledWith(
+      "trip-leisure-kyoto-draft", optionId, "accept", "decision:save-baseline", updatedPresentation
+    );
+  });
+
   it("keeps stale recovery active when a delayed feedback success arrives after a 409 conflict starts recovery", async () => {
     const p1 = "presentation:kyoto:delayed-success-p1";
     const p2 = "presentation:kyoto:delayed-success-p2";
