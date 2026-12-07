@@ -7590,12 +7590,14 @@ describe("WorkspacePage", () => {
 
     await waitFor(() => {
       expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
+      expect(screen.getByText("Refreshing planner panel...")).toBeInTheDocument();
     });
 
-    firstFeedbackDeferred.resolve(p1Workspace);
-    await waitFor(() => {
-      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(2);
+    await act(async () => {
+      firstFeedbackDeferred.resolve(p1Workspace);
+      await firstFeedbackDeferred.promise;
     });
+    expect(screen.getByText("Refreshing planner panel...")).toBeInTheDocument();
 
     const blockedMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
     expect(blockedMountNode).not.toBeNull();
