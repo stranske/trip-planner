@@ -7568,6 +7568,86 @@ describe("WorkspacePage", () => {
     );
   });
 
+  it.each([
+    {
+      name: "preserves the first feedback success when the second request fails",
+      outcome: "fails",
+      expectedLabel: "Route updated by the first feedback",
+    },
+    {
+      name: "keeps a newer feedback success when the first response arrives late",
+      outcome: "succeeds",
+      expectedLabel: "Route updated by the second feedback",
+    },
+  ])("$name", async ({ outcome, expectedLabel }) => {
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const presentationId = "presentation:kyoto:concurrent-feedback";
+    const originalWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          { presentation_id: presentationId, summary: "Current panel", surfaced_option_ids: [optionId] },
+        ],
+      },
+    };
+    const workspaceWithRouteLabel = (label: string): WorkspaceData => ({
+      ...originalWorkspace,
+      planner_panel_state: {
+        ...originalWorkspace.planner_panel_state,
+        option_set: {
+          ...originalWorkspace.planner_panel_state.option_set,
+          options: [{
+            ...originalWorkspace.planner_panel_state.option_set.options[0],
+            label,
+          }],
+        },
+      },
+    });
+    const firstFeedback = deferred<WorkspaceData>();
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(originalWorkspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: originalWorkspace.session,
+      activity_log: originalWorkspace.activity_log,
+    });
+    mockedSubmitPlannerOptionFeedback.mockReturnValueOnce(firstFeedback.promise);
+    if (outcome === "fails") {
+      mockedSubmitPlannerOptionFeedback.mockRejectedValueOnce(new Error("The second feedback request failed"));
+    } else {
+      mockedSubmitPlannerOptionFeedback.mockResolvedValueOnce(workspaceWithRouteLabel(expectedLabel));
+    }
+
+    const user = userEvent.setup();
+    renderWorkspacePage();
+    const button = await waitFor(() => {
+      const button = getPlannerHost().shadowRoot?.querySelector<HTMLButtonElement>(
+        `[data-planner-response-action="accept"][data-planner-option-id="${optionId}"]` +
+          `[data-planner-presentation-id="${presentationId}"]`
+      );
+      if (!button) {
+        throw new Error("The current accept button is not rendered");
+      }
+      return button;
+    });
+
+    await user.click(button);
+    await user.click(button);
+    expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(2);
+    if (outcome === "fails") {
+      expect(await screen.findByText("The second feedback request failed")).toBeInTheDocument();
+    } else {
+      await waitFor(() => expect(getPlannerHost().shadowRoot?.textContent).toContain(expectedLabel));
+    }
+
+    await act(async () => {
+      firstFeedback.resolve(workspaceWithRouteLabel("Route updated by the first feedback"));
+      await firstFeedback.promise;
+    });
+
+    expect(getPlannerHost().shadowRoot?.textContent).toContain(expectedLabel);
+  });
+
   it("keeps stale recovery active when a delayed feedback success arrives after a 409 conflict starts recovery", async () => {
     const p1 = "presentation:kyoto:delayed-success-p1";
     const p2 = "presentation:kyoto:delayed-success-p2";
