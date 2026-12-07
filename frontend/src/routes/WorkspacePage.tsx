@@ -1542,6 +1542,8 @@ function WorkspacePageContent({
   const staleFeedbackRecoveryInstallVersion = useRef(0);
   const staleFeedbackRecoveryInFlightRef = useRef(false);
   const feedbackRequestVersionRef = useRef(0);
+  // Advancing the applied state invalidates older responses. Submitting another request does not.
+  const feedbackResponseFloorRef = useRef(0);
   const planningModeRequestVersionRef = useRef(0);
   const planningModeBusyOwner = useRef(0);
   const decisionAnswerRequestVersionRef = useRef(0);
@@ -1573,6 +1575,10 @@ function WorkspacePageContent({
     }
   }
 
+  function invalidatePendingFeedbackResponses() {
+    feedbackResponseFloorRef.current = ++feedbackRequestVersionRef.current;
+  }
+
   useEffect(() => {
     isMountedRef.current = true;
     return () => {
@@ -1602,7 +1608,7 @@ function WorkspacePageContent({
     if (previousWorkspace !== workspace) {
       workspaceEpochRef.current += 1;
       proposalRefreshVersion.current += 1;
-      feedbackRequestVersionRef.current += 1;
+      invalidatePendingFeedbackResponses();
       planningModeRequestVersionRef.current += 1;
       decisionAnswerRequestVersionRef.current += 1;
       staleFeedbackConflictVersionRef.current += 1;
@@ -1672,7 +1678,7 @@ function WorkspacePageContent({
             installsFreshPanel &&
             (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
           if (supersedesRecovery) {
-            feedbackRequestVersionRef.current += 1;
+            invalidatePendingFeedbackResponses();
             invalidateStaleFeedbackRecovery(true);
             setPlannerError(null);
             setPlannerBusyLabel(null);
@@ -1869,7 +1875,7 @@ function WorkspacePageContent({
         workspaceIncludesActivity(currentWorkspaceRef.current, nextWorkspace) &&
         (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
       if (canReplacePanel) {
-        feedbackRequestVersionRef.current += 1;
+        invalidatePendingFeedbackResponses();
         invalidateStaleFeedbackRecovery(true);
         setPlannerError(null);
         setPlannerBusyLabel(null);
@@ -1928,7 +1934,7 @@ function WorkspacePageContent({
         workspaceIncludesActivity(currentWorkspaceRef.current, nextWorkspace) &&
         (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
       if (canReplacePanel) {
-        feedbackRequestVersionRef.current += 1;
+        invalidatePendingFeedbackResponses();
         invalidateStaleFeedbackRecovery(true);
         setPlannerError(null);
         setPlannerBusyLabel(null);
@@ -2060,9 +2066,12 @@ function WorkspacePageContent({
         normalizedPresentationId
       );
       if (
+        isMountedRef.current &&
+        requestVersion > feedbackResponseFloorRef.current &&
         workspaceEpochRef.current === startWorkspaceEpoch &&
         staleFeedbackConflictVersionRef.current === startConflictVersion
       ) {
+        feedbackResponseFloorRef.current = requestVersion;
         invalidateStaleFeedbackRecovery(true);
         currentWorkspaceRef.current = nextWorkspace;
         setCurrentWorkspace(nextWorkspace);
@@ -2110,7 +2119,7 @@ function WorkspacePageContent({
     plannerSessionLoadVersion.current += 1;
     try {
       const nextWorkspace = await submitRouteOptionAction(trip.trip_id, optionId, actionType);
-      feedbackRequestVersionRef.current += 1;
+      invalidatePendingFeedbackResponses();
       invalidateStaleFeedbackRecovery(true);
       setPlannerError(null);
       setPlannerBusyLabel(null);
@@ -2197,7 +2206,7 @@ function WorkspacePageContent({
         installsFreshPanel &&
         (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
       if (supersedesRecovery) {
-        feedbackRequestVersionRef.current += 1;
+        invalidatePendingFeedbackResponses();
         invalidateStaleFeedbackRecovery(true);
         setPlannerError(null);
         setPlannerBusyLabel(null);
