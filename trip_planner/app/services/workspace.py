@@ -62,12 +62,21 @@ from trip_planner.app.services.workspace_map_payloads import (
 from trip_planner.app.services.workspace_planner_policy import (
     build_planner_policy_proposal_block,
 )
+from trip_planner.app.services.workspace_presentation_revision import (
+    WorkspaceStalePresentationError,
+    require_matching_presentation,
+    stamp_presentation_revision,
+    workspace_panel_presentation_id,
+)
 from trip_planner.app.services.workspace_route_feedback import (
+    _apply_workspace_option_feedback_action,
     _merged_scenario_bundle_ids,
     _normalize_option_ids_for_bundles,
     _project_feedback_option_ids,
     _reconcile_saved_only_presentation,
     _rejected_bundle_ids,
+    _rendered_bundle_ids,
+    _stored_scenario_bundle_ids,
     _unbound_rejected_option_ids,
     _workspace_option_is_rejected,
 )
@@ -417,6 +426,10 @@ def _refresh_presentation_scenario_bindings(
         return presentation
 
     scenario_bundle_ids = _merged_scenario_bundle_ids(presentation, scenarios, trip_id=trip_id)
+    rendered_bundle_ids = _rendered_bundle_ids(scenarios)
+    stored_scenario_bundle_ids = _stored_scenario_bundle_ids(
+        presentation, scenarios, trip_id=trip_id
+    )
     surfaced_option_ids = [str(scenario["scenario_id"]) for scenario in scenarios]
     rejected_bundles = _rejected_bundle_ids(
         presentation, trip_id=trip_id, scenario_bundle_ids=scenario_bundle_ids
@@ -486,7 +499,8 @@ def _refresh_presentation_scenario_bindings(
         "rejected_option_ids": rejected_option_ids,
         "rejected_bundle_ids": sorted(rejected_bundles),
         "unbound_rejected_option_ids": sorted(unbound_rejected),
-        "scenario_bundle_ids": scenario_bundle_ids,
+        "scenario_bundle_ids": stored_scenario_bundle_ids,
+        "bundle_ids_by_option": rendered_bundle_ids,
         "notes": other_notes + fallback_notes + needs_research_notes,
     }
 
@@ -1047,6 +1061,8 @@ def _serialize_session_record(record: PersistedPlanningSessionState) -> dict[str
     ):
         serialized["scenario_bundle_ids"] = stored.get("scenario_bundle_ids", {})
         serialized["rejected_bundle_ids"] = stored.get("rejected_bundle_ids", [])
+        if "bundle_ids_by_option" in stored:
+            serialized["bundle_ids_by_option"] = stored.get("bundle_ids_by_option")
     return session
 
 
@@ -2093,16 +2109,19 @@ def _sync_workspace_session_record(
         if session_record.recent_option_presentations
         else None
     )
-    if (
+    original_presentation = deepcopy(presentation)
+    rebuilt = (
         presentation is None
         or presentation.get("option_set_id") != option_set_id
         or presentation.get("surfaced_option_ids") != surfaced_option_ids
         or presentation.get("highlighted_option_id") not in surfaced_option_ids
-    ):
+    )
+    if rebuilt:
         previous = presentation or {}
-        base_presentation = {
+        candidate: dict[str, Any] = {
             **previous,
-            "presentation_id": f"presentation:{record.trip_id}:workspace-panel",
+            "presentation_id": previous.get("presentation_id")
+            or workspace_panel_presentation_id(record.trip_id),
             "option_set_id": option_set_id,
             "shown_at": session_record.last_updated_at,
             "surface_kind": "scenario_comparison",
@@ -2115,36 +2134,32 @@ def _sync_workspace_session_record(
             ),
             "notes": list(previous.get("notes") or ["Initial workspace planner presentation."]),
         }
-        if runtime_scenarios:
-            base_presentation = _refresh_presentation_scenario_bindings(
-                base_presentation,
-                trip_id=record.trip_id,
-                scenarios=runtime_scenarios,
-            )
-        else:
-            base_presentation = _reconcile_saved_only_presentation(
-                base_presentation, trip_id=record.trip_id
-            )
-        session_record.recent_option_presentations = [base_presentation]
-        updated = True
+    else:
+        assert presentation is not None
+        candidate = presentation
 
-    presentation = session_record.recent_option_presentations[0]
     if runtime_scenarios:
-        refreshed = _refresh_presentation_scenario_bindings(
-            presentation,
+        candidate = _refresh_presentation_scenario_bindings(
+            candidate,
             trip_id=record.trip_id,
             scenarios=runtime_scenarios,
         )
-        if refreshed != presentation:
-            session_record.recent_option_presentations = [refreshed]
-            presentation = refreshed
-            updated = True
+    elif rebuilt:
+        candidate = {
+            **_reconcile_saved_only_presentation(candidate, trip_id=record.trip_id),
+            "bundle_ids_by_option": None,
+        }
+    elif candidate.get("bundle_ids_by_option") is not None:
+        candidate = {**candidate, "bundle_ids_by_option": None}
 
-    # Snapshot the feature alongside the IDs that the traveler actually sees.
-    if presentation.get("lodging_base_counts") != lodging_base_counts:
-        session_record.recent_option_presentations = [
-            {**presentation, "lodging_base_counts": lodging_base_counts}
-        ]
+    # Snapshot the bundles and features alongside the IDs that the traveler actually sees.
+    snapshot = stamp_presentation_revision(
+        original_presentation,
+        {**candidate, "lodging_base_counts": lodging_base_counts},
+        trip_id=record.trip_id,
+    )
+    if snapshot != original_presentation:
+        session_record.recent_option_presentations = [snapshot]
         updated = True
 
     if _workspace_bootstrap_decision_needs_link(session_record, record.trip_id):
@@ -3462,6 +3477,7 @@ def _record_workspace_preference_evidence(
     session_record: PersistedPlanningSessionState,
     *,
     record: PersistedTrip,
+    presentation_snapshot: dict[str, Any],
     option_set_id: str,
     option_id: str,
     action_type: str,
@@ -3471,8 +3487,14 @@ def _record_workspace_preference_evidence(
 ) -> None:
     if record.mode != "leisure" or action_type != "accept" or already_selected:
         return
-    snapshot = session_record.recent_option_presentations[0]
-    lodging_base_counts = snapshot.get("lodging_base_counts") or {}
+    accepted_ids = [
+        item
+        for item in presentation_snapshot.get("accepted_evidence_option_ids", [])
+        if isinstance(item, str)
+    ]
+    if option_id in accepted_ids:
+        return
+    lodging_base_counts = presentation_snapshot.get("lodging_base_counts") or {}
     preference_update = build_lodging_base_reaction_update(
         _runtime_leisure_profile(
             primary_regions=tuple(record.primary_regions),
@@ -3493,6 +3515,12 @@ def _record_workspace_preference_evidence(
         *session_record.preference_evidence,
         *(evidence.to_dict() for evidence in preference_update.emitted_evidence),
     ]
+    session_record.recent_option_presentations = [
+        {
+            **session_record.recent_option_presentations[0],
+            "accepted_evidence_option_ids": [*accepted_ids, option_id],
+        }
+    ]
 
 
 def submit_workspace_option_feedback(
@@ -3503,23 +3531,37 @@ def submit_workspace_option_feedback(
     option_id: str,
     action_type: str,
     decision_id: str | None = None,
+    presentation_id: str,
     include_debug: bool = True,
 ) -> dict[str, Any]:
     _lock_workspace_trip(db_session, trip_id=trip_id, user_id=user.user_id)
     record = _get_owned_trip_record(db_session, user=user, trip_id=trip_id)
     session_record = _get_or_create_workspace_session_record(db_session, record=record)
+    db_session.refresh(session_record)
+    presentation_snapshot = require_matching_presentation(
+        session_record.recent_option_presentations, presentation_id=presentation_id
+    )
     session = PlanningSessionState.from_dict(_serialize_session_record(session_record))
     option_set_id, valid_option_ids = _current_workspace_option_set(session, trip_id=trip_id)
     if option_id not in valid_option_ids:
         raise ValueError(
             f"Option '{option_id}' is not available in the current workspace option set."
         )
+    surfaced_option_ids = [
+        item
+        for item in presentation_snapshot.get("surfaced_option_ids", [])
+        if isinstance(item, str)
+    ]
+    if option_id not in surfaced_option_ids:
+        raise WorkspaceStalePresentationError(
+            "Option is not part of the submitted workspace planner presentation; refresh the workspace."
+        )
     presentation = (
         session.recent_option_presentations[0]
         if session.recent_option_presentations
         else _default_workspace_presentation(trip_id, session.updated_at)
     )
-    already_selected = presentation.selected_option_id == option_id
+    already_selected = presentation_snapshot.get("selected_option_id") == option_id
     presentation.surfaced_option_ids = valid_option_ids
     presentation.option_set_id = option_set_id
     if presentation.highlighted_option_id not in valid_option_ids:
@@ -3530,33 +3572,9 @@ def submit_workspace_option_feedback(
         item for item in presentation.rejected_option_ids if item in valid_option_ids
     ]
 
-    if action_type == "accept":
-        presentation.selected_option_id = option_id
-        presentation.rejected_option_ids = [
-            item for item in presentation.rejected_option_ids if item != option_id
-        ]
-        event_kind = "decision_recorded"
-        summary = f"Traveler accepted option '{option_id}' from the workspace planner panel."
-    elif action_type == "reject":
-        if option_id not in presentation.rejected_option_ids:
-            presentation.rejected_option_ids.append(option_id)
-        if presentation.selected_option_id == option_id:
-            presentation.selected_option_id = None
-        event_kind = "option_rejected"
-        summary = f"Traveler rejected option '{option_id}' from the workspace planner panel."
-    elif action_type == "save_as_fallback":
-        presentation.notes = [
-            note for note in presentation.notes if not note.startswith("fallback:")
-        ]
-        presentation.notes.append(f"fallback:{option_id}")
-        event_kind = "decision_recorded"
-        summary = (
-            f"Traveler saved option '{option_id}' as a fallback in the workspace planner panel."
-        )
-    else:
-        session.interaction_state.auto_advance_research_passes += 1
-        event_kind = "rerank_requested"
-        summary = f"Traveler requested '{action_type}' for option '{option_id}' in the workspace planner panel."
+    event_kind, summary = _apply_workspace_option_feedback_action(
+        session, presentation, option_id=option_id, action_type=action_type
+    )
 
     presentation.summary = summary
     session.recent_option_presentations = [presentation]
@@ -3595,6 +3613,7 @@ def submit_workspace_option_feedback(
     _record_workspace_preference_evidence(
         session_record,
         record=record,
+        presentation_snapshot=presentation_snapshot,
         option_set_id=option_set_id,
         option_id=option_id,
         action_type=action_type,

@@ -50,6 +50,7 @@ export interface OptionAxisRecord {
 
 export interface OptionSetRecord {
   option_set_id: string;
+  presentation_id?: string | null;
   trip_id: string;
   purpose: string;
   scope: string;

@@ -537,6 +537,11 @@ export function renderStructuredResponseCaptureComponent(optionSet, selectedDeci
                         data-planner-response-action="${actionKind}"
                         data-planner-option-id="${option.option_id}"
                         data-planner-decision-id="${selectedDecisionId ?? ""}"
+                        ${
+                          optionSet.presentation_id
+                            ? `data-planner-presentation-id="${escapeAttribute(optionSet.presentation_id)}"`
+                            : ""
+                        }
                       >
                         ${label}
                       </button>
@@ -1098,10 +1103,12 @@ function renderOptions(state) {
  * @param {StructuredResponseActionKind} actionType
  * @param {string} optionId
  * @param {string | null} decisionId
+ * @param {string | null} [presentationId]
  * @returns {{ eventName: string, detail: Record<string, unknown> }}
  */
-function createStructuredResponseEvent(data, actionType, optionId, decisionId) {
-  /** @type {StructuredResponseBaseDetail} */
+function createStructuredResponseEvent(data, actionType, optionId, decisionId, presentationId = null) {
+  const resolvedPresentationId = presentationId || data.option_set.presentation_id || null;
+  /** @type {StructuredResponseBaseDetail & { presentation_id?: string }} */
   const baseDetail = {
     action_type: actionType,
     trip_id: data.trip.trip_id,
@@ -1109,6 +1116,7 @@ function createStructuredResponseEvent(data, actionType, optionId, decisionId) {
     option_id: optionId,
     decision_id: decisionId,
     source_section: "options",
+    ...(resolvedPresentationId ? { presentation_id: resolvedPresentationId } : {}),
   };
 
   if (actionType === "accept") {
@@ -1385,7 +1393,8 @@ export function renderPlannerSidePanel(mountNode, initialState) {
         store.getState().data,
         /** @type {StructuredResponseActionKind} */ (responseButton.dataset.plannerResponseAction),
         responseButton.dataset.plannerOptionId,
-        responseButton.dataset.plannerDecisionId || null
+        responseButton.dataset.plannerDecisionId || null,
+        responseButton.dataset.plannerPresentationId || null
       );
 
       mountNode.dispatchEvent(new CustomEvent(eventName, { detail }));

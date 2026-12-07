@@ -2120,6 +2120,86 @@ describe("WorkspacePage", () => {
     });
   });
 
+  it("releases the planning mode control when its request settles after a loader replacement", async () => {
+    const pending = deferred<WorkspaceData>();
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(workspacePayload) });
+    mockedUpdateWorkspacePlanningMode.mockReturnValue(pending.promise);
+    const view = renderWorkspacePage();
+
+    const delegated = await screen.findByRole("radio", { name: /Delegated/ });
+    await userEvent.setup().click(delegated);
+    expect(delegated).toBeDisabled();
+
+    const replacement = {
+      ...workspacePayload,
+      trip_record: {
+        ...workspacePayload.trip_record,
+        trip: { ...workspacePayload.trip_record.trip, title: "Reloaded Kyoto workspace" },
+      },
+    };
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(replacement) });
+    view.rerender(
+      <TestMemoryRouter>
+        <WorkspacePage />
+      </TestMemoryRouter>
+    );
+    await screen.findByRole("heading", { name: "Reloaded Kyoto workspace" });
+
+    await act(async () => {
+      pending.resolve({
+        ...workspacePayload,
+        session: { ...workspacePayload.session, selected_planning_mode: "delegated" },
+      });
+    });
+    expect(screen.getByRole("radio", { name: /Delegated/ })).toBeEnabled();
+    expect(screen.getByRole("radio", { name: /Collaborative/ })).toBeChecked();
+  });
+
+  it("shows a decision answer when its activity displaces the oldest event", async () => {
+    const activityLog = Array.from({ length: 50 }, (_, index) => ({
+      activity_event_id: `activity:existing:${index}`,
+      occurred_at: new Date(Date.UTC(2026, 3, 12, 9, 0, -index)).toISOString(),
+      event_kind: "planner_message",
+      summary: "Existing activity",
+    }));
+    const fullWorkspace = { ...workspacePayload, activity_log: activityLog };
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(fullWorkspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      activity_log: activityLog,
+    });
+    mockedAnswerPlannerDecision.mockResolvedValue({
+      ...fullWorkspace,
+      session: { ...fullWorkspace.session, pending_decisions: [] },
+      planner_panel_state: { ...fullWorkspace.planner_panel_state, pending_decisions: [] },
+      activity_log: [
+        {
+          activity_event_id: "activity:answer",
+          occurred_at: "2026-04-12T09:01:00Z",
+          event_kind: "decision_recorded",
+          summary: "Recorded the Kyoto baseline decision.",
+        },
+        ...activityLog.slice(0, -1),
+      ],
+    });
+    renderWorkspacePage();
+    const choice = await waitFor(() => {
+      const button = getPlannerHost().shadowRoot?.querySelector<HTMLButtonElement>(
+        '[data-planner-decision-choice="Keep the current direction."]'
+      );
+      expect(button).toBeTruthy();
+      return button!;
+    });
+    await userEvent.setup().click(choice);
+    expect(mockedAnswerPlannerDecision).toHaveBeenCalledWith(
+      "trip-leisure-kyoto-draft",
+      "decision:save-baseline",
+      "Keep the current direction."
+    );
+
+    await screen.findByText("Recorded the Kyoto baseline decision.");
+  });
+
   it("submits planner conversation turns through the trip-scoped planner API", async () => {
     const user = userEvent.setup();
     const nextPlannerSession = {
@@ -4757,8 +4837,22 @@ describe("WorkspacePage", () => {
   });
 
   it("restores persisted planner feedback after a workspace reload", async () => {
-    const updatedWorkspace = {
+    const presentationId = "presentation:kyoto:shown-options";
+    const shownWorkspace: WorkspaceData = {
       ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: presentationId,
+            summary: "Options shown for comparison",
+            surfaced_option_ids: ["scenario:trip-leisure-kyoto-draft:1"],
+          },
+        ],
+      },
+    };
+    const updatedWorkspace = {
+      ...shownWorkspace,
       activity_log: [
         {
           activity_event_id: "activity:trip-leisure-kyoto-draft:1",
@@ -4782,8 +4876,12 @@ describe("WorkspacePage", () => {
         },
       },
     } satisfies WorkspaceData;
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: shownWorkspace.session,
+    });
     mockedUseLoaderData.mockReturnValue({
-      workspace: Promise.resolve(workspacePayload),
+      workspace: Promise.resolve(shownWorkspace),
     });
     mockedSubmitPlannerOptionFeedback.mockResolvedValue(updatedWorkspace);
 
@@ -4811,7 +4909,8 @@ describe("WorkspacePage", () => {
         "trip-leisure-kyoto-draft",
         "scenario:trip-leisure-kyoto-draft:1",
         "save_as_fallback",
-        null
+        null,
+        presentationId
       );
     });
     await waitFor(() => {
@@ -4830,6 +4929,1808 @@ describe("WorkspacePage", () => {
     await waitFor(() => {
       expect(getPlannerHost().shadowRoot?.textContent).toContain(
         "Kyoto base with Uji day trip (fallback)"
+      );
+    });
+  });
+
+  it("keeps a retained old planner panel bound to its original presentation revision", async () => {
+    const oldPresentationId = "presentation:kyoto:old-panel";
+    const newPresentationId = "presentation:kyoto:newer-session";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const loadedWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      activity_log: [
+        {
+          activity_event_id: "activity:trip-leisure-kyoto-draft:local-only",
+          occurred_at: "2026-04-10T05:45:00Z",
+          event_kind: "decision_recorded",
+          summary: "Local workspace activity missing from the planner session response.",
+        },
+      ],
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: oldPresentationId,
+            summary: "Original shown panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Original Kyoto route",
+            },
+          ],
+        },
+      },
+    };
+    const plannerSessionDeferred = deferred<PlannerSessionResponse>();
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(loadedWorkspace),
+    });
+    mockedFetchPlannerSession.mockReturnValue(plannerSessionDeferred.promise);
+    mockedSubmitPlannerOptionFeedback.mockResolvedValue(loadedWorkspace);
+
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Original Kyoto route");
+    });
+
+    plannerSessionDeferred.resolve({
+      ...plannerSessionPayload,
+      activity_log: [],
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: newPresentationId,
+            summary: "Newer planner session presentation",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Newer Kyoto route",
+            },
+          ],
+        },
+      },
+    });
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading planner conversation...")).not.toBeInTheDocument();
+    });
+    expect(getPlannerHost().shadowRoot?.textContent).toContain("Original Kyoto route");
+    expect(getPlannerHost().shadowRoot?.textContent).not.toContain("Newer Kyoto route");
+
+    await waitFor(() => {
+      const host = view.container.querySelector(".planner-panel-host");
+      const plannerMountNode = host?.shadowRoot?.lastElementChild;
+      expect(plannerMountNode).not.toBeNull();
+      fireEvent(
+        plannerMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: {
+            option_id: optionId,
+            action_type: "accept",
+            decision_id: null,
+          },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        oldPresentationId
+      );
+    });
+    expect(mockedSubmitPlannerOptionFeedback).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      newPresentationId
+    );
+  });
+
+  it("refreshes the planner panel after stale option feedback before another submission", async () => {
+    const stalePresentationId = "presentation:kyoto:stale-panel";
+    const refreshedPresentationId = "presentation:kyoto:refreshed-panel";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const stalePanelWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: stalePresentationId,
+            summary: "Stale planner comparison",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+    };
+    const refreshedWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: refreshedPresentationId,
+            summary: "Refreshed planner comparison",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Refreshed Kyoto route",
+            },
+          ],
+        },
+      },
+    };
+
+    const refreshDeferred = deferred<WorkspaceData>();
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(stalePanelWorkspace),
+    });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: stalePanelWorkspace.session,
+      activity_log: [],
+    });
+    mockedFetchWorkspace.mockReturnValue(refreshDeferred.promise);
+    let feedbackAttempts = 0;
+    mockedSubmitPlannerOptionFeedback.mockImplementation(async () => {
+      feedbackAttempts += 1;
+      if (feedbackAttempts === 1) {
+        throw new ApiClientError("Workspace planner presentation is stale.", {
+          path: "/api/workspace/trip-leisure-kyoto-draft/planner/options/scenario:trip-leisure-kyoto-draft:1/feedback",
+          status: 409,
+          statusText: "Conflict",
+        });
+      }
+      return refreshedWorkspace;
+    });
+
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    await waitFor(() => {
+      const host = view.container.querySelector(".planner-panel-host");
+      const plannerMountNode = host?.shadowRoot?.lastElementChild;
+      expect(plannerMountNode).not.toBeNull();
+      fireEvent(
+        plannerMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: {
+            option_id: optionId,
+            action_type: "accept",
+            decision_id: null,
+          },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        stalePresentationId
+      );
+    });
+
+    await waitFor(() => {
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
+    });
+
+    // Feedback events dispatched while the stale-panel refresh is still pending must be blocked.
+    const pendingMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+    expect(pendingMountNode).not.toBeNull();
+    fireEvent(
+      pendingMountNode as Element,
+      new CustomEvent("planner-response-accept", {
+        detail: {
+          option_id: optionId,
+          action_type: "accept",
+          decision_id: null,
+        },
+      })
+    );
+    expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+
+    refreshDeferred.resolve(refreshedWorkspace);
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Refreshed Kyoto route");
+    });
+
+    await waitFor(() => {
+      const refreshedHost = view.container.querySelector(".planner-panel-host");
+      const refreshedPlannerMountNode = refreshedHost?.shadowRoot?.lastElementChild;
+      expect(refreshedPlannerMountNode).not.toBeNull();
+      fireEvent(
+        refreshedPlannerMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: {
+            option_id: optionId,
+            action_type: "accept",
+            decision_id: null,
+          },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(2);
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenLastCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        refreshedPresentationId
+      );
+    });
+  });
+
+  it("keeps option feedback blocked when stale refresh fails until a retry installs a fresh panel", async () => {
+    const stalePresentationId = "presentation:kyoto:stale-retry";
+    const refreshedPresentationId = "presentation:kyoto:retried-panel";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const stalePanelWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: stalePresentationId,
+            summary: "Stale planner comparison",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+    };
+    const refreshedWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: refreshedPresentationId,
+            summary: "Retried planner comparison",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Recovered Kyoto route",
+            },
+          ],
+        },
+      },
+    };
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(stalePanelWorkspace),
+    });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: stalePanelWorkspace.session,
+      activity_log: [],
+    });
+    mockedFetchWorkspace
+      .mockRejectedValueOnce(new Error("Temporary refresh failure"))
+      .mockResolvedValueOnce(refreshedWorkspace);
+    mockedSubmitPlannerOptionFeedback
+      .mockRejectedValueOnce(
+        new ApiClientError("Workspace planner presentation is stale.", {
+          path: "/api/workspace/trip-leisure-kyoto-draft/planner/options/scenario:trip-leisure-kyoto-draft:1/feedback",
+          status: 409,
+          statusText: "Conflict",
+        })
+      )
+      .mockResolvedValueOnce(refreshedWorkspace);
+
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    await waitFor(() => {
+      const mountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(mountNode).not.toBeNull();
+      fireEvent(
+        mountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+    });
+
+    const retryButton = await screen.findByRole("button", { name: "Refresh planner options" });
+    expect(screen.getByText("Temporary refresh failure")).toBeInTheDocument();
+
+    // Still blocked until refresh actually succeeds.
+    const blockedMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+    fireEvent(
+      blockedMountNode as Element,
+      new CustomEvent("planner-response-accept", {
+        detail: { option_id: optionId, action_type: "accept", decision_id: null },
+      })
+    );
+    expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(retryButton);
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Recovered Kyoto route");
+    });
+
+    await waitFor(() => {
+      const refreshedMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(refreshedMountNode).not.toBeNull();
+      fireEvent(
+        refreshedMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(2);
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenLastCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        refreshedPresentationId
+      );
+    });
+  });
+
+  it("ignores a superseded stale-panel recovery response after a planner turn installs newer state", async () => {
+    const stalePresentationId = "presentation:kyoto:p1";
+    const supersededRecoveryId = "presentation:kyoto:p2";
+    const turnPresentationId = "presentation:kyoto:p3";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const stalePanelWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: stalePresentationId,
+            summary: "P1 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+    };
+    const supersededWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: supersededRecoveryId,
+            summary: "P2 recovery panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Superseded P2 route",
+            },
+          ],
+        },
+      },
+    };
+    const turnPlannerSession: PlannerSessionResponse = {
+      ...plannerSessionPayload,
+      activity_log: stalePanelWorkspace.activity_log,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: turnPresentationId,
+            summary: "P3 turn panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Fresh P3 turn route",
+            },
+          ],
+        },
+      },
+    };
+
+    const recoveryDeferred = deferred<WorkspaceData>();
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(stalePanelWorkspace),
+    });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: stalePanelWorkspace.session,
+      activity_log: stalePanelWorkspace.activity_log,
+    });
+    mockedFetchWorkspace.mockReturnValue(recoveryDeferred.promise);
+    mockedSubmitPlannerTurn.mockResolvedValue(turnPlannerSession);
+    mockedSubmitPlannerOptionFeedback
+      .mockRejectedValueOnce(
+        new ApiClientError("Workspace planner presentation is stale.", {
+          path: "/api/workspace/trip-leisure-kyoto-draft/planner/options/scenario:trip-leisure-kyoto-draft:1/feedback",
+          status: 409,
+          statusText: "Conflict",
+        })
+      )
+      .mockResolvedValueOnce({
+        ...stalePanelWorkspace,
+        session: turnPlannerSession.session,
+        planner_panel_state: turnPlannerSession.planner_panel_state,
+      });
+
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    await waitFor(() => {
+      const mountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(mountNode).not.toBeNull();
+      fireEvent(
+        mountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+    });
+
+    await waitFor(() => {
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
+    });
+
+    const composer = screen.getByLabelText("Message the planner");
+    fireEvent.change(composer, { target: { value: "Refresh options for Kyoto" } });
+    fireEvent.submit(composer.closest("form") as HTMLFormElement);
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Fresh P3 turn route");
+    });
+
+    // Resolve the older P2 recovery GET after P3 is already installed; P3 must remain active.
+    recoveryDeferred.resolve(supersededWorkspace);
+    await Promise.resolve();
+
+    expect(getPlannerHost().shadowRoot?.textContent).toContain("Fresh P3 turn route");
+    expect(getPlannerHost().shadowRoot?.textContent).not.toContain("Superseded P2 route");
+
+    await waitFor(() => {
+      const latestMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(latestMountNode).not.toBeNull();
+      fireEvent(
+        latestMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(2);
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenLastCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        turnPresentationId
+      );
+    });
+  });
+
+  it("preserves newer notebook items when a stale planner refresh resolves", async () => {
+    const stalePresentationId = "presentation:kyoto:stale-notebook";
+    const refreshedPresentationId = "presentation:kyoto:refreshed-notebook";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const emptyNotebook = {
+      items: [],
+      summary: {
+        total_count: 0,
+        active_count: 0,
+        completed_count: 0,
+        active_items: [],
+        completed_items: [],
+        by_category: {},
+      },
+      focus: { category: null, notebook_item_id: null },
+    };
+    const stalePanelWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      planning_notebook: emptyNotebook,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: stalePresentationId,
+            summary: "Stale panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+    };
+    const refreshedWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      planning_notebook: emptyNotebook,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: refreshedPresentationId,
+            summary: "Refreshed panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Refreshed notebook-safe route",
+            },
+          ],
+        },
+      },
+    };
+    const newItem = {
+      notebook_item_id: "nb-item:concurrent",
+      trip_id: "trip-leisure-kyoto-draft",
+      session_state_id: "session-state:kyoto-spring",
+      title: "Book Kaiseki dinner in Gion",
+      note: "",
+      category: "other" as const,
+      status: "active" as const,
+      priority: "normal" as const,
+      source: "user" as const,
+      linked_ledger_entry_id: null,
+      source_message_ids: [],
+      tags: [],
+      metadata: {},
+      completed_at: null,
+      created_at: "2026-04-12T08:00:00Z",
+      updated_at: "2026-04-12T08:00:00Z",
+    };
+
+    const refreshDeferred = deferred<WorkspaceData>();
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(stalePanelWorkspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: stalePanelWorkspace.session,
+      activity_log: [],
+    });
+    mockedFetchWorkspace.mockReturnValue(refreshDeferred.promise);
+    mockedCreateNotebookItem.mockResolvedValue(newItem);
+    mockedSubmitPlannerOptionFeedback
+      .mockRejectedValueOnce(
+        new ApiClientError("Workspace planner presentation is stale.", {
+          path: "/api/workspace/trip-leisure-kyoto-draft/planner/options/scenario:trip-leisure-kyoto-draft:1/feedback",
+          status: 409,
+          statusText: "Conflict",
+        })
+      )
+      .mockResolvedValueOnce(refreshedWorkspace);
+
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading planner conversation...")).not.toBeInTheDocument();
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    await waitFor(() => {
+      const mountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(mountNode).not.toBeNull();
+      fireEvent(
+        mountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+    });
+
+    await waitFor(() => {
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
+    });
+
+    await selectWorkspaceTab("Notebook");
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Planning notebook" })).toBeInTheDocument();
+    });
+
+    const user = userEvent.setup();
+    await user.type(screen.getByLabelText("Notebook item title"), "Book Kaiseki dinner in Gion");
+    await user.click(screen.getByRole("button", { name: "Add to notebook" }));
+
+    await waitFor(() => {
+      expect(screen.getByText("Book Kaiseki dinner in Gion")).toBeInTheDocument();
+    });
+
+    // Resolve the older refresh (whose snapshot does not contain the new notebook item).
+    refreshDeferred.resolve(refreshedWorkspace);
+
+    await selectWorkspaceTab("Plan");
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Refreshed notebook-safe route");
+    });
+
+    // Return to Notebook after the refreshed panel has committed to confirm the item survived.
+    await selectWorkspaceTab("Notebook");
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Planning notebook" })).toBeInTheDocument();
+      expect(screen.getByText("Book Kaiseki dinner in Gion")).toBeInTheDocument();
+    });
+
+    await selectWorkspaceTab("Plan");
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Refreshed notebook-safe route");
+    });
+
+    await waitFor(() => {
+      const refreshedMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(refreshedMountNode).not.toBeNull();
+      fireEvent(
+        refreshedMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenLastCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        refreshedPresentationId
+      );
+    });
+  });
+
+  it("uses the clicked rendered panel presentation revision and sends observed revision on chat turns", async () => {
+    const p1 = "presentation:kyoto:rendered-p1";
+    const p2 = "presentation:kyoto:rendered-p2";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const p1Workspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: p1,
+            summary: "P1 rendered panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+    };
+    const p2TurnSession: PlannerSessionResponse = {
+      ...plannerSessionPayload,
+      activity_log: p1Workspace.activity_log,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: p2,
+            summary: "P2 rendered panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Rendered P2 Kyoto route",
+            },
+          ],
+        },
+      },
+    };
+
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(p1Workspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: p1Workspace.session,
+      activity_log: p1Workspace.activity_log,
+    });
+    mockedSubmitPlannerTurn.mockResolvedValue(p2TurnSession);
+    mockedSubmitPlannerOptionFeedback.mockRejectedValueOnce(
+      new ApiClientError("Workspace planner presentation is stale.", {
+        path: "/api/workspace/trip-leisure-kyoto-draft/planner/options/scenario:trip-leisure-kyoto-draft:1/feedback",
+        status: 409,
+        statusText: "Conflict",
+      })
+    );
+
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    const shadowRoot = getPlannerHost().shadowRoot as ShadowRoot;
+    const optionsTab = shadowRoot.querySelector('[data-planner-section="options"]') as HTMLButtonElement;
+    expect(optionsTab).not.toBeNull();
+    fireEvent.click(optionsTab);
+
+    const acceptButton = shadowRoot.querySelector(
+      `[data-planner-response-action="accept"][data-planner-option-id="${optionId}"]`
+    ) as HTMLButtonElement;
+    expect(acceptButton).not.toBeNull();
+    expect(acceptButton.dataset.plannerPresentationId).toBe(p1);
+
+    const composer = screen.getByLabelText("Message the planner");
+    fireEvent.change(composer, { target: { value: "Accept the first option" } });
+    fireEvent.submit(composer.closest("form") as HTMLFormElement);
+
+    await waitFor(() => {
+      expect(mockedSubmitPlannerTurn).toHaveBeenCalledWith(
+        "trip-leisure-kyoto-draft",
+        "Accept the first option",
+        [
+          {
+            tool_name: "build_daily_menu",
+            arguments: {
+              commercial_target: 0.5,
+              time_budget_minutes: 360,
+            },
+          },
+        ],
+        p1
+      );
+    });
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Rendered P2 Kyoto route");
+    });
+
+    // Even after P2 is active in workspace state, a feedback event carrying the old P1 revision
+    // must submit P1 (never P2 from currentWorkspaceRef).
+    const mountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+    expect(mountNode).not.toBeNull();
+    fireEvent(
+      mountNode as Element,
+      new CustomEvent("planner-response-accept", {
+        detail: {
+          option_id: optionId,
+          action_type: "accept",
+          decision_id: null,
+          presentation_id: p1,
+        },
+      })
+    );
+
+    await waitFor(() => {
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        p1
+      );
+    });
+    expect(mockedSubmitPlannerOptionFeedback).not.toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      expect.anything(),
+      p2
+    );
+  });
+
+  it("ignores a late 409 conflict after a planner turn replaces the panel", async () => {
+    const p1 = "presentation:kyoto:late-409-p1";
+    const p2 = "presentation:kyoto:late-409-p2";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const p1Workspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: p1,
+            summary: "P1 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+    };
+    const p2TurnSession: PlannerSessionResponse = {
+      ...plannerSessionPayload,
+      activity_log: p1Workspace.activity_log,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: p2,
+            summary: "P2 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Replaced P2 Kyoto route",
+            },
+          ],
+        },
+      },
+    };
+
+    const staleFeedbackDeferred = deferred<WorkspaceData>();
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(p1Workspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: p1Workspace.session,
+      activity_log: p1Workspace.activity_log,
+    });
+    mockedSubmitPlannerTurn.mockResolvedValue(p2TurnSession);
+    mockedFetchWorkspace.mockRejectedValue(new Error("Should not refresh replaced P1"));
+    mockedSubmitPlannerOptionFeedback
+      .mockReturnValueOnce(staleFeedbackDeferred.promise)
+      .mockResolvedValueOnce({
+        ...p1Workspace,
+        session: p2TurnSession.session,
+        planner_panel_state: p2TurnSession.planner_panel_state,
+      });
+
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading planner conversation...")).not.toBeInTheDocument();
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    await waitFor(() => {
+      const p1MountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(p1MountNode).not.toBeNull();
+      fireEvent(
+        p1MountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+    });
+
+    // Planner turn installs P2 while P1 feedback POST is still pending.
+    const composer = screen.getByLabelText("Message the planner");
+    fireEvent.change(composer, { target: { value: "Show updated routes" } });
+    fireEvent.submit(composer.closest("form") as HTMLFormElement);
+
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Replaced P2 Kyoto route");
+    });
+
+    // Late 409 from P1 must not trigger recovery GET or block P2 feedback.
+    staleFeedbackDeferred.reject(
+      new ApiClientError("Workspace planner presentation is stale.", {
+        path: "/api/workspace/trip-leisure-kyoto-draft/planner/options/scenario:trip-leisure-kyoto-draft:1/feedback",
+        status: 409,
+        statusText: "Conflict",
+      })
+    );
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(mockedFetchWorkspace).not.toHaveBeenCalled();
+
+    await waitFor(() => {
+      const p2MountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(p2MountNode).not.toBeNull();
+      fireEvent(
+        p2MountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(2);
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenLastCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        p2
+      );
+    });
+  });
+
+  it("keeps stale recovery active when a delayed planner turn returns the rejected presentation revision", async () => {
+    const rejectedP1 = "presentation:kyoto:rejected-p1";
+    const recoveredP2 = "presentation:kyoto:recovered-p2";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const p1Workspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: rejectedP1,
+            summary: "Rejected P1 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+    };
+    const delayedP1TurnSession: PlannerSessionResponse = {
+      ...plannerSessionPayload,
+      activity_log: [
+        {
+          activity_event_id: "activity:turn-before-rerank",
+          occurred_at: "2026-04-12T09:00:00Z",
+          event_kind: "planner_message",
+          summary: "Planner turn captured before rerank.",
+        },
+        ...p1Workspace.activity_log,
+      ],
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: rejectedP1,
+            summary: "Rejected P1 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Stale P1 route from turn",
+            },
+          ],
+        },
+      },
+    };
+    const recoveredP2Workspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: recoveredP2,
+            summary: "Recovered P2 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Fresh P2 recovered route",
+            },
+          ],
+        },
+      },
+    };
+
+    const delayedTurnDeferred = deferred<PlannerSessionResponse>();
+    const recoveryDeferred = deferred<WorkspaceData>();
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(p1Workspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: p1Workspace.session,
+      activity_log: p1Workspace.activity_log,
+    });
+    mockedSubmitPlannerTurn.mockReturnValue(delayedTurnDeferred.promise);
+    mockedFetchWorkspace.mockReturnValue(recoveryDeferred.promise);
+    mockedSubmitPlannerOptionFeedback
+      .mockRejectedValueOnce(
+        new ApiClientError("Workspace planner presentation is stale.", {
+          path: "/api/workspace/trip-leisure-kyoto-draft/planner/options/scenario:trip-leisure-kyoto-draft:1/feedback",
+          status: 409,
+          statusText: "Conflict",
+        })
+      )
+      .mockResolvedValueOnce(recoveredP2Workspace);
+
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading planner conversation...")).not.toBeInTheDocument();
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    // Start a planner turn that captured P1 before another client reranked.
+    const composer = screen.getByLabelText("Message the planner");
+    fireEvent.change(composer, { target: { value: "Compare Kyoto bases" } });
+    fireEvent.submit(composer.closest("form") as HTMLFormElement);
+
+    // P1 feedback gets a 409 and starts recovery GET.
+    await waitFor(() => {
+      const mountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(mountNode).not.toBeNull();
+      fireEvent(
+        mountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+    });
+
+    await waitFor(() => {
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
+    });
+
+    // The delayed turn arrives with all local activity IDs, but still carries rejected P1.
+    delayedTurnDeferred.resolve(delayedP1TurnSession);
+    await waitFor(() => {
+      expect(screen.getByLabelText("Message the planner")).toHaveValue("");
+    });
+
+    // Recovery must remain active and feedback against rejected P1 must stay blocked.
+    const blockedMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+    expect(blockedMountNode).not.toBeNull();
+    fireEvent(
+      blockedMountNode as Element,
+      new CustomEvent("planner-response-accept", {
+        detail: { option_id: optionId, action_type: "accept", decision_id: null },
+      })
+    );
+    expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+
+    // Once recovery GET resolves with P2, P2 is installed and feedback is re-enabled.
+    recoveryDeferred.resolve(recoveredP2Workspace);
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Fresh P2 recovered route");
+    });
+
+    await waitFor(() => {
+      const recoveredMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(recoveredMountNode).not.toBeNull();
+      fireEvent(
+        recoveredMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(2);
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenLastCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        recoveredP2
+      );
+    });
+  });
+
+  it("keeps stale recovery active when planning-mode or decision-answer mutations return the rejected revision", async () => {
+    const rejectedP1 = "presentation:kyoto:mutation-rejected-p1";
+    const recoveredP2 = "presentation:kyoto:mutation-recovered-p2";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const decisionId = "decision:kyoto-lodging-base";
+    const pendingDecision = {
+      decision_id: decisionId,
+      title: "Choose Kyoto base neighborhood",
+      prompt: "Stay near Higashiyama or Kyoto Station?",
+      blocking: true,
+    };
+    const panelPendingDecision = {
+      decision_id: decisionId,
+      title: "Choose Kyoto base neighborhood",
+      prompt: "Stay near Higashiyama or Kyoto Station?",
+      choices: ["Higashiyama", "Kyoto Station"],
+      blocking: true,
+      related_option_set_id: workspacePayload.planner_panel_state.option_set.option_set_id,
+    };
+    const p1Workspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        pending_decisions: [pendingDecision],
+        recent_option_presentations: [
+          {
+            presentation_id: rejectedP1,
+            summary: "Rejected P1 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        pending_decisions: [panelPendingDecision],
+      },
+    };
+    const planningModeP1Response: WorkspaceData = {
+      ...p1Workspace,
+      session: {
+        ...p1Workspace.session,
+        selected_planning_mode: "delegated",
+      },
+    };
+    const decisionAnswerP1Response: WorkspaceData = {
+      ...p1Workspace,
+      session: {
+        ...p1Workspace.session,
+        pending_decisions: [],
+      },
+      planner_panel_state: {
+        ...p1Workspace.planner_panel_state,
+        pending_decisions: [],
+      },
+    };
+    const recoveredP2Workspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        pending_decisions: [pendingDecision],
+        recent_option_presentations: [
+          {
+            presentation_id: recoveredP2,
+            summary: "Recovered P2 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        pending_decisions: [panelPendingDecision],
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Fresh P2 mutation-safe route",
+            },
+          ],
+        },
+      },
+    };
+
+    const planningModeDeferred = deferred<WorkspaceData>();
+    const decisionAnswerDeferred = deferred<WorkspaceData>();
+    const recoveryDeferred = deferred<WorkspaceData>();
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(p1Workspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: p1Workspace.session,
+      planner_panel_state: p1Workspace.planner_panel_state,
+      activity_log: p1Workspace.activity_log,
+    });
+    mockedUpdateWorkspacePlanningMode.mockReturnValue(planningModeDeferred.promise);
+    mockedAnswerPlannerDecision.mockReturnValue(decisionAnswerDeferred.promise);
+    mockedFetchWorkspace.mockReturnValue(recoveryDeferred.promise);
+    mockedSubmitPlannerOptionFeedback
+      .mockRejectedValueOnce(
+        new ApiClientError("Workspace planner presentation is stale.", {
+          path: "/api/workspace/trip-leisure-kyoto-draft/planner/options/scenario:trip-leisure-kyoto-draft:1/feedback",
+          status: 409,
+          statusText: "Conflict",
+        })
+      )
+      .mockResolvedValueOnce(recoveredP2Workspace);
+
+    const user = userEvent.setup();
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading planner conversation...")).not.toBeInTheDocument();
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    // Start planning-mode change and decision answer before the feedback conflict happens.
+    await user.click(screen.getByRole("radio", { name: /Delegated/ }));
+    expect(mockedUpdateWorkspacePlanningMode).toHaveBeenCalledWith(
+      "trip-leisure-kyoto-draft",
+      "delegated"
+    );
+
+    const mountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+    expect(mountNode).not.toBeNull();
+    fireEvent(
+      mountNode as Element,
+      new CustomEvent("planner-decision-answer", {
+        detail: {
+          trip_id: "trip-leisure-kyoto-draft",
+          decision_id: decisionId,
+          choice: "Higashiyama",
+        },
+      })
+    );
+    await waitFor(() => {
+      expect(mockedAnswerPlannerDecision).toHaveBeenCalledWith(
+        "trip-leisure-kyoto-draft",
+        decisionId,
+        "Higashiyama"
+      );
+    });
+
+    // Trigger 409 conflict on P1 feedback to start recovery GET.
+    fireEvent(
+      mountNode as Element,
+      new CustomEvent("planner-response-accept", {
+        detail: { option_id: optionId, action_type: "accept", decision_id: null },
+      })
+    );
+    await waitFor(() => {
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
+    });
+
+    // Delayed mutation responses arrive carrying rejected P1.
+    planningModeDeferred.resolve(planningModeP1Response);
+    decisionAnswerDeferred.resolve(decisionAnswerP1Response);
+
+    await waitFor(() => {
+      expect(screen.getByRole("radio", { name: /Delegated/ })).toBeChecked();
+    });
+
+    // Recovery must remain active: feedback against rejected P1 must stay blocked.
+    const blockedMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+    expect(blockedMountNode).not.toBeNull();
+    fireEvent(
+      blockedMountNode as Element,
+      new CustomEvent("planner-response-accept", {
+        detail: { option_id: optionId, action_type: "accept", decision_id: null },
+      })
+    );
+    expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+
+    // Recovery GET resolves with P2: P2 is installed, mutations are preserved, feedback unlocks.
+    recoveryDeferred.resolve(recoveredP2Workspace);
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Fresh P2 mutation-safe route");
+    });
+    expect(screen.getByRole("radio", { name: /Delegated/ })).toBeChecked();
+    expect(getPlannerHost().shadowRoot?.textContent).not.toContain("Choose Kyoto base neighborhood");
+
+    await waitFor(() => {
+      const recoveredMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(recoveredMountNode).not.toBeNull();
+      fireEvent(
+        recoveredMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(2);
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenLastCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        recoveredP2
+      );
+    });
+  });
+
+  it("keeps stale recovery active when a pre-conflict planner turn returns an intermediate revision", async () => {
+    const p1 = "presentation:kyoto:pre-conflict-p1";
+    const p2 = "presentation:kyoto:pre-conflict-p2";
+    const p3 = "presentation:kyoto:recovered-p3";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const p1Workspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: p1,
+            summary: "P1 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+    };
+    const delayedP2TurnSession: PlannerSessionResponse = {
+      ...plannerSessionPayload,
+      activity_log: [
+        {
+          activity_event_id: "activity:turn-captured-p2",
+          occurred_at: "2026-04-12T09:05:00Z",
+          event_kind: "planner_message",
+          summary: "Turn captured intermediate P2 before P3 conflict.",
+        },
+        ...p1Workspace.activity_log,
+      ],
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: p2,
+            summary: "Intermediate P2 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Intermediate P2 turn route",
+            },
+          ],
+        },
+      },
+    };
+    const recoveredP3Workspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: p3,
+            summary: "Recovered P3 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Recovered P3 latest route",
+            },
+          ],
+        },
+      },
+    };
+
+    const delayedTurnDeferred = deferred<PlannerSessionResponse>();
+    const recoveryDeferred = deferred<WorkspaceData>();
+    const planningModeDeferred = deferred<WorkspaceData>();
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(p1Workspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: p1Workspace.session,
+      activity_log: p1Workspace.activity_log,
+    });
+    mockedSubmitPlannerTurn.mockReturnValue(delayedTurnDeferred.promise);
+    mockedFetchWorkspace.mockReturnValue(recoveryDeferred.promise);
+    mockedUpdateWorkspacePlanningMode.mockReturnValue(planningModeDeferred.promise);
+    mockedSubmitPlannerOptionFeedback
+      .mockRejectedValueOnce(
+        new ApiClientError("Workspace planner presentation is stale.", {
+          path: "/api/workspace/trip-leisure-kyoto-draft/planner/options/scenario:trip-leisure-kyoto-draft:1/feedback",
+          status: 409,
+          statusText: "Conflict",
+        })
+      )
+      .mockResolvedValueOnce(recoveredP3Workspace);
+
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading planner conversation...")).not.toBeInTheDocument();
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    // Turn begins while P1 is displayed (before the P1 conflict occurs).
+    const composer = screen.getByLabelText("Message the planner");
+    fireEvent.change(composer, { target: { value: "Compare updated routes" } });
+    fireEvent.submit(composer.closest("form") as HTMLFormElement);
+    await userEvent.setup().click(screen.getByRole("radio", { name: /Delegated/ }));
+
+    // P1 feedback receives 409 and starts recovery GET for P3.
+    await waitFor(() => {
+      const mountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(mountNode).not.toBeNull();
+      fireEvent(
+        mountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+    });
+
+    await waitFor(() => {
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
+    });
+
+    await act(async () => {
+      planningModeDeferred.resolve({
+        ...p1Workspace,
+        session: { ...p1Workspace.session, selected_planning_mode: "delegated" },
+      });
+    });
+
+    // Pre-conflict turn finishes carrying P2 (not in rejectedPresentationIdsRef).
+    delayedTurnDeferred.resolve(delayedP2TurnSession);
+    await waitFor(() => {
+      expect(screen.getByLabelText("Message the planner")).toHaveValue("");
+    });
+
+    // Pre-conflict turn must not install P2 or cancel recovery.
+    expect(getPlannerHost().shadowRoot?.textContent).not.toContain("Intermediate P2 turn route");
+    expect(screen.getByRole("radio", { name: /Delegated/ })).toBeChecked();
+    const blockedMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+    expect(blockedMountNode).not.toBeNull();
+    fireEvent(
+      blockedMountNode as Element,
+      new CustomEvent("planner-response-accept", {
+        detail: { option_id: optionId, action_type: "accept", decision_id: null },
+      })
+    );
+    expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(1);
+
+    // Recovery GET resolves with P3 and re-enables feedback on P3.
+    recoveryDeferred.resolve(recoveredP3Workspace);
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Recovered P3 latest route");
+    });
+
+    await waitFor(() => {
+      const recoveredMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(recoveredMountNode).not.toBeNull();
+      fireEvent(
+        recoveredMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledTimes(2);
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenLastCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        p3
+      );
+    });
+  });
+
+  it("shows stale option feedback in normal conversation without replaying when a turn installs a fresh panel", async () => {
+    const p1 = "presentation:kyoto:turn-stale-p1";
+    const p2 = "presentation:kyoto:turn-fresh-p2";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const p1Workspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: p1,
+            summary: "P1 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+    };
+    const turnWithFreshP2: PlannerSessionResponse = {
+      ...plannerSessionPayload,
+      activity_log: p1Workspace.activity_log,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: p2,
+            summary: "P2 fresh panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Fresh P2 post-stale-turn route",
+            },
+          ],
+        },
+      },
+      messages: [
+        ...plannerSessionPayload.messages,
+        {
+          message_id: "planner-action:trip-leisure-kyoto-draft:user-stale",
+          role: "user",
+          content: "Accept the first option",
+          created_at: "2026-04-12T09:10:00+00:00",
+          refs: ["session:trip-leisure-kyoto-draft"],
+          tool_calls: [],
+          structured_blocks: [],
+          turn_metadata: null,
+        },
+        {
+          message_id: "planner-action:trip-leisure-kyoto-draft:planner-stale",
+          role: "planner",
+          content: "Recording feedback for the observed option.",
+          created_at: "2026-04-12T09:10:01+00:00",
+          refs: ["session:trip-leisure-kyoto-draft"],
+          tool_calls: [
+            {
+              tool_name: "record_option_feedback",
+              status: "error",
+              error_code: "stale_presentation",
+              summary: "Workspace planner presentation is stale; refresh the workspace before submitting feedback.",
+              mutates_state: false,
+              refs: [],
+              output: {
+                error: "Workspace planner presentation is stale; refresh the workspace before submitting feedback.",
+                error_code: "stale_presentation",
+                observed_presentation_id: p1,
+                submitted_presentation_id: p1,
+                rejected_presentation_id: p1,
+              },
+            },
+          ],
+          structured_blocks: [],
+          turn_metadata: null,
+        },
+      ],
+    };
+
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(p1Workspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: p1Workspace.session,
+      activity_log: p1Workspace.activity_log,
+    });
+    mockedSubmitPlannerTurn.mockResolvedValue(turnWithFreshP2);
+
+    renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading planner conversation...")).not.toBeInTheDocument();
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    const composer = screen.getByLabelText("Message the planner");
+    fireEvent.change(composer, { target: { value: "Accept the first option" } });
+    fireEvent.submit(composer.closest("form") as HTMLFormElement);
+
+    // Visible in normal conversation without opening Diagnostics, and installs P2 without replaying.
+    await waitFor(() => {
+      expect(screen.getByRole("alert")).toHaveTextContent(/Option feedback was not recorded/i);
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Fresh P2 post-stale-turn route");
+    });
+    expect(mockedSubmitPlannerTurn).toHaveBeenCalledTimes(1);
+    expect(mockedFetchWorkspace).not.toHaveBeenCalled();
+  });
+
+  it("uses existing recovery when a turn reports stale option feedback without installing a current panel", async () => {
+    const p1 = "presentation:kyoto:turn-recovery-p1";
+    const p2 = "presentation:kyoto:turn-recovery-p2";
+    const optionId = "scenario:trip-leisure-kyoto-draft:1";
+    const p1Workspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: p1,
+            summary: "P1 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+    };
+    const turnStillCarryingP1: PlannerSessionResponse = {
+      ...plannerSessionPayload,
+      activity_log: p1Workspace.activity_log,
+      session: p1Workspace.session,
+      planner_panel_state: p1Workspace.planner_panel_state,
+      messages: [
+        ...plannerSessionPayload.messages,
+        {
+          message_id: "planner-action:trip-leisure-kyoto-draft:planner-stale-no-panel",
+          role: "planner",
+          content: "Option feedback was not recorded because the planner options changed.",
+          created_at: "2026-04-12T09:12:00+00:00",
+          refs: ["session:trip-leisure-kyoto-draft"],
+          tool_calls: [
+            {
+              tool_name: "record_option_feedback",
+              status: "error",
+              error_code: "stale_presentation",
+              summary: "Workspace planner presentation is stale; refresh the workspace before submitting feedback.",
+              mutates_state: false,
+              refs: [],
+              output: {
+                error: "Workspace planner presentation is stale; refresh the workspace before submitting feedback.",
+                error_code: "stale_presentation",
+                observed_presentation_id: p1,
+                submitted_presentation_id: p1,
+                rejected_presentation_id: p1,
+              },
+            },
+          ],
+          structured_blocks: [
+            {
+              kind: "stale_option_feedback",
+              title: "Option feedback not recorded",
+              body: "Option feedback was not recorded because the planner options changed before your request was applied. Review the updated options before submitting feedback again.",
+              items: [],
+              metadata: {
+                error_code: "stale_presentation",
+                tool_name: "record_option_feedback",
+              },
+              hidden: false,
+            },
+          ],
+          turn_metadata: null,
+        },
+      ],
+    };
+    const recoveredP2Workspace: WorkspaceData = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        recent_option_presentations: [
+          {
+            presentation_id: p2,
+            summary: "Recovered P2 panel",
+            surfaced_option_ids: [optionId],
+          },
+        ],
+      },
+      planner_panel_state: {
+        ...workspacePayload.planner_panel_state,
+        option_set: {
+          ...workspacePayload.planner_panel_state.option_set,
+          options: [
+            {
+              ...workspacePayload.planner_panel_state.option_set.options[0],
+              label: "Recovered P2 after stale turn",
+            },
+          ],
+        },
+      },
+    };
+
+    const recoveryDeferred = deferred<WorkspaceData>();
+    const secondTurn = deferred<PlannerSessionResponse>();
+    mockedUseLoaderData.mockReturnValue({ workspace: Promise.resolve(p1Workspace) });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: p1Workspace.session,
+      activity_log: p1Workspace.activity_log,
+    });
+    mockedSubmitPlannerTurn
+      .mockResolvedValueOnce(turnStillCarryingP1)
+      .mockReturnValueOnce(secondTurn.promise);
+    mockedFetchWorkspace.mockReturnValue(recoveryDeferred.promise);
+    mockedSubmitPlannerOptionFeedback.mockResolvedValue(recoveredP2Workspace);
+
+    const view = renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(screen.queryByText("Loading planner conversation...")).not.toBeInTheDocument();
+      expect(getPlannerHost().shadowRoot?.querySelector('[aria-label="Planner side panel"]')).toBeTruthy();
+    });
+
+    const composer = screen.getByLabelText("Message the planner");
+    fireEvent.change(composer, { target: { value: "Accept the first option" } });
+    fireEvent.submit(composer.closest("form") as HTMLFormElement);
+
+    // Visible notice appears in normal conversation, recovery GET starts, and turn is not replayed.
+    await waitFor(() => {
+      expect(screen.getByText("Option feedback not recorded")).toBeInTheDocument();
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
+    });
+    expect(mockedSubmitPlannerTurn).toHaveBeenCalledTimes(1);
+
+    // Option feedback on stale P1 is blocked while recovery is in flight.
+    const blockedMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+    expect(blockedMountNode).not.toBeNull();
+    fireEvent(
+      blockedMountNode as Element,
+      new CustomEvent("planner-response-accept", {
+        detail: { option_id: optionId, action_type: "accept", decision_id: null },
+      })
+    );
+    expect(mockedSubmitPlannerOptionFeedback).not.toHaveBeenCalled();
+
+    fireEvent.change(composer, { target: { value: "Compare Kyoto routes" } });
+    fireEvent.submit(composer.closest("form") as HTMLFormElement);
+    expect(mockedSubmitPlannerTurn).toHaveBeenCalledTimes(2);
+
+    // Once recovery resolves with P2, P2 is installed and feedback submits P2.
+    recoveryDeferred.resolve(recoveredP2Workspace);
+    await waitFor(() => {
+      expect(getPlannerHost().shadowRoot?.textContent).toContain("Recovered P2 after stale turn");
+    });
+    expect(screen.getByRole("button", { name: "Send message" })).toBeDisabled();
+
+    await act(async () => {
+      secondTurn.resolve({
+        ...plannerSessionPayload,
+        activity_log: recoveredP2Workspace.activity_log,
+        session: {
+          ...p1Workspace.session,
+          recent_option_presentations: [
+            {
+              presentation_id: `${p1}:intermediate`,
+              summary: "Intermediate panel",
+              surfaced_option_ids: [optionId],
+            },
+          ],
+        },
+      });
+    });
+    expect(screen.queryByText("Sending planner turn...")).not.toBeInTheDocument();
+    expect(getPlannerHost().shadowRoot?.textContent).toContain("Recovered P2 after stale turn");
+
+    await waitFor(() => {
+      const recoveredMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
+      expect(recoveredMountNode).not.toBeNull();
+      fireEvent(
+        recoveredMountNode as Element,
+        new CustomEvent("planner-response-accept", {
+          detail: { option_id: optionId, action_type: "accept", decision_id: null },
+        })
+      );
+      expect(mockedSubmitPlannerOptionFeedback).toHaveBeenCalledWith(
+        "trip-leisure-kyoto-draft",
+        optionId,
+        "accept",
+        null,
+        p2
       );
     });
   });

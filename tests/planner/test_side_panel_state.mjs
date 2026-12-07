@@ -805,3 +805,44 @@ test("planner side panel includes the next-step actions section", () => {
 
   controller.destroy();
 });
+
+test("planner side panel carries the rendered presentation revision in structured response events", () => {
+  const mountNode = new FakeMountNode();
+  const stateWithPresentation = {
+    ...leisureFeedbackLoopState,
+    option_set: {
+      ...leisureFeedbackLoopState.option_set,
+      presentation_id: "presentation:lisbon:rev-1",
+    },
+  };
+  const controller = renderPlannerSidePanel(mountNode, stateWithPresentation);
+
+  controller.setActiveSection("options");
+  assert.match(mountNode.innerHTML, /data-planner-presentation-id="presentation:lisbon:rev-1"/);
+
+  controller.replaceState({
+    ...stateWithPresentation,
+    option_set: {
+      ...stateWithPresentation.option_set,
+      presentation_id: "presentation:lisbon:rev-2",
+    },
+  });
+  assert.match(mountNode.innerHTML, /data-planner-presentation-id="presentation:lisbon:rev-2"/);
+
+  mountNode.click(
+    new FakeButton({
+      plannerResponseAction: "accept",
+      plannerOptionId: "option-bairro-alto",
+      plannerDecisionId: "lodging-signal",
+      plannerPresentationId: "presentation:lisbon:rev-1",
+    })
+  );
+
+  assert.equal(mountNode.dispatchedEvents[0].type, "planner-response-accept");
+  assert.equal(
+    mountNode.dispatchedEvents[0].detail.presentation_id,
+    "presentation:lisbon:rev-1"
+  );
+
+  controller.destroy();
+});

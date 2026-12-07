@@ -11,6 +11,7 @@ class PlannerToolCallRequest(BaseModel):
 class PlannerTurnRequest(BaseModel):
     message: str = Field(min_length=1, max_length=4000)
     tool_calls: list[PlannerToolCallRequest] = Field(default_factory=list)
+    observed_presentation_id: str | None = Field(default=None, min_length=1, max_length=192)
 
 
 class PlannerToolCallResponse(BaseModel):
@@ -20,6 +21,7 @@ class PlannerToolCallResponse(BaseModel):
     mutates_state: bool
     refs: list[str] = Field(default_factory=list)
     output: dict[str, Any] = Field(default_factory=dict)
+    error_code: str | None = None
 
 
 class PlannerVisibleResponseBlock(BaseModel):
