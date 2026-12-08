@@ -5,14 +5,14 @@ requires-python = ">=3.15,<3.16"
 dependencies = [
     "alembic==1.20.1",
     "anyio==4.16.0",
-    "fastapi==0.165.0",
+    "fastapi==0.165.1",
     "geonamescache==3.0.2",
     "jsonschema>=4.26.0,<4.27.0",
-    "langchain-core==1.8.5",
-    "langchain-openai==1.8.5",
+    "langchain-core==1.9.1",
+    "langchain-openai==1.8.7",
     "psycopg[binary]==3.3.9",
     "starlette==1.10.0",
-    "sqlalchemy==2.1.9",
+    "sqlalchemy==2.1.10",
     "uvicorn==0.55.0",
 ]
 
@@ -28,11 +28,11 @@ dev = [
     "httpx==0.29.0",
     "jinja2>=3.1.4",
     "packaging==26.4",
-    "PyYAML==6.0.3",
+    "PyYAML==6.0.4",
     "types-PyYAML==6.0.12.20261122",
     "pytest-httpserver==1.2.1",
     "numpy==2.5.5",
-    "pandas==3.1.1",
+    "pandas==3.1.2",
     "pydantic==2.14.4",
     # Shared app behavior baseline harness (pulls pytest-regressions). Pinned to
     # the Workflows default branch; move to a tagged ref once the package is versioned.
