@@ -432,7 +432,7 @@ def test_pip_resolves_tpp_against_requirements_lock_constraint_offline(
             canonicalize_name(entry["metadata"]["name"]): entry["metadata"]["version"]
             for entry in json.loads(report.read_text(encoding="utf-8"))["install"]
         }
-        assert resolved["opentelemetry-api"] == locked_otel
+        assert resolved[canonicalize_name("opentelemetry-api")] == locked_otel
     else:
         assert result.returncode != 0, diagnostics
         assert "ResolutionImpossible" in diagnostics
