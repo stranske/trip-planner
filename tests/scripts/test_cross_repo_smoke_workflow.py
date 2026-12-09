@@ -55,16 +55,16 @@ def test_workflow_pins_tpp_ref(workflow: dict) -> None:
     assert re.fullmatch(r"[0-9a-f]{40}", pinned), pinned
 
 
-def _exact_ruff_pin(pyproject: Path) -> str:
+def _exact_dev_pin(pyproject: Path, package: str) -> str:
     data = tomllib.loads(pyproject.read_text(encoding="utf-8"))
     for raw in data["project"]["optional-dependencies"]["dev"]:
         req = Requirement(raw)
-        if req.name != "ruff":
+        if req.name != package:
             continue
         for spec in req.specifier:
             if spec.operator == "==" and not spec.version.endswith(".*"):
                 return spec.version
-    raise AssertionError(f"no exact ruff pin in {pyproject}")
+    raise AssertionError(f"no exact {package} pin in {pyproject}")
 
 
 def test_workflow_pinned_ref_matches_offline_snapshot_and_planner_ruff(workflow: dict) -> None:
@@ -74,17 +74,21 @@ def test_workflow_pinned_ref_matches_offline_snapshot_and_planner_ruff(workflow:
     snapshot = repo_root / "tests/fixtures/tpp_dev_pins" / pinned / "pyproject.toml"
     assert snapshot.is_file(), f"missing offline TPP snapshot for workflow pin {pinned}"
 
-    planner_ruff = _exact_ruff_pin(repo_root / "pyproject.toml")
-    snapshot_ruff = _exact_ruff_pin(snapshot)
-    assert planner_ruff == snapshot_ruff == "0.17.5"
-
-    autofix = (repo_root / ".github/workflows/autofix-versions.env").read_text(encoding="utf-8")
-    assert any(
-        line.strip() == "RUFF_VERSION=0.17.5" for line in autofix.splitlines() if line.strip()
-    )
-
+    autofix_lines = {
+        line.strip()
+        for line in (repo_root / ".github/workflows/autofix-versions.env")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
     lock = (repo_root / "requirements.lock").read_text(encoding="utf-8")
-    assert "ruff==0.17.5" in lock
+
+    for package, env_key in (("ruff", "RUFF_VERSION"), ("black", "BLACK_VERSION")):
+        planner_pin = _exact_dev_pin(repo_root / "pyproject.toml", package)
+        snapshot_pin = _exact_dev_pin(snapshot, package)
+        assert planner_pin == snapshot_pin
+        assert f"{env_key}={planner_pin}" in autofix_lines
+        assert f"{package}=={planner_pin}" in lock
 
 
 def test_workflow_uses_single_top_level_tpp_pin_definition() -> None:

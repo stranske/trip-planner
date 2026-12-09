@@ -72,6 +72,37 @@ def _exact_pin(req: Requirement) -> str | None:
     return None
 
 
+def _lock_requirements(lock_path: Path) -> dict[str, list[Requirement]]:
+    """Parse active requirement constraints from a pip/uv requirements.lock file."""
+    requirements: dict[str, list[Requirement]] = {}
+    for raw_line in lock_path.read_text(encoding="utf-8").splitlines():
+        if not raw_line or raw_line[0].isspace():
+            continue
+        stripped = raw_line.strip()
+        if not stripped or stripped.startswith("#") or stripped.startswith("-"):
+            continue
+        req = Requirement(stripped)
+        if req.marker is not None and not req.marker.evaluate(environment={"extra": ""}):
+            continue
+        requirements.setdefault(canonicalize_name(req.name), []).append(req)
+    return requirements
+
+
+def find_lock_conflicts(lock_path: Path, tpp_pyproject: Path) -> list[str]:
+    """Return one message per locked constraint that the pinned TPP rejects."""
+    locked = _lock_requirements(lock_path)
+    tpp = _requirements(tpp_pyproject)
+    conflicts = []
+    for name in sorted(locked.keys() & tpp.keys()):
+        for lock_req, tpp_req in product(locked[name], tpp[name]):
+            if (version := _exact_pin(lock_req)) is not None and not tpp_req.specifier.contains(
+                version, prereleases=True
+            ):
+                conflicts.append(f"{name}: requirements.lock '{lock_req}' vs TPP '{tpp_req}'")
+                break
+    return conflicts
+
+
 def find_pin_conflicts(planner_pyproject: Path, tpp_pyproject: Path) -> list[str]:
     """Return one message per package whose exact pin the other side rejects."""
     planner = _requirements(planner_pyproject)
@@ -231,31 +262,181 @@ def test_issue_2038_fixture_pins_resolve_from_recorded_metadata(
 
 
 def test_repaired_workflow_pins_agree_across_repo() -> None:
-    """Workflow ref, planner metadata, autofix env, and snapshot must share ruff 0.17.5."""
-    paired_ref = "50992156e4a1f97c1115b6c7af84a219a3b9aae7"
+    """Workflow ref, planner metadata, autofix env, lockfile, and snapshot must share pins."""
     workflow = yaml.safe_load(
         (REPO_ROOT / ".github/workflows/cross-repo-smoke.yml").read_text(encoding="utf-8")
     )
-    assert workflow["env"]["TPP_PINNED_REF"] == paired_ref
+    pinned_ref = workflow["env"]["TPP_PINNED_REF"]
 
-    snapshot = REPO_ROOT / "tests/fixtures/tpp_dev_pins" / paired_ref / "pyproject.toml"
+    snapshot = REPO_ROOT / "tests/fixtures/tpp_dev_pins" / pinned_ref / "pyproject.toml"
     assert snapshot.is_file(), f"Missing paired producer snapshot at {snapshot}"
-    for label, path in (
-        ("planner", REPO_ROOT / "pyproject.toml"),
-        ("tpp-snapshot", snapshot),
-    ):
-        ruff_pin = _exact_pin(_requirements(path)["ruff"][0])
-        assert ruff_pin == "0.17.5", f"{label} ruff pin is {ruff_pin!r}, expected 0.17.5"
 
-    autofix = (REPO_ROOT / ".github/workflows/autofix-versions.env").read_text(encoding="utf-8")
-    assert any(
-        line.strip() == "RUFF_VERSION=0.17.5" for line in autofix.splitlines() if line.strip()
-    )
-
+    autofix_lines = {
+        line.strip()
+        for line in (REPO_ROOT / ".github/workflows/autofix-versions.env")
+        .read_text(encoding="utf-8")
+        .splitlines()
+        if line.strip() and not line.lstrip().startswith("#")
+    }
     lock = (REPO_ROOT / "requirements.lock").read_text(encoding="utf-8")
-    assert "ruff==0.17.5" in lock
+
+    for tool, env_key in (
+        ("ruff", "RUFF_VERSION"),
+        ("black", "BLACK_VERSION"),
+        ("mypy", "MYPY_VERSION"),
+        ("pytest", "PYTEST_VERSION"),
+        ("pytest-cov", "PYTEST_COV_VERSION"),
+    ):
+        planner_pin = _exact_pin(_requirements(REPO_ROOT / "pyproject.toml")[tool][0])
+        snapshot_pin = _exact_pin(_requirements(snapshot)[tool][0])
+        assert planner_pin is not None, f"planner missing exact pin for {tool}"
+        assert planner_pin == snapshot_pin, (
+            f"planner {tool} pin is {planner_pin!r}, "
+            f"TPP snapshot {pinned_ref} has {snapshot_pin!r}"
+        )
+        assert (
+            f"{env_key}={planner_pin}" in autofix_lines
+        ), f"autofix-versions.env missing {env_key}={planner_pin}"
+        assert f"{tool}=={planner_pin}" in lock, f"requirements.lock missing {tool}=={planner_pin}"
 
     assert find_pin_conflicts(REPO_ROOT / "pyproject.toml", snapshot) == []
+    assert find_lock_conflicts(REPO_ROOT / "requirements.lock", snapshot) == []
+
+
+def test_issue_2133_dev_pin_and_lock_constraints_reject_unpaired_tpp_and_stale_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Reproduce #2133: sync PR #2131 ruff/black bump and opentelemetry-api lock conflict."""
+    stale_tpp = (
+        REPO_ROOT
+        / "tests/fixtures/tpp_dev_pins/50992156e4a1f97c1115b6c7af84a219a3b9aae7/pyproject.toml"
+    )
+    paired_tpp = (
+        REPO_ROOT
+        / "tests/fixtures/tpp_dev_pins/d74324624ca411369b277e48e0df30b952e0a206/pyproject.toml"
+    )
+    planner = tmp_path / "pyproject.toml"
+    planner.write_text(
+        "[project]\n"
+        'dependencies = ["fastapi==0.165.1"]\n'
+        "[project.optional-dependencies]\n"
+        'dev = ["ruff==0.17.6", "black==26.12.0", "mypy==2.4.1", "pytest==9.2.0", "pytest-cov==7.1.0"]\n',
+        encoding="utf-8",
+    )
+
+    assert find_pin_conflicts(planner, stale_tpp) == [
+        "black: trip-planner 'black==26.12.0' vs TPP 'black==26.10.1'",
+        "ruff: trip-planner 'ruff==0.17.6' vs TPP 'ruff==0.17.5'",
+    ]
+    assert find_pin_conflicts(planner, paired_tpp) == []
+
+    stale_lock = tmp_path / "requirements.lock"
+    stale_lock.write_text(
+        "black==26.12.0\nmypy==2.4.1\nopentelemetry-api==1.45.3\npytest==9.2.0\nruff==0.17.6\n",
+        encoding="utf-8",
+    )
+    expected_otel = Requirement("opentelemetry-api>=1.46,<1.47")
+    assert find_lock_conflicts(stale_lock, paired_tpp) == [
+        f"opentelemetry-api: requirements.lock 'opentelemetry-api==1.45.3' vs TPP '{expected_otel}'"
+    ]
+
+    checkout = tmp_path / "tpp"
+    checkout.mkdir()
+    (checkout / "pyproject.toml").write_bytes(paired_tpp.read_bytes())
+    monkeypatch.setattr(f"{__name__}.REPO_ROOT", tmp_path)
+    monkeypatch.setenv("TPP_REPO_PATH", "tpp")
+    with pytest.raises(AssertionError, match="cannot be installed together") as failure:
+        test_planner_dev_pins_resolve_with_pinned_tpp_checkout()
+    assert "opentelemetry-api: requirements.lock 'opentelemetry-api==1.45.3'" in str(failure.value)
+
+    stale_lock.write_text(
+        "black==26.12.0\nmypy==2.4.1\nopentelemetry-api==1.46.1\npytest==9.2.0\nruff==0.17.6\n",
+        encoding="utf-8",
+    )
+    assert find_lock_conflicts(stale_lock, paired_tpp) == []
+    test_planner_dev_pins_resolve_with_pinned_tpp_checkout()
+
+
+@pytest.mark.parametrize(
+    ("locked_otel", "expect_success"),
+    [
+        pytest.param("1.45.3", False, id="stale-lock-1.45.3"),
+        pytest.param("1.46.1", True, id="updated-lock-1.46.1"),
+    ],
+)
+def test_pip_resolves_tpp_against_requirements_lock_constraint_offline(
+    tmp_path: Path, locked_otel: str, expect_success: bool
+) -> None:
+    """Exercise pip --constraint resolution for TPP's opentelemetry-api range offline."""
+    paired_tpp = (
+        REPO_ROOT
+        / "tests/fixtures/tpp_dev_pins/d74324624ca411369b277e48e0df30b952e0a206/pyproject.toml"
+    )
+    otel_req = _requirements(paired_tpp)["opentelemetry-api"][0]
+
+    def write_wheel(name: str, version: str, dependency_metadata: str = "") -> None:
+        dist_info = f"{name}-{version}.dist-info"
+        with ZipFile(tmp_path / f"{name}-{version}-py3-none-any.whl", "w") as wheel:
+            wheel.writestr(
+                f"{dist_info}/METADATA",
+                f"Metadata-Version: 2.1\nName: {name}\nVersion: {version}\n" + dependency_metadata,
+            )
+            wheel.writestr(
+                f"{dist_info}/WHEEL",
+                "Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n",
+            )
+            wheel.writestr(f"{dist_info}/RECORD", "")
+
+    write_wheel("travel_plan_permission", "0.1.0", f"Requires-Dist: {otel_req}\n")
+    write_wheel("trip_planner", "0.1.0")
+    write_wheel("opentelemetry_api", "1.45.3")
+    write_wheel("opentelemetry_api", "1.46.1")
+
+    constraints = tmp_path / "constraints.txt"
+    constraints.write_text(f"opentelemetry-api=={locked_otel}\n", encoding="utf-8")
+    report = tmp_path / "resolution.json"
+
+    result = subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "pip",
+            "--isolated",
+            "--disable-pip-version-check",
+            "install",
+            "--dry-run",
+            "--ignore-installed",
+            "--python-version",
+            "3.15",
+            "--only-binary=:all:",
+            "--no-index",
+            "--no-cache-dir",
+            "--find-links",
+            str(tmp_path),
+            "--constraint",
+            str(constraints),
+            "--report",
+            str(report),
+            "travel_plan_permission==0.1.0",
+            "trip_planner==0.1.0",
+        ],
+        capture_output=True,
+        text=True,
+        timeout=30,
+        check=False,
+    )
+    diagnostics = result.stdout + result.stderr
+    if expect_success:
+        assert result.returncode == 0, diagnostics
+        resolved = {
+            canonicalize_name(entry["metadata"]["name"]): entry["metadata"]["version"]
+            for entry in json.loads(report.read_text(encoding="utf-8"))["install"]
+        }
+        assert resolved[canonicalize_name("opentelemetry-api")] == locked_otel
+    else:
+        assert result.returncode != 0, diagnostics
+        assert "ResolutionImpossible" in diagnostics
+        assert "opentelemetry-api" in diagnostics
 
 
 @pytest.mark.parametrize("constrained_project", ["planner", "tpp"])
@@ -293,12 +474,16 @@ def test_planner_dev_pins_resolve_with_pinned_tpp_checkout() -> None:
     assert tpp_pyproject.is_file(), f"TPP checkout has no pyproject.toml at {tpp_pyproject}"
 
     conflicts = find_pin_conflicts(REPO_ROOT / "pyproject.toml", tpp_pyproject)
+    lock_path = REPO_ROOT / "requirements.lock"
+    if lock_path.is_file():
+        conflicts.extend(find_lock_conflicts(lock_path, tpp_pyproject))
 
     assert not conflicts, (
         "trip-planner and the pinned TPP revision cannot be installed together:\n  "
         + "\n  ".join(conflicts)
         + "\nMove TPP_PINNED_REF in .github/workflows/cross-repo-smoke.yml to a TPP "
         "revision with matching pins, in the same PR as the pin update."
+        "\nRefresh requirements.lock if a locked constraint conflicts with TPP."
     )
 
 
@@ -461,6 +646,7 @@ def test_workflow_tpp_pin_resolves_with_planner_dev_pins(
         pytest.param({"mypy": "2.4.0"}, id="mypy"),
         pytest.param({"pytest": "9.1.1"}, id="pytest"),
         pytest.param({"ruff": "0.17.4"}, id="issue-2038-stale-ruff"),
+        pytest.param({"ruff": "0.17.5", "black": "26.10.1"}, id="issue-2133-stale-ruff-black"),
     ],
 )
 def test_offline_workflow_guard_rejects_original_producer_pins(
