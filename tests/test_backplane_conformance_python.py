@@ -11,6 +11,7 @@ import re
 import tomllib
 from pathlib import Path
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -22,6 +23,26 @@ def _version_tuple(raw: str) -> tuple[int, ...]:
     return tuple(int(p) for p in raw.split(".") if p.isdigit())
 
 
+def _effective_version_from_file(path: Path) -> tuple[int, ...]:
+    lines = [
+        line.strip()
+        for line in path.read_text(encoding="utf-8").splitlines()
+        if line.strip() and not line.strip().startswith("#")
+    ]
+    assert lines, f"no python version entries in {path}"
+    # setup-python installs file versions in order; the job ends on the last entry.
+    return _version_tuple(lines[-1])
+
+
+def _version_from_setup_python_inputs(setup: dict[str, object], *, root: Path) -> tuple[int, ...]:
+    # Matches actions/setup-python: python-version wins when both inputs are set.
+    if literal_pin := setup.get("python-version"):
+        return _version_tuple(str(literal_pin))
+    if file_pin := setup.get("python-version-file"):
+        return _effective_version_from_file(root / str(file_pin))
+    raise AssertionError("setup-python has no python-version or python-version-file input")
+
+
 def _pin() -> tuple[int, ...]:
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = data["jobs"]["emit-reference-run"]["steps"]
@@ -29,21 +50,14 @@ def _pin() -> tuple[int, ...]:
         if "setup-python" not in str(step.get("uses", "")):
             continue
         setup = step.get("with") or {}
-        if file_pin := setup.get("python-version-file"):
-            path = ROOT / str(file_pin)
-            return _version_tuple(path.read_text(encoding="utf-8").strip())
-        if literal_pin := setup.get("python-version"):
-            return _version_tuple(str(literal_pin))
-        raise AssertionError("emit-reference-run setup-python has no python pin")
+        return _version_from_setup_python_inputs(setup, root=ROOT)
     raise AssertionError("emit-reference-run has no setup-python step")
 
 
 def _requires_python_spec() -> str:
-    return (
-        tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
-            "requires-python"
-        ].replace(" ", "")
-    )
+    return tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"][
+        "requires-python"
+    ].replace(" ", "")
 
 
 def _assert_pin_satisfies_requires_python(pin: tuple[int, ...], spec: str) -> None:
@@ -65,6 +79,26 @@ def _assert_pin_satisfies_requires_python(pin: tuple[int, ...], spec: str) -> No
 
 def test_emit_reference_run_python_satisfies_requires_python() -> None:
     _assert_pin_satisfies_requires_python(_pin(), _requires_python_spec())
+
+
+def test_setup_python_literal_precedes_version_file() -> None:
+    pin = _version_from_setup_python_inputs(
+        {"python-version": "3.14", "python-version-file": ".python-version"},
+        root=ROOT,
+    )
+    assert pin == (3, 14)
+    with pytest.raises(AssertionError):
+        _assert_pin_satisfies_requires_python(pin, _requires_python_spec())
+
+
+def test_version_file_effective_version_is_last_line(tmp_path: Path) -> None:
+    version_file = tmp_path / ".python-version"
+    version_file.write_text("3.15.0\n3.14\n", encoding="utf-8")
+    assert _effective_version_from_file(version_file) == (3, 14)
+    with pytest.raises(AssertionError):
+        _assert_pin_satisfies_requires_python(
+            _effective_version_from_file(version_file), _requires_python_spec()
+        )
 
 
 def test_ci_python_versions_primary_satisfies_requires_python() -> None:
