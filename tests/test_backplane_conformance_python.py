@@ -101,6 +101,14 @@ def test_version_file_effective_version_is_last_line(tmp_path: Path) -> None:
         )
 
 
+def test_setup_python_version_file_resolution(tmp_path: Path) -> None:
+    (tmp_path / ".python-version").write_text("3.15.0\n3.14\n", encoding="utf-8")
+    pin = _version_from_setup_python_inputs(
+        {"python-version-file": ".python-version"}, root=tmp_path
+    )
+    assert pin == (3, 14)
+
+
 def test_ci_python_versions_primary_satisfies_requires_python() -> None:
     spec = _requires_python_spec()
     values = {}
