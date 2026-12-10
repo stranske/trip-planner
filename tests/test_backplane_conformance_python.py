@@ -43,15 +43,18 @@ def _version_from_setup_python_inputs(setup: dict[str, object], *, root: Path) -
     raise AssertionError("setup-python has no python-version or python-version-file input")
 
 
-def _pin() -> tuple[int, ...]:
+def _emit_setup() -> dict[str, object]:
     data = yaml.safe_load(WORKFLOW.read_text(encoding="utf-8"))
     steps = data["jobs"]["emit-reference-run"]["steps"]
     for step in steps:
         if "setup-python" not in str(step.get("uses", "")):
             continue
-        setup = step.get("with") or {}
-        return _version_from_setup_python_inputs(setup, root=ROOT)
+        return step.get("with") or {}
     raise AssertionError("emit-reference-run has no setup-python step")
+
+
+def _pin() -> tuple[int, ...]:
+    return _version_from_setup_python_inputs(_emit_setup(), root=ROOT)
 
 
 def _requires_python_spec() -> str:
@@ -78,6 +81,16 @@ def _assert_pin_satisfies_requires_python(pin: tuple[int, ...], spec: str) -> No
 
 
 def test_emit_reference_run_python_satisfies_requires_python() -> None:
+    setup = _emit_setup()
+    assert not setup.get("python-version"), (
+        "emit-reference-run must not set python-version when using "
+        "python-version-file; a literal would override the file and defeat "
+        "single-source policy"
+    )
+    assert setup.get("python-version-file") == ".python-version", (
+        "emit-reference-run must single-source its Python from repo-owned "
+        ".python-version so a synced workflow literal cannot drift from it"
+    )
     _assert_pin_satisfies_requires_python(_pin(), _requires_python_spec())
 
 
