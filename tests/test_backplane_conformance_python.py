@@ -82,6 +82,11 @@ def _assert_pin_satisfies_requires_python(pin: tuple[int, ...], spec: str) -> No
 
 def test_emit_reference_run_python_satisfies_requires_python() -> None:
     setup = _emit_setup()
+    assert not setup.get("python-version"), (
+        "emit-reference-run must not set python-version when using "
+        "python-version-file; a literal would override the file and defeat "
+        "single-source policy"
+    )
     assert setup.get("python-version-file") == ".python-version", (
         "emit-reference-run must single-source its Python from repo-owned "
         ".python-version so a synced workflow literal cannot drift from it"
