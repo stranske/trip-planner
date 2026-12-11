@@ -20,7 +20,7 @@ def repository(tmp_path: Path) -> Path:
     root.mkdir()
     git(root, "init", "-q")
     (root / "pyproject.toml").write_text(
-        '[project]\nname = "verification-fixture"\nrequires-python = ">=3.15,<3.16"\n',
+        '[project]\nname = "verification-fixture"\nrequires-python = ">=3.14,<3.16"\n',
         encoding="utf-8",
     )
     (root / ".python-version").write_text("3.15\n", encoding="utf-8")
@@ -60,7 +60,7 @@ def test_failed_suite_preserves_unfiltered_result_and_committed_tree(
     assert record["verified_ancestors"] == [commit]
     assert record["command"] == [sys.executable, "-m", "pytest"]
     assert record["exit_status"] == 1
-    assert record["requires_python"] == ">=3.15,<3.16"
+    assert record["requires_python"] == ">=3.14,<3.16"
     assert record["preferred_python"] == "3.15"
     assert record["finished_at"] >= record["started_at"]
     log = Path(record["log"]).read_text(encoding="utf-8")
