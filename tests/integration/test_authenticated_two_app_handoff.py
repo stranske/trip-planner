@@ -67,9 +67,7 @@ def real_two_app(saved_portal_handoff, monkeypatch, tmp_path):
     origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
     monkeypatch.setenv("TPP_BASE_URL", origin)
     monkeypatch.setenv("TPP_PORTAL_BASE_URL", origin)
-    server = uvicorn.Server(
-        uvicorn.Config(producer_app, log_level="error", lifespan="off")
-    )
+    server = uvicorn.Server(uvicorn.Config(producer_app, log_level="error", lifespan="off"))
     thread = threading.Thread(target=lambda: server.run(sockets=[sock]), daemon=True)
     thread.start()
     deadline = time.monotonic() + 5
@@ -87,9 +85,7 @@ def real_two_app(saved_portal_handoff, monkeypatch, tmp_path):
         "cabin_class": "economy",
         "flight_duration_hours": "2.5",
     }
-    cookie, _ = create_session_for_user(
-        session, user=session.get(UserAccount, user.user_id)
-    )
+    cookie, _ = create_session_for_user(session, user=session.get(UserAccount, user.user_id))
     try:
         yield SimpleNamespace(
             trip_id=trip_id,
@@ -108,9 +104,7 @@ def real_two_app(saved_portal_handoff, monkeypatch, tmp_path):
         store.close()
 
 
-@pytest.mark.parametrize(
-    "action,decision", [("approve", "approved"), ("reject", "rejected")]
-)
+@pytest.mark.parametrize("action,decision", [("approve", "approved"), ("reject", "rejected")])
 def test_authenticated_real_two_app_approval_status_roundtrip(
     saved_portal_handoff, monkeypatch, tmp_path, action, decision
 ):
@@ -136,9 +130,7 @@ def _approval_status_roundtrip(two_app, action, decision):
         assert draft.receipt_binding.owner_subject == "issued-traveler-a"
         assert not store.list_manager_reviews()
         # The view capability is not submission authority.
-        assert (
-            traveler.post(f"/portal/review/{draft.draft_id}/submit").status_code == 401
-        )
+        assert traveler.post(f"/portal/review/{draft.draft_id}/submit").status_code == 401
         submitted = consumer.post(path + "/submit", json={})
         assert submitted.status_code == 200, submitted.text
         pending = consumer.post(path + "/status", json={})
@@ -165,10 +157,7 @@ def _approval_status_roundtrip(two_app, action, decision):
         assert observed["manager_submission_status"] == "decision_recorded"
         assert observed["manager_decision"] == decision
         assert observed["manager_decision_at"]
-        assert (
-            token not in final.text
-            and payload["fields"]["handoff_token"] not in final.text
-        )
+        assert token not in final.text and payload["fields"]["handoff_token"] not in final.text
         replay = restarted.post(path, json={})
         assert replay.status_code == 200, replay.text
         assert len(store.portal_drafts_by_id) == len(store.list_manager_reviews()) == 1
@@ -192,9 +181,7 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
             consumer.cookies.set(SESSION_COOKIE_NAME, two_app.cookie)
             prepared = consumer.post(path, json={"traveler_answers": two_app.answers})
             assert prepared.status_code == 200, prepared.text
-            review = traveler.post(
-                "/portal/handoff/receipt", data=prepared.json()["fields"]
-            )
+            review = traveler.post("/portal/handoff/receipt", data=prepared.json()["fields"])
             assert review.status_code == 200, review.text
             draft = next(iter(store.portal_drafts_by_id.values()))
             submitted = consumer.post(path + "/submit", json={})
@@ -210,9 +197,7 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
             assert manager_review is not None, "producer issued no manager review"
             assert manager_review.policy_result.status == "pass"
             assert not [
-                issue
-                for issue in manager_review.policy_result.issues
-                if issue.severity == "error"
+                issue for issue in manager_review.policy_result.issues if issue.severity == "error"
             ]
             assert state["proposal_id"] == proposal_id
             assert draft.receipt_binding.owner_subject == "issued-traveler-a"
@@ -233,15 +218,10 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
             assert final.status_code == 200, final.text
             reopened = final.json()["proposal_state"]
             assert reopened["proposal_id"] == proposal_id
-            assert (
-                reopened["portal_handoff"]["manager_submission_status"]
-                == "decision_recorded"
-            )
+            assert reopened["portal_handoff"]["manager_submission_status"] == "decision_recorded"
             assert reopened["portal_handoff"]["manager_decision"] == "approved"
             assert (
                 reopened["portal_handoff"]["source_snapshot_hash"]
                 == handoff["source_snapshot_hash"]
             )
-            assert (
-                len(store.portal_drafts_by_id) == len(store.list_manager_reviews()) == 1
-            )
+            assert len(store.portal_drafts_by_id) == len(store.list_manager_reviews()) == 1
