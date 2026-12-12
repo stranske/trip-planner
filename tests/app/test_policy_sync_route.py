@@ -35,6 +35,7 @@ from trip_planner.integrations.tpp import (
 )
 from trip_planner.itinerary.search import materialized_itinerary_scenario_id
 from trip_planner.persistence.db import get_session_factory, reset_database_state
+from trip_planner.persistence.models.policy import PersistedPolicyState
 from trip_planner.persistence.models.session import PersistedPlanningSessionState
 
 
@@ -1472,6 +1473,13 @@ def test_saved_standard_policy_reads_current_before_expiry_and_requires_refresh_
     trip_id = _business_trip(client)
     synced = client.post(f"/api/workspace/{trip_id}/policy/sync", json={})
     assert synced.status_code == 200, synced.text
+    policy_state_id = synced.json()["policy_state"]["policy_state_id"]
+    with get_session_factory()() as db_session:
+        stored = db_session.get(PersistedPolicyState, policy_state_id)
+        assert stored is not None
+        assert stored.sync_status == stored.freshness["status"] == "current"
+        stored_freshness = dict(stored.freshness)
+        stored_updated_at = stored.updated_at
 
     before_policy = client.get(f"/api/workspace/{trip_id}/policy")
     assert before_policy.status_code == 200, before_policy.text
@@ -1512,6 +1520,12 @@ def test_saved_standard_policy_reads_current_before_expiry_and_requires_refresh_
         "status": "stale",
         "fresh_until": "2026-02-16T11:58:00Z",
     }
+    with get_session_factory()() as db_session:
+        stored = db_session.get(PersistedPolicyState, policy_state_id)
+        assert stored is not None
+        assert stored.sync_status == "current"
+        assert stored.freshness == stored_freshness
+        assert stored.updated_at == stored_updated_at
 
 
 def test_weekly_review_require_a_policy_refresh_when_a_saved_business_trip_returns_after_expiry(
