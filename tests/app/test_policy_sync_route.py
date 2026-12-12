@@ -9,8 +9,10 @@ TPPRequestEnvelope.
 
 from __future__ import annotations
 
+import copy
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -26,7 +28,11 @@ from trip_planner.app.services.proposal import (
     _selected_scenario_row,
     _validate_persisted_scenario_id,
 )
-from trip_planner.integrations.tpp import TPPRequestEnvelope, TPPResponseEnvelope
+from trip_planner.integrations.tpp import (
+    TPPRequestEnvelope,
+    TPPResponseEnvelope,
+    TPPTransportError,
+)
 from trip_planner.itinerary.search import materialized_itinerary_scenario_id
 from trip_planner.persistence.db import get_session_factory, reset_database_state
 from trip_planner.persistence.models.session import PersistedPlanningSessionState
@@ -563,11 +569,12 @@ def _install_focused_live_tpp_transport(
         )
         if method == "GET" and path == "/api/planner/policy-snapshot":
             req = dict(json_payload.get("request") or {})
+            now = datetime.now(UTC)
             return {
                 "trip_id": req.get("trip_id", "trip-unknown"),
                 "freshness": "current",
-                "generated_at": "2026-11-20T12:00:00Z",
-                "expires_at": "2026-11-21T12:00:00Z",
+                "generated_at": now.isoformat().replace("+00:00", "Z"),
+                "expires_at": (now + timedelta(days=1)).isoformat().replace("+00:00", "Z"),
                 "invalidated_at": None,
                 "invalidation_reason": None,
                 "policy_status": "pass",
@@ -1428,3 +1435,275 @@ def test_supported_cli_entrypoint_records_native_two_app_gate_and_compatibility_
     failed_exit = verifier.main(["--live-tpp", "required", "--skip-frontend-smoke"])
     assert failed_exit == 1
     assert "bypassed native transition with caller-staged PUT" in capsys.readouterr().err
+
+
+def _load_standard_policy_fixture() -> dict[str, Any]:
+    fixture_path = (
+        Path(__file__).resolve().parents[1]
+        / "fixtures/integrations/tpp/policy/standard_policy_sync.json"
+    )
+    return json.loads(fixture_path.read_text(encoding="utf-8"))
+
+
+def test_saved_standard_policy_reads_current_before_expiry_and_requires_refresh_at_boundary(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import trip_planner.app.services.policy as policy_service
+
+    monkeypatch.setenv("TPP_ORGANIZATION_ID", "org-acme")
+    fixture = _load_standard_policy_fixture()
+    clock = [datetime(2026, 2, 16, 11, 57, 59, tzinfo=UTC)]
+    monkeypatch.setattr(policy_service, "_current_utc_time", lambda: clock[0])
+
+    def tpp_response(
+        request: TPPRequestEnvelope,
+        _response_payload: dict[str, Any] | None,
+        *,
+        trip_plan_payload: dict[str, Any],
+    ) -> TPPResponseEnvelope:
+        assert trip_plan_payload
+        response = copy.deepcopy(fixture["response"])
+        response["request_id"] = request.request_id
+        response["correlation_id"] = request.correlation_id.to_dict()
+        return TPPResponseEnvelope.from_dict(response)
+
+    monkeypatch.setattr(policy_service, "_resolve_policy_response", tpp_response)
+
+    trip_id = _business_trip(client)
+    synced = client.post(f"/api/workspace/{trip_id}/policy/sync", json={})
+    assert synced.status_code == 200, synced.text
+
+    before_policy = client.get(f"/api/workspace/{trip_id}/policy")
+    assert before_policy.status_code == 200, before_policy.text
+    before_payload = before_policy.json()
+    assert before_payload["policy_state"]["sync_status"] == "current"
+    assert before_payload["policy_state"]["freshness"]["status"] == "current"
+    assert before_payload["policy_state"]["freshness"]["fresh_until"] == "2026-02-16T11:58:00Z"
+    assert before_payload["summary"]["sync_status"] == "current"
+    assert before_payload["summary"]["is_stale"] is False
+    assert before_payload["policy_evaluation"]["status"] == "compliant"
+
+    before_workspace = client.get(f"/api/workspace/{trip_id}")
+    assert before_workspace.status_code == 200, before_workspace.text
+    assert before_workspace.json()["policy_state"]["freshness"] == {
+        "status": "current",
+        "fresh_until": "2026-02-16T11:58:00Z",
+    }
+
+    # Advance to the exact fresh_until boundary without changing the stored record.
+    clock[0] = datetime(2026, 2, 16, 11, 58, 0, tzinfo=UTC)
+
+    at_expiry_policy = client.get(f"/api/workspace/{trip_id}/policy")
+    assert at_expiry_policy.status_code == 200, at_expiry_policy.text
+    expired_payload = at_expiry_policy.json()
+    assert expired_payload["policy_state"]["sync_status"] == "stale"
+    assert expired_payload["policy_state"]["freshness"]["status"] == "stale"
+    assert expired_payload["summary"]["sync_status"] == "stale"
+    assert expired_payload["summary"]["is_stale"] is True
+    assert expired_payload["policy_evaluation"]["status"] == "non_compliant"
+    assert any(
+        reason["code"] == "stale_policy_snapshot" and reason["severity"] == "blocking"
+        for reason in expired_payload["policy_evaluation"]["failure_reasons"]
+    )
+
+    at_expiry_workspace = client.get(f"/api/workspace/{trip_id}")
+    assert at_expiry_workspace.status_code == 200, at_expiry_workspace.text
+    assert at_expiry_workspace.json()["policy_state"]["freshness"] == {
+        "status": "stale",
+        "fresh_until": "2026-02-16T11:58:00Z",
+    }
+
+
+def test_weekly_review_require_a_policy_refresh_when_a_saved_business_trip_returns_after_expiry(
+    client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import trip_planner.app.services.policy as policy_service
+    import trip_planner.app.services.proposal as proposal_service
+
+    monkeypatch.setenv("TPP_ORGANIZATION_ID", "org-acme")
+    fixture = _load_standard_policy_fixture()
+    clock = [datetime(2026, 2, 16, 11, 57, 59, tzinfo=UTC)]
+    monkeypatch.setattr(policy_service, "_current_utc_time", lambda: clock[0])
+
+    sync_mode: dict[str, Any] = {"mode": "initial"}
+    submitted_requests: list[TPPRequestEnvelope] = []
+
+    def fake_policy_response(
+        request: TPPRequestEnvelope,
+        _response_payload: dict[str, Any] | None,
+        *,
+        trip_plan_payload: dict[str, Any],
+    ) -> TPPResponseEnvelope:
+        assert trip_plan_payload
+        mode = sync_mode["mode"]
+        if mode == "timeout":
+            raise TPPTransportError(
+                "TPP policy snapshot timed out.",
+                error_code="timeout",
+                status_code=504,
+                retryable=True,
+            )
+        if mode == "unavailable":
+            raise TPPTransportError(
+                "TPP policy service is unavailable.",
+                error_code="connection_error",
+                status_code=503,
+                retryable=True,
+            )
+        response = copy.deepcopy(fixture["response"])
+        response["request_id"] = request.request_id
+        response["correlation_id"] = request.correlation_id.to_dict()
+        if mode == "refreshed":
+            response["result_payload"]["constraint_set"]["policy_version"] = "2026.02-refreshed"
+            response["result_payload"]["freshness"] = {
+                "snapshot_version": "snapshot-2026-02-16-b",
+                "captured_at": "2026-02-16T11:58:00Z",
+                "fresh_until": "2026-02-17T11:58:00Z",
+                "status": "current",
+            }
+        return TPPResponseEnvelope.from_dict(response)
+
+    def fake_submission_response(
+        request: TPPRequestEnvelope,
+        _response_payload: dict[str, Any] | None,
+        *,
+        proposal_version: str,
+        trip_record: Any,
+        user: Any,
+        proposal: Any,
+        trip_prices: Any = None,
+    ) -> TPPResponseEnvelope:
+        del proposal_version, trip_record, user, proposal, trip_prices
+        submitted_requests.append(request)
+        return TPPResponseEnvelope.from_dict(
+            {
+                "operation": "submit_proposal",
+                "request_id": request.request_id,
+                "correlation_id": request.correlation_id.to_dict(),
+                "transport_pattern": "deferred",
+                "execution_status": {
+                    "state": "deferred",
+                    "terminal": False,
+                    "summary": "Proposal queued for evaluation",
+                    "updated_at": "2026-02-16T11:58:05Z",
+                },
+                "result_payload": {
+                    "execution_id": "exec-refreshed-001",
+                    "queue_state": "waiting_for_policy_engine",
+                    "trip_id": request.trip_id,
+                    "proposal_id": request.proposal_id,
+                },
+                "received_at": "2026-02-16T11:58:05Z",
+            }
+        )
+
+    monkeypatch.setattr(policy_service, "_resolve_policy_response", fake_policy_response)
+    monkeypatch.setattr(proposal_service, "_resolve_submission_response", fake_submission_response)
+
+    trip_id = _business_trip(client)
+    priced = client.put(
+        f"/api/workspace/{trip_id}/prices",
+        json={
+            "component": "transport",
+            "amount": 620.0,
+            "lowest_amount": 620.0,
+            "currency": "USD",
+            "note": "Entered fare for policy expiry lifecycle check",
+            "evidence_attested": True,
+            "cabin_class": "economy",
+            "flight_hours": 2.5,
+        },
+    )
+    assert priced.status_code == 200, priced.text
+
+    initial_sync = client.post(f"/api/workspace/{trip_id}/policy/sync", json={})
+    assert initial_sync.status_code == 200, initial_sync.text
+    assert initial_sync.json()["summary"]["sync_status"] == "current"
+    assert initial_sync.json()["summary"]["is_stale"] is False
+    assert initial_sync.json()["policy_evaluation"]["status"] == "compliant"
+
+    # Before expiry, the stored fixture reads current.
+    before_workspace = client.get(f"/api/workspace/{trip_id}")
+    assert before_workspace.status_code == 200, before_workspace.text
+    assert before_workspace.json()["policy_state"]["freshness"]["status"] == "current"
+
+    # At the expiry boundary, the same stored fixture requires refresh and blocks submission.
+    clock[0] = datetime(2026, 2, 16, 11, 58, 0, tzinfo=UTC)
+
+    expired_policy = client.get(f"/api/workspace/{trip_id}/policy")
+    assert expired_policy.status_code == 200, expired_policy.text
+    assert expired_policy.json()["summary"]["sync_status"] == "stale"
+    assert expired_policy.json()["summary"]["is_stale"] is True
+    assert expired_policy.json()["policy_evaluation"]["status"] == "non_compliant"
+    assert any(
+        reason["code"] == "stale_policy_snapshot"
+        for reason in expired_policy.json()["policy_evaluation"]["failure_reasons"]
+    )
+
+    expired_workspace = client.get(f"/api/workspace/{trip_id}")
+    assert expired_workspace.status_code == 200, expired_workspace.text
+    assert expired_workspace.json()["policy_state"]["freshness"]["status"] == "stale"
+
+    blocked_without_refresh = client.post(f"/api/workspace/{trip_id}/proposal/submit", json={})
+    assert blocked_without_refresh.status_code == 409, blocked_without_refresh.text
+    assert "refresh" in blocked_without_refresh.json()["detail"].lower()
+    assert submitted_requests == []
+
+    # Failed refresh (timeout -> stored_policy_fallback) keeps old data advisory and blocks submit.
+    sync_mode["mode"] = "timeout"
+    fallback_sync = client.post(f"/api/workspace/{trip_id}/policy/sync", json={})
+    assert fallback_sync.status_code == 200, fallback_sync.text
+    fallback_payload = fallback_sync.json()
+    assert fallback_payload["summary"]["status"] == "stored_policy_fallback"
+    assert fallback_payload["summary"]["sync_status"] == "stale"
+    assert fallback_payload["summary"]["is_stale"] is True
+    assert fallback_payload["policy_state"]["policy_id"] == "policy-standard-2026-02"
+    assert fallback_payload["policy_state"]["constraint_set"]["required_booking_channels"] == [
+        "Navan",
+        "Concur",
+    ]
+    assert fallback_payload["policy_evaluation"]["status"] == "non_compliant"
+
+    blocked_after_timeout = client.post(f"/api/workspace/{trip_id}/proposal/submit", json={})
+    assert blocked_after_timeout.status_code == 409, blocked_after_timeout.text
+    assert submitted_requests == []
+
+    # Failed refresh (hard transport outage) also preserves advisory data and blocks submit.
+    sync_mode["mode"] = "unavailable"
+    failed_sync = client.post(f"/api/workspace/{trip_id}/policy/sync", json={})
+    assert failed_sync.status_code == 503, failed_sync.text
+    advisory_read = client.get(f"/api/workspace/{trip_id}/policy")
+    assert advisory_read.status_code == 200, advisory_read.text
+    assert advisory_read.json()["policy_state"]["policy_id"] == "policy-standard-2026-02"
+    assert advisory_read.json()["summary"]["is_stale"] is True
+
+    blocked_after_outage = client.post(f"/api/workspace/{trip_id}/proposal/submit", json={})
+    assert blocked_after_outage.status_code == 409, blocked_after_outage.text
+    assert submitted_requests == []
+
+    # Successful refresh restores the normal business submission path.
+    sync_mode["mode"] = "refreshed"
+    refreshed_sync = client.post(f"/api/workspace/{trip_id}/policy/sync", json={})
+    assert refreshed_sync.status_code == 200, refreshed_sync.text
+    refreshed_payload = refreshed_sync.json()
+    assert refreshed_payload["policy_state"]["policy_version"] == "2026.02-refreshed"
+    assert refreshed_payload["policy_state"]["sync_status"] == "current"
+    assert refreshed_payload["policy_state"]["freshness"]["status"] == "current"
+    assert refreshed_payload["summary"]["sync_status"] == "current"
+    assert refreshed_payload["summary"]["is_stale"] is False
+    assert refreshed_payload["policy_evaluation"]["status"] == "compliant"
+
+    restored_workspace = client.get(f"/api/workspace/{trip_id}")
+    assert restored_workspace.status_code == 200, restored_workspace.text
+    assert restored_workspace.json()["policy_state"]["freshness"] == {
+        "status": "current",
+        "fresh_until": "2026-02-17T11:58:00Z",
+    }
+
+    submitted = client.post(f"/api/workspace/{trip_id}/proposal/submit", json={})
+    assert submitted.status_code == 200, submitted.text
+    proposal_state = submitted.json()["proposal_state"]
+    assert proposal_state["organization_id"] == "org-acme"
+    assert proposal_state["execution_id"] == "exec-refreshed-001"
+    assert proposal_state["proposal"]["cost_summary"]["total_estimated_cost"] == 620.0
+    assert len(submitted_requests) == 1

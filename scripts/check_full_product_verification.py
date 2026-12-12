@@ -19,7 +19,7 @@ import time
 from collections.abc import Iterator, Mapping
 from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 from urllib import request as urllib_request
@@ -2405,6 +2405,10 @@ def _import_probe_policy(
     restrictive: bool = False,
 ) -> dict[str, Any]:
     response = copy.deepcopy(_fixture("policy", "standard_policy_sync.json")["response"])
+    now = datetime.now(UTC)
+    freshness = response["result_payload"]["freshness"]
+    freshness["captured_at"] = now.isoformat().replace("+00:00", "Z")
+    freshness["fresh_until"] = (now + timedelta(days=1)).isoformat().replace("+00:00", "Z")
     rules = response["result_payload"]["constraint_set"]
     if restrictive:
         rules["airfare_rules"]["max_cabin"] = "economy"

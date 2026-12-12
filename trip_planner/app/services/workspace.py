@@ -1684,6 +1684,15 @@ def _public_workspace_policy_state(policy_state: Any) -> dict[str, Any] | None:
         public_state["constraint_set"] = constraint_set
     if organization_context:
         public_state["organization_context"] = organization_context
+    freshness = policy_state.get("freshness")
+    if isinstance(freshness, dict):
+        public_freshness = {
+            key: freshness[key]
+            for key in ("status", "fresh_until", "invalidated_at")
+            if freshness.get(key) is not None
+        }
+        if public_freshness:
+            public_state["freshness"] = public_freshness
     notes = policy_state.get("notes")
     if isinstance(notes, list) and notes:
         public_state["notes"] = list(notes)

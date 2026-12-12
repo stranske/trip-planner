@@ -21,6 +21,7 @@ from trip_planner.app.services.policy import WorkspacePolicyNotFoundError
 from trip_planner.app.services.portal_receipt import refresh_workspace_portal_receipt
 from trip_planner.app.services.proposal import (
     WorkspacePolicyMissingForSubmissionError,
+    WorkspacePolicyStaleForSubmissionError,
     WorkspaceProposalHandoffNotReadyError,
     WorkspaceProposalHandoffStaleError,
     WorkspaceProposalNotFoundError,
@@ -433,6 +434,12 @@ def submit_workspace_proposal(
             error,
             status_code=400,
             message="Sync this trip's travel policy before submitting for approval.",
+        ) from error
+    except WorkspacePolicyStaleForSubmissionError as error:
+        raise public_http_error(
+            error,
+            status_code=409,
+            message="Refresh this trip's travel policy before submitting for approval.",
         ) from error
     except WorkspaceProposalUnpricedError as error:
         # Names what is missing and where to supply it; carries no user data.

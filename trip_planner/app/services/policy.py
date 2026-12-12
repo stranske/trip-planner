@@ -45,6 +45,10 @@ class PersistedPolicyStateValidationError(ValueError):
     """Raised when stored policy JSON can no longer satisfy the policy contract."""
 
 
+def _current_utc_time() -> datetime:
+    return datetime.now(UTC)
+
+
 def _isoformat(value: datetime) -> str:
     return value.astimezone(UTC).isoformat().replace("+00:00", "Z")
 
@@ -152,15 +156,38 @@ def _resolve_policy_response(
     return HTTPTPPIntegrationClient().fetch_policy_constraints(live_request)
 
 
-def _is_effectively_stale(imported: PolicyConstraintImport) -> bool:
-    return imported.freshness.status != "current" or imported.freshness.invalidated_at is not None
+def _is_effectively_stale(
+    imported: PolicyConstraintImport,
+    *,
+    reference_time: str | datetime | None = None,
+) -> bool:
+    ref = _current_utc_time() if reference_time is None else reference_time
+    return imported.is_stale(ref)
 
 
-def _summarize_policy_import(imported: PolicyConstraintImport) -> dict[str, Any]:
+def _effective_sync_status(
+    imported: PolicyConstraintImport,
+    *,
+    reference_time: str | datetime | None = None,
+) -> str:
+    if imported.freshness.status == "invalidated" or imported.freshness.invalidated_at is not None:
+        return "invalidated"
+    if _is_effectively_stale(imported, reference_time=reference_time):
+        return "stale"
+    return imported.freshness.status
+
+
+def _summarize_policy_import(
+    imported: PolicyConstraintImport,
+    *,
+    reference_time: str | datetime | None = None,
+) -> dict[str, Any]:
     constraint_set = imported.constraint_set
     org = imported.organization_context
     freshness = imported.freshness
-    stale = _is_effectively_stale(imported)
+    ref = _current_utc_time() if reference_time is None else reference_time
+    stale = _is_effectively_stale(imported, reference_time=ref)
+    effective_status = _effective_sync_status(imported, reference_time=ref)
     return {
         "policy_id": constraint_set.policy_id,
         "organization_id": constraint_set.organization_id,
@@ -170,7 +197,7 @@ def _summarize_policy_import(imported: PolicyConstraintImport) -> dict[str, Any]
         "compatible_with_planner_cache": org.compatible_with_planner_cache,
         "booking_requirements": [requirement.to_dict() for requirement in org.booking_requirements],
         "blocking_issues": [requirement.to_dict() for requirement in org.blocking_issues],
-        "sync_status": freshness.status,
+        "sync_status": effective_status,
         "is_stale": stale,
         "required_booking_channels": list(constraint_set.required_booking_channels),
         "approval_triggers": list(org.approval_triggers),
@@ -240,7 +267,10 @@ def _proposal_from_import(
 def _policy_evaluation_from_import(
     record: PersistedTrip,
     imported: PolicyConstraintImport,
+    *,
+    reference_time: str | datetime | None = None,
 ) -> PolicyEvaluationResult:
+    stale = _is_effectively_stale(imported, reference_time=reference_time)
     approval_requirements = [
         ApprovalRequirement(role="manager", reason=f"Review trigger: {trigger}", mandatory=True)
         for trigger in imported.organization_context.approval_triggers
@@ -300,7 +330,7 @@ def _policy_evaluation_from_import(
             notes.append(
                 "TPP reported blocking policy issues while preserving the upstream pass verdict."
             )
-    elif _is_effectively_stale(imported):
+    elif stale:
         status = "non_compliant"
         compliance_score = 0.35
         failure_reasons.append(
@@ -357,7 +387,7 @@ def _policy_evaluation_from_import(
         preferred_alternatives=[],
         exception_guidance=(
             ["Refresh the policy import before preparing a final approval packet."]
-            if _is_effectively_stale(imported)
+            if stale
             else [
                 "Use the stored constraint set as planning guidance until proposal submission is wired."
             ]
@@ -505,7 +535,15 @@ def _normalize_freshness_payload(record: PersistedPolicyState) -> dict[str, Any]
     }
 
 
-def _serialize_policy_state(record: PersistedPolicyState) -> dict[str, Any]:
+def _serialize_policy_state(
+    record: PersistedPolicyState,
+    *,
+    effective_sync_status: str | None = None,
+) -> dict[str, Any]:
+    freshness = _normalize_freshness_payload(record)
+    sync_status = effective_sync_status or record.sync_status
+    if effective_sync_status is not None:
+        freshness["status"] = effective_sync_status
     return {
         "policy_state_id": record.policy_state_id,
         "trip_id": record.trip_id,
@@ -516,11 +554,11 @@ def _serialize_policy_state(record: PersistedPolicyState) -> dict[str, Any]:
         "policy_id": record.policy_id,
         "organization_id": record.organization_id,
         "policy_version": record.policy_version,
-        "sync_status": record.sync_status,
+        "sync_status": sync_status,
         "imported_at": record.imported_at,
         "constraint_set": _normalize_constraint_set_payload(record),
         "organization_context": _normalize_organization_context_payload(record),
-        "freshness": _normalize_freshness_payload(record),
+        "freshness": freshness,
         "raw_payload": _normalize_json_object(record.raw_payload),
         "tags": list(record.tags),
         "notes": list(record.notes),
@@ -531,7 +569,9 @@ def _build_workspace_policy_payload(
     *,
     trip_record: PersistedTrip,
     policy_record: PersistedPolicyState,
+    reference_time: str | datetime | None = None,
 ) -> dict[str, Any]:
+    ref = _current_utc_time() if reference_time is None else reference_time
     try:
         imported = PolicyConstraintImport(
             constraint_set=PolicyConstraintSet(**_normalize_constraint_set_payload(policy_record)),
@@ -549,13 +589,21 @@ def _build_workspace_policy_payload(
             policy_record=policy_record,
             error=PersistedPolicyStateValidationError(str(error)),
         )
+    effective_status = _effective_sync_status(imported, reference_time=ref)
     proposal = _proposal_from_import(trip_record, imported)
-    policy_evaluation = _policy_evaluation_from_import(trip_record, imported)
+    policy_evaluation = _policy_evaluation_from_import(
+        trip_record,
+        imported,
+        reference_time=ref,
+    )
     return {
-        "policy_state": _serialize_policy_state(policy_record),
+        "policy_state": _serialize_policy_state(
+            policy_record,
+            effective_sync_status=effective_status,
+        ),
         "proposal": proposal.to_dict(),
         "policy_evaluation": policy_evaluation.to_dict(),
-        "summary": _summarize_policy_import(imported),
+        "summary": _summarize_policy_import(imported, reference_time=ref),
     }
 
 
@@ -698,7 +746,7 @@ def build_policy_sync_request(
         organization_id=organization_id,
         trip_id=record.trip_id,
         proposal_id=None,
-        submitted_at=datetime.now(UTC).isoformat(),
+        submitted_at=_current_utc_time().isoformat(),
         metadata={"source": "workspace_policy_sync"},
     ).to_dict()
 
@@ -817,7 +865,8 @@ def import_workspace_policy_constraints(
             ),
         }
         return preserved
-    imported_at = _isoformat(datetime.now(UTC))
+    now = _current_utc_time()
+    imported_at = _isoformat(now)
     policy_state_id = (
         existing.policy_state_id if existing is not None else f"policy-state:{trip_id}"
     )
@@ -871,10 +920,11 @@ def import_workspace_policy_constraints(
         db_session.add(record)
 
     trip_record.policy_state_id = policy_state_id
-    trip_record.updated_at = datetime.now(UTC)
+    trip_record.updated_at = now
     db_session.commit()
     db_session.refresh(record)
     return _build_workspace_policy_payload(
         trip_record=trip_record,
         policy_record=record,
+        reference_time=now,
     )

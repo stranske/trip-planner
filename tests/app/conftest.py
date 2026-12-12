@@ -6,8 +6,10 @@ fixture. It lets a test create a real submission and verdict record without a li
 policy service.
 """
 
+import copy
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -53,9 +55,13 @@ def tpp_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Test
     )
 
     def policy_response(request: Any, _response_payload: Any, *, trip_plan_payload: Any) -> Any:
-        response = fixture["response"].copy()
+        now = datetime.now(UTC)
+        response = copy.deepcopy(fixture["response"])
         response["request_id"] = request.request_id
         response["correlation_id"] = request.correlation_id.to_dict()
+        freshness = response["result_payload"]["freshness"]
+        freshness["captured_at"] = now.isoformat().replace("+00:00", "Z")
+        freshness["fresh_until"] = (now + timedelta(days=1)).isoformat().replace("+00:00", "Z")
         return TPPResponseEnvelope.from_dict(response)
 
     monkeypatch.setattr(policy_service, "_resolve_policy_response", policy_response)

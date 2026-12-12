@@ -1,6 +1,7 @@
 import json
 import os
 import subprocess
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -714,11 +715,12 @@ def _install_live_tpp_transport_stub(monkeypatch) -> list[tuple[str, str]]:
         calls.append((method, path))
         if method == "GET" and path == "/api/planner/policy-snapshot":
             req = dict(json_payload.get("request") or {})
+            now = datetime.now(UTC)
             return {
                 "trip_id": req.get("trip_id", "trip-unknown"),
                 "freshness": "current",
-                "generated_at": "2026-11-27T00:00:00Z",
-                "expires_at": "2026-11-28T00:00:00Z",
+                "generated_at": now.isoformat().replace("+00:00", "Z"),
+                "expires_at": (now + timedelta(days=1)).isoformat().replace("+00:00", "Z"),
                 "invalidated_at": None,
                 "invalidation_reason": None,
                 "policy_status": "pass",
