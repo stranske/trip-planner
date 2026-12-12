@@ -1,0 +1,39 @@
+{
+  "artifact": "https://github.com/stranske/trip-planner/actions/runs/49004625554/artifacts/291045678",
+  "command": "python scripts/check_full_product_verification.py --live-tpp=required",
+  "consumer_sha": "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c",
+  "environment": "GitHub Actions ubuntu-latest runner, CPython 3.14.0; trip-planner in-process TestClient with temporary file SQLite; pinned Travel-Plan-Permission auto-started as a local subprocess on 127.0.0.1 loopback HTTP with a static CI access token (TPP_OIDC_PROVIDER=google, no real OIDC); planner forced to deterministic fallback (no managed LLM call); Maps provider unconfigured (fallback map); local fixture envelopes enabled; not hosted and not in an approved deployment perimeter",
+  "layer": "configured_full_product",
+  "observations_outside_claim": [
+    {
+      "name": "map-provider",
+      "status": "SKIPPED"
+    }
+  ],
+  "observed_result": {
+    "exit_code": 0,
+    "required_checks": [
+      {
+        "name": "frontend-runtime-smoke",
+        "status": "PASS"
+      },
+      {
+        "name": "local-leisure-journey",
+        "status": "PASS"
+      },
+      {
+        "name": "local-business-journey",
+        "status": "PASS"
+      },
+      {
+        "name": "live-tpp",
+        "status": "PASS"
+      }
+    ],
+    "skipped": 0,
+    "status": "PASS",
+    "summary": "Required checks: frontend-runtime-smoke=PASS, local-leisure-journey=PASS, local-business-journey=PASS, live-tpp=PASS"
+  },
+  "producer_sha": "d74324624ca411369b277e48e0df30b952e0a206",
+  "run": "https://github.com/stranske/trip-planner/actions/runs/49004625554"
+}

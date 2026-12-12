@@ -1,0 +1,13 @@
+{
+  "runs": [
+    {
+      "run_id": 48000000001,
+      "event": "push",
+      "branch": "main",
+      "consumer_sha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+      "producer_sha": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      "run_url": "https://github.com/stranske/trip-planner/actions/runs/48000000001",
+      "receipts_dir": "tests/fixtures/section15_exact_pair/current/receipts"
+    }
+  ]
+}
