@@ -2,7 +2,7 @@
 
 Regression for stranske/trip-planner#2132 and #2138: Maint 68 sync overwrote
 participant tuning and pinned `emit-reference-run` to Python 3.14 while
-pyproject.toml requires >=3.14,<3.16, so guarded `pip install -e .` failed.
+pyproject.toml then required >=3.15,<3.16, so guarded `pip install -e .` failed.
 """
 
 from __future__ import annotations
