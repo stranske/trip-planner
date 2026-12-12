@@ -815,8 +815,7 @@ def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_review
         repo_root=root,
         workflow_path=workflow_path,
         coverage_map_path=coverage_path,
-        retained_runs_path=root
-        / "tests/fixtures/section15_exact_pair/current/retained_runs.json",
+        retained_runs_path=root / "tests/fixtures/section15_exact_pair/current/retained_runs.json",
         consumer_sha=consumer,
     )
     assert coverage_path.read_text(encoding="utf-8") == coverage_before

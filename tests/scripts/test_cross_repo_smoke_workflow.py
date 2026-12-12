@@ -734,6 +734,5 @@ def test_weekly_review_report_offline_retained_runs(
     assert report["selection_status"] == expected_status
     if expected_status == "current":
         assert all(
-            report["observed_layers"][layer]["passing"]
-            for layer in receipts.SMOKE_OBSERVED_LAYERS
+            report["observed_layers"][layer]["passing"] for layer in receipts.SMOKE_OBSERVED_LAYERS
         )

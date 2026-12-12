@@ -363,9 +363,11 @@ def _observed_layer_from_receipt(
         "artifact": receipt.get("artifact"),
         "command": receipt.get("command"),
         "observed_result": observed if isinstance(observed, dict) else None,
-        "observations_outside_claim": receipt.get("observations_outside_claim")
-        if isinstance(receipt.get("observations_outside_claim"), list)
-        else [],
+        "observations_outside_claim": (
+            receipt.get("observations_outside_claim")
+            if isinstance(receipt.get("observations_outside_claim"), list)
+            else []
+        ),
         "validation_errors": reasons,
     }
     if isinstance(observed, dict) and observed.get("status") == "PASS":
@@ -473,9 +475,7 @@ def weekly_review_report(
 
     if layer_errors or not all(layers[layer].get("passing") for layer in SMOKE_OBSERVED_LAYERS):
         report["selection_status"] = "unavailable"
-        report["unavailable_reason"] = (
-            "retained receipts missing or not passing for the exact pair"
-        )
+        report["unavailable_reason"] = "retained receipts missing or not passing for the exact pair"
     else:
         report["selection_status"] = "current"
     report["observed_layers"] = layers
