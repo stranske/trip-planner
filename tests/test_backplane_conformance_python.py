@@ -2,7 +2,7 @@
 
 Regression for stranske/trip-planner#2132 and #2138: Maint 68 sync overwrote
 participant tuning and pinned `emit-reference-run` to Python 3.14 while
-pyproject.toml requires >=3.15,<3.16, so guarded `pip install -e .` failed.
+pyproject.toml then required >=3.15,<3.16, so guarded `pip install -e .` failed.
 """
 
 from __future__ import annotations
@@ -96,18 +96,18 @@ def test_emit_reference_run_python_satisfies_requires_python() -> None:
 
 def test_setup_python_literal_precedes_version_file() -> None:
     pin = _version_from_setup_python_inputs(
-        {"python-version": "3.14", "python-version-file": ".python-version"},
+        {"python-version": "3.13", "python-version-file": ".python-version"},
         root=ROOT,
     )
-    assert pin == (3, 14)
+    assert pin == (3, 13)
     with pytest.raises(AssertionError):
         _assert_pin_satisfies_requires_python(pin, _requires_python_spec())
 
 
 def test_version_file_effective_version_is_last_line(tmp_path: Path) -> None:
     version_file = tmp_path / ".python-version"
-    version_file.write_text("3.15.0\n3.14\n", encoding="utf-8")
-    assert _effective_version_from_file(version_file) == (3, 14)
+    version_file.write_text("3.15.0\n3.13\n", encoding="utf-8")
+    assert _effective_version_from_file(version_file) == (3, 13)
     with pytest.raises(AssertionError):
         _assert_pin_satisfies_requires_python(
             _effective_version_from_file(version_file), _requires_python_spec()

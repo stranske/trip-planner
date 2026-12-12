@@ -1,4 +1,8 @@
-"""The supported Python floor is 3.15 (requires-python pins the 3.15.x line)."""
+"""The supported Python lines are 3.14 and 3.15 (owner decision 2026-12-10).
+
+Production runs 3.15 (render.yaml); 3.14 stays installable because the hosted agent runners install it.
+The floor was 3.13 (owner decision 2026-10-28); the code now uses 3.14 syntax (unparenthesised
+`except A, B:`), so 3.13 cannot run it. Renovate PR #2092 had narrowed this to 3.15 only."""
 
 import re
 import tomllib
@@ -7,9 +11,9 @@ from pathlib import Path
 import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
-FLOOR = (3, 15)
+FLOOR = (3, 14)
 NEWEST = (3, 15)
-REQUIRES = re.compile(r">=3\.15(?:,<(?P<upper>3\.\d+|4(?:\.0)?))?")
+REQUIRES = re.compile(r">=3\.14(?:,<(?P<upper>3\.\d+|4(?:\.0)?))?")
 CLASSIFIER = re.compile(r"Programming Language :: Python :: (3\.\d+)")
 
 
@@ -30,7 +34,7 @@ def _config(path: Path) -> dict:
 def _assert_requires_python(project: dict) -> None:
     spec = project.get("requires-python", "").replace(" ", "")
     match = REQUIRES.fullmatch(spec)
-    assert match, f"requires-python must be >=3.15 with an optional upper bound, got {spec!r}"
+    assert match, f"requires-python must be >=3.14 with an optional upper bound, got {spec!r}"
     upper = match.group("upper")
     if upper and upper.startswith("3."):
         assert _version(upper) > NEWEST, f"upper bound {upper} excludes Python 3.15"
@@ -41,8 +45,8 @@ def _assert_classifiers(project: dict) -> None:
     matches = (CLASSIFIER.fullmatch(c) for c in project.get("classifiers", []))
     versions = {m.group(1) for m in matches if m}
     if versions:
-        assert {"3.15"} <= versions, f"classifiers must include 3.15: {versions}"
-        assert all(_version(v) >= FLOOR for v in versions), f"classifier below 3.15: {versions}"
+        assert {"3.14", "3.15"} <= versions, f"classifiers must include 3.14 and 3.15: {versions}"
+        assert all(_version(v) >= FLOOR for v in versions), f"classifier below 3.14: {versions}"
 
 
 def _assert_tool_targets(tool: dict) -> None:
@@ -56,10 +60,10 @@ def _assert_tool_targets(tool: dict) -> None:
         targets["mypy"] = [tool["mypy"]["python_version"]]
     for name, values in targets.items():
         assert values, f"{name} target list is empty"
-        assert all(_version(v) >= FLOOR for v in values), f"{name} targets below 3.15: {values}"
+        assert all(_version(v) >= FLOOR for v in values), f"{name} targets below 3.14: {values}"
 
 
-def test_python_floor_is_3_15() -> None:
+def test_python_floor_is_3_14() -> None:
     for path in PYPROJECTS:
         config = _config(path)
         project = config.get("project", {})
@@ -72,11 +76,11 @@ def test_python_floor_is_3_15() -> None:
 @pytest.mark.parametrize(
     "spec,accepted",
     [
-        (">=3.15", True),
-        (">=3.15,<3.16", True),
-        (">=3.15,<4", True),
-        (">=3.15,<3.15", False),
-        (">=3.14", False),
+        (">=3.14", True),
+        (">=3.14,<3.16", True),
+        (">=3.14,<3.15", False),
+        (">=3.14,<4", True),
+        (">=3.15,<3.16", False),
         (">=3.13,<3.16", False),
     ],
 )
@@ -91,11 +95,15 @@ def test_requires_python_bounds(spec: str, accepted: bool) -> None:
 @pytest.mark.parametrize(
     "classifiers,accepted",
     [
-        (["Programming Language :: Python :: 3.15"], True),
+        (
+            ["Programming Language :: Python :: 3.14", "Programming Language :: Python :: 3.15"],
+            True,
+        ),
         ([], True),
-        (["Programming Language :: Python :: 3.14"], False),
+        (["Programming Language :: Python :: 3.15"], False),
         (
             [
+                "Programming Language :: Python :: 3.13",
                 "Programming Language :: Python :: 3.14",
                 "Programming Language :: Python :: 3.15",
             ],
@@ -115,14 +123,14 @@ def test_classifier_checks(classifiers: list[str], accepted: bool) -> None:
     "tool,accepted",
     [
         (
-            {"ruff": {"target-version": "py315"}, "black": {"target-version": ["py315"]}},
+            {"ruff": {"target-version": "py314"}, "black": {"target-version": ["py314", "py315"]}},
             True,
         ),
         ({"mypy": {"python_version": "3.15"}}, True),
-        ({"ruff": {"target-version": "py314"}}, False),
-        ({"black": {"target-version": ["py314", "py315"]}}, False),
+        ({"ruff": {"target-version": "py313"}}, False),
+        ({"black": {"target-version": ["py313", "py314"]}}, False),
         ({"black": {"target-version": []}}, False),
-        ({"mypy": {"python_version": "3.14"}}, False),
+        ({"mypy": {"python_version": "3.13"}}, False),
     ],
 )
 def test_tool_target_checks(tool: dict, accepted: bool) -> None:

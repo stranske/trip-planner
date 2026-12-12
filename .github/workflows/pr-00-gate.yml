@@ -126,7 +126,7 @@ jobs:
     uses: stranske/Workflows/.github/workflows/reusable-10-ci-python.yml@main
     with:
       primary-python-version: '3.15'
-      python-versions: '["3.15"]'
+      python-versions: '["3.14", "3.15"]'
       # Keep in lockstep with ci.yml: the Gate is the branch-protection-enforced
       # check, so its product/runtime coverage floor must match the owner-approved
       # #1262 follow-up target. See docs/CI_SYSTEM_GUIDE.md.

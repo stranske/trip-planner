@@ -66,7 +66,7 @@ def test_workflow_python_pins_follow_standard() -> None:
     assert not offenders, f"Python 3.12 runtime pins remain: {offenders}"
     for filename, job in (("ci.yml", "python"), ("pr-00-gate.yml", "python-ci")):
         config = workflows[filename]["jobs"][job]
-        assert json.loads(config["with"]["python-versions"]) == ["3.15"]
+        assert json.loads(config["with"]["python-versions"]) == ["3.14", "3.15"]
         assert config["with"]["primary-python-version"] == "3.15"
         assert not config.get("continue-on-error", False)
 
@@ -171,7 +171,7 @@ def test_gate_workflow_exposes_python_315_and_cross_repo_smoke_jobs() -> None:
     python_ci = gate["jobs"]["python-ci"]
     assert python_ci["uses"].endswith("reusable-10-ci-python.yml@main")
     assert python_ci["with"]["primary-python-version"] == "3.15"
-    assert json.loads(python_ci["with"]["python-versions"]) == ["3.15"]
+    assert json.loads(python_ci["with"]["python-versions"]) == ["3.14", "3.15"]
     cross_repo = gate["jobs"]["cross-repo-smoke"]
     assert cross_repo["uses"] == "./.github/workflows/cross-repo-smoke.yml"
     smoke = yaml.safe_load((WORKFLOWS / "cross-repo-smoke.yml").read_text(encoding="utf-8"))
