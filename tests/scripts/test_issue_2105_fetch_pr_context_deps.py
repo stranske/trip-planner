@@ -3,6 +3,8 @@
 Agents 80 calls the Workflows-hosted reusable-pr-context workflow, which runs this
 repository's setup-api-client action before github-script loads pr-context-graphql.js.
 The Octokit-only install path must also materialize minimatch from package-lock.json.
+Each test that runs ``npm ci`` uses an isolated ``tmp_path`` copy so pytest-xdist workers
+do not race on ``.github/scripts`` (#2154).
 """
 
 from __future__ import annotations
