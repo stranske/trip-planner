@@ -724,7 +724,7 @@ _RECEIPT_RUN = "https://github.com/stranske/trip-planner/actions/runs/123"
     ],
 )
 def test_emitted_section15_receipts_round_trip_through_claim_validator(
-    tmp_path: Path, case: str
+    tmp_path: Path, case: str, compliant_handoff_junit
 ) -> None:
     """Receipts from the real producers pass only when the observed run supports them."""
     from scripts import build_section15_receipt as builder
@@ -746,8 +746,7 @@ def test_emitted_section15_receipts_round_trip_through_claim_validator(
         failure=verifier.VerificationFailure("live journey failed") if case == "failure" else None,
     )
     (tmp_path / "result.json").write_text(json.dumps(result), encoding="utf-8")
-    junit = tmp_path / "junit.xml"
-    junit.write_text('<testsuite tests="3" failures="0" errors="0" skipped="0"/>', encoding="utf-8")
+    junit = compliant_handoff_junit(consumer, producer)
     run_id = "999" if case == "other-run-artifact" else "123"
     receipt = builder.build_receipt(
         layer=layer,
