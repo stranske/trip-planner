@@ -243,10 +243,10 @@ def test_npm_ci_tests_isolate_from_shared_scripts_dir(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Regression guard for trip-planner#2154: concurrent npm ci tests must not share SCRIPTS_DIR."""
+    """Reject shared npm install directories before npm can modify them."""
     real_run = subprocess.run
     shared_scripts_dir = SCRIPTS_DIR.resolve()
-    npm_cwds: list[Path] = []
+    npm_cwds: set[Path] = set()
     lock = threading.Lock()
 
     def recording_run(*popenargs: Any, **kwargs: Any) -> Any:
@@ -260,7 +260,8 @@ def test_npm_ci_tests_isolate_from_shared_scripts_dir(
                 "isolate npm ci in tmp_path to prevent pytest-xdist races (#2154)."
             )
             with lock:
-                npm_cwds.append(cwd)
+                assert cwd not in npm_cwds, f"concurrent npm ci tests reused {cwd} (#2154)"
+                npm_cwds.add(cwd)
         return real_run(*popenargs, **kwargs)
 
     monkeypatch.setattr(subprocess, "run", recording_run)
@@ -274,4 +275,3 @@ def test_npm_ci_tests_isolate_from_shared_scripts_dir(
             future.result()
 
     assert len(npm_cwds) == 2
-    assert len(set(npm_cwds)) == 2
