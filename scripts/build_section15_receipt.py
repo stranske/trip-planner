@@ -161,11 +161,14 @@ def _compliant_handoff_evidence(suites: list[ET.Element]) -> dict[str, str] | No
         "trip_id",
         "proposal_id",
         "proposal_version",
+        "readback_proposal_id",
+        "readback_proposal_version",
         "producer_draft_id",
         "producer_review_id",
         "producer_execution_id",
         "producer_verdict",
         "manager_decision",
+        "manager_decision_at",
     )
     if not isinstance(evidence, dict) or any(
         not isinstance(evidence.get(field), str) or not evidence[field].strip() for field in fields
@@ -175,6 +178,8 @@ def _compliant_handoff_evidence(suites: list[ET.Element]) -> dict[str, str] | No
         evidence["producer_verdict"] != "compliant"
         or evidence["manager_decision"] != "approved"
         or evidence["proposal_id"] != f"proposal:{evidence['trip_id']}"
+        or evidence["readback_proposal_id"] != evidence["proposal_id"]
+        or evidence["readback_proposal_version"] != evidence["proposal_version"]
     ):
         return None
     return {field: evidence[field] for field in fields}

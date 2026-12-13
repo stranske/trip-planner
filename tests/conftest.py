@@ -50,11 +50,14 @@ def compliant_handoff_junit(tmp_path):
             "trip_id": "trip-1",
             "proposal_id": "proposal:trip-1",
             "proposal_version": "proposal-v3",
+            "readback_proposal_id": "proposal:trip-1",
+            "readback_proposal_version": "proposal-v3",
             "producer_draft_id": "draft-1",
             "producer_review_id": "review-1",
             "producer_execution_id": "execution-1",
             "producer_verdict": "compliant",
             "manager_decision": "approved",
+            "manager_decision_at": "2026-12-13T00:00:00+00:00",
             **evidence_overrides,
         }
         suite = ET.Element("testsuite", tests="3", failures="0", errors="0", skipped="0")

@@ -542,8 +542,11 @@ def test_pinned_two_app_receipt_records_actual_counts(
     evidence = observed[receipts.COMPLIANT_HANDOFF_PROPERTY]
     assert (evidence["consumer_sha"], evidence["producer_sha"]) == (_CONSUMER, _PRODUCER)
     assert evidence["proposal_id"] == "proposal:trip-1"
+    assert evidence["readback_proposal_id"] == evidence["proposal_id"]
+    assert evidence["readback_proposal_version"] == evidence["proposal_version"]
     assert evidence["producer_verdict"] == "compliant"
     assert evidence["manager_decision"] == "approved"
+    assert evidence["manager_decision_at"] == "2026-12-13T00:00:00+00:00"
 
 
 @pytest.mark.parametrize(
@@ -555,7 +558,17 @@ def test_pinned_two_app_receipt_records_actual_counts(
             "no valid compliant handoff and decision evidence",
         ),
         ({"producer_verdict": ""}, "no valid compliant handoff and decision evidence"),
+        ({"producer_execution_id": ""}, "no valid compliant handoff and decision evidence"),
         ({"manager_decision": ""}, "no valid compliant handoff and decision evidence"),
+        ({"manager_decision_at": ""}, "no valid compliant handoff and decision evidence"),
+        (
+            {"readback_proposal_id": "proposal:other-trip"},
+            "no valid compliant handoff and decision evidence",
+        ),
+        (
+            {"readback_proposal_version": "proposal-v4"},
+            "no valid compliant handoff and decision evidence",
+        ),
         ({"consumer_sha": "c" * 40}, "different revision pair"),
         ({"producer_sha": "d" * 40}, "different revision pair"),
     ],
