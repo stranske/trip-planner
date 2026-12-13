@@ -524,8 +524,17 @@ def _two_app(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
     return receipts.build_receipt(**kwargs)
 
 
-def test_pinned_two_app_receipt_records_actual_counts(tmp_path: Path) -> None:
-    receipt = _two_app(tmp_path)
+@pytest.mark.parametrize("snapshot_hash", ["a" * 64, "sha256:" + "a" * 64])
+def test_pinned_two_app_receipt_records_actual_counts(
+    tmp_path: Path, compliant_handoff_junit, snapshot_hash: str
+) -> None:
+    junit = compliant_handoff_junit(
+        _CONSUMER,
+        _PRODUCER,
+        source_snapshot_hash=snapshot_hash,
+        readback_source_snapshot_hash=snapshot_hash,
+    )
+    receipt = _two_app(tmp_path, junit_xml=junit)
     observed = receipt["observed_result"]
     assert observed["status"] == "PASS"
     assert observed["skipped"] == 0
@@ -537,6 +546,68 @@ def test_pinned_two_app_receipt_records_actual_counts(tmp_path: Path) -> None:
     assert receipt["command"] == receipts.PINNED_TWO_APP_COMMAND
     assert (receipt["consumer_sha"], receipt["producer_sha"]) == (_CONSUMER, _PRODUCER)
     assert (receipt["run"], receipt["artifact"]) == (_RUN, _ARTIFACT)
+    evidence = observed[receipts.COMPLIANT_HANDOFF_PROPERTY]
+    assert (evidence["consumer_sha"], evidence["producer_sha"]) == (_CONSUMER, _PRODUCER)
+    assert evidence["proposal_id"] == "proposal:trip-1"
+    assert evidence["readback_proposal_state_id"] == evidence["proposal_state_id"] == "state-1"
+    assert evidence["readback_proposal_id"] == evidence["proposal_id"]
+    assert evidence["readback_proposal_version"] == evidence["proposal_version"]
+    assert (
+        evidence["readback_source_snapshot_hash"]
+        == evidence["source_snapshot_hash"]
+        == snapshot_hash
+    )
+    assert evidence["producer_verdict"] == "compliant"
+    assert evidence["manager_decision"] == "approved"
+    assert evidence["manager_decision_at"] == "2026-12-13T00:00:00+00:00"
+
+
+@pytest.mark.parametrize(
+    "evidence, reason",
+    [
+        (None, "no valid compliant handoff and decision evidence"),
+        (
+            {"proposal_id": "proposal:other-trip"},
+            "no valid compliant handoff and decision evidence",
+        ),
+        ({"producer_verdict": ""}, "no valid compliant handoff and decision evidence"),
+        ({"producer_execution_id": ""}, "no valid compliant handoff and decision evidence"),
+        ({"source_snapshot_hash": None}, "no valid compliant handoff and decision evidence"),
+        ({"manager_decision": ""}, "no valid compliant handoff and decision evidence"),
+        ({"manager_decision_at": ""}, "no valid compliant handoff and decision evidence"),
+        (
+            {"readback_proposal_id": "proposal:other-trip"},
+            "no valid compliant handoff and decision evidence",
+        ),
+        (
+            {"readback_proposal_version": "proposal-v4"},
+            "no valid compliant handoff and decision evidence",
+        ),
+        (
+            {"readback_proposal_state_id": "state-2"},
+            "no valid compliant handoff and decision evidence",
+        ),
+        (
+            {"readback_source_snapshot_hash": "b" * 64},
+            "no valid compliant handoff and decision evidence",
+        ),
+        ({"consumer_sha": "c" * 40}, "different revision pair"),
+        ({"producer_sha": "d" * 40}, "different revision pair"),
+    ],
+)
+def test_pinned_two_app_receipt_requires_correlated_compliant_journey(
+    tmp_path: Path, compliant_handoff_junit, evidence, reason
+) -> None:
+    kwargs = {"consumer_sha": _CONSUMER, "producer_sha": _PRODUCER, **(evidence or {})}
+    junit = (
+        compliant_handoff_junit(**kwargs)
+        if evidence is not None
+        else _junit(tmp_path / "missing-proof.xml", tests=3)
+    )
+    observed = _two_app(tmp_path, junit_xml=junit)["observed_result"]
+    assert observed["status"] == "INELIGIBLE"
+    assert any(reason in message for message in observed["ineligible_reasons"])
+    assert receipts.COMPLIANT_HANDOFF_PROPERTY not in observed
 
 
 @pytest.mark.parametrize(
