@@ -6213,19 +6213,23 @@ describe("WorkspacePage", () => {
       expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
     });
 
-    // Delayed mutation responses arrive carrying rejected P1.
-    planningModeDeferred.resolve(planningModeP1Response);
-    decisionAnswerDeferred.resolve(decisionAnswerP1Response);
-
-    await waitFor(() => {
-      expect(screen.getByRole("radio", { name: /Delegated/ })).toBeChecked();
+    // Flush both rejected P1 mutation responses before checking the remounted panel.
+    await act(async () => {
+      planningModeDeferred.resolve(planningModeP1Response);
+      decisionAnswerDeferred.resolve(decisionAnswerP1Response);
     });
+    expect(screen.getByRole("radio", { name: /Delegated/ })).toBeChecked();
 
     // Recovery must remain active: feedback against rejected P1 must stay blocked.
-    const blockedMountNode = view.container.querySelector(".planner-panel-host")?.shadowRoot?.lastElementChild;
-    expect(blockedMountNode).not.toBeNull();
+    const blockedMountNode = await waitFor(() => {
+      const shadowRoot = getPlannerHost().shadowRoot;
+      const mountNode = shadowRoot?.lastElementChild;
+      expect(mountNode?.querySelector('[aria-label="Planner side panel"]')).toBeInTheDocument();
+      expect(mountNode?.textContent).not.toContain("Choose Kyoto base neighborhood");
+      return mountNode as Element;
+    });
     fireEvent(
-      blockedMountNode as Element,
+      blockedMountNode,
       new CustomEvent("planner-response-accept", {
         detail: { option_id: optionId, action_type: "accept", decision_id: null },
       })
