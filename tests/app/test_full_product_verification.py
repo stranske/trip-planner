@@ -1034,6 +1034,14 @@ def test_live_tpp_journey_leaves_compliant_control_unreoptimized(monkeypatch, tm
             assert live_details["follow_up_status"] == "resolved"
             assert "reoptimize" not in live_details["native_transitions"]
             assert "reoptimization_readback" not in live_details
+            assert live_details["producer_evaluation"] == {
+                "trip_id": trip_id,
+                "proposal_id": live_details["proposal_id"],
+                "proposal_version": live_details["proposal_version"],
+                "execution_id": live_details["execution_id"],
+                "evaluation_id": live_details["evaluation_id"],
+                "status": "compliant",
+            }
 
             persisted = client.get(f"/api/workspace/{trip_id}/proposal").json()["proposal_state"]
             assert persisted["follow_up"]["status"] == "resolved"

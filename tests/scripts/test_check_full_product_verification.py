@@ -391,6 +391,64 @@ def _business_details(
     }
 
 
+@pytest.mark.parametrize(
+    "broken_evidence, message",
+    [
+        (None, None),
+        ("missing-response", "actual compliant evaluation response"),
+        ("missing-proposal-id", "match the submitted proposal identity"),
+        ("wrong-proposal-id", "match the submitted proposal identity"),
+        ("wrong-readback-version", "match the submitted proposal identity"),
+        ("missing-evaluation-id", "match the persisted evaluation identity"),
+    ],
+)
+def test_compliant_response_needs_producer_proof_for_the_same_proposal(broken_evidence, message):
+    identity = {
+        "trip_id": "trip-1",
+        "proposal_id": "proposal:trip-1",
+        "proposal_version": "proposal-v3",
+        "execution_id": "execution-1",
+    }
+    response = {**identity, "outcome": "compliant", "request_id": "evaluation-1"}
+    readback = {
+        **identity,
+        "evaluation": {
+            "evaluation_result": {
+                "evaluation_id": "evaluation-1",
+                "proposal_id": identity["proposal_id"],
+            }
+        },
+    }
+    if broken_evidence == "missing-proposal-id":
+        response.pop("proposal_id")
+    elif broken_evidence == "wrong-proposal-id":
+        response["proposal_id"] = "proposal:other-trip"
+    elif broken_evidence == "wrong-readback-version":
+        readback["proposal_version"] = "proposal-v4"
+    elif broken_evidence == "missing-evaluation-id":
+        response.pop("request_id")
+
+    kwargs = {
+        "trip_id": identity["trip_id"],
+        "submitted_state": identity,
+        "readback_state": readback,
+        "responses": (
+            {}
+            if broken_evidence == "missing-response"
+            else {"/api/planner/executions/execution-1/evaluation-result": response}
+        ),
+    }
+    if message:
+        with pytest.raises(verifier.VerificationFailure, match=message):
+            verifier._assert_live_tpp_compliant_response(**kwargs)
+    else:
+        assert verifier._assert_live_tpp_compliant_response(**kwargs) == {
+            **identity,
+            "evaluation_id": "evaluation-1",
+            "status": "compliant",
+        }
+
+
 def test_verifier_fails_when_local_and_live_verdicts_disagree() -> None:
     with pytest.raises(verifier.VerificationFailure, match="statuses disagree"):
         verifier._assert_business_verification_outcomes(

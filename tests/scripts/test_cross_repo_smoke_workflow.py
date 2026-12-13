@@ -524,8 +524,10 @@ def _two_app(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
     return receipts.build_receipt(**kwargs)
 
 
-def test_pinned_two_app_receipt_records_actual_counts(tmp_path: Path) -> None:
-    receipt = _two_app(tmp_path)
+def test_pinned_two_app_receipt_records_actual_counts(
+    tmp_path: Path, compliant_handoff_junit
+) -> None:
+    receipt = _two_app(tmp_path, junit_xml=compliant_handoff_junit(_CONSUMER, _PRODUCER))
     observed = receipt["observed_result"]
     assert observed["status"] == "PASS"
     assert observed["skipped"] == 0
@@ -537,6 +539,40 @@ def test_pinned_two_app_receipt_records_actual_counts(tmp_path: Path) -> None:
     assert receipt["command"] == receipts.PINNED_TWO_APP_COMMAND
     assert (receipt["consumer_sha"], receipt["producer_sha"]) == (_CONSUMER, _PRODUCER)
     assert (receipt["run"], receipt["artifact"]) == (_RUN, _ARTIFACT)
+    evidence = observed[receipts.COMPLIANT_HANDOFF_PROPERTY]
+    assert (evidence["consumer_sha"], evidence["producer_sha"]) == (_CONSUMER, _PRODUCER)
+    assert evidence["proposal_id"] == "proposal:trip-1"
+    assert evidence["producer_verdict"] == "compliant"
+    assert evidence["manager_decision"] == "approved"
+
+
+@pytest.mark.parametrize(
+    "evidence, reason",
+    [
+        (None, "no valid compliant handoff and decision evidence"),
+        (
+            {"proposal_id": "proposal:other-trip"},
+            "no valid compliant handoff and decision evidence",
+        ),
+        ({"producer_verdict": ""}, "no valid compliant handoff and decision evidence"),
+        ({"manager_decision": ""}, "no valid compliant handoff and decision evidence"),
+        ({"consumer_sha": "c" * 40}, "different revision pair"),
+        ({"producer_sha": "d" * 40}, "different revision pair"),
+    ],
+)
+def test_pinned_two_app_receipt_requires_correlated_compliant_journey(
+    tmp_path: Path, compliant_handoff_junit, evidence, reason
+) -> None:
+    kwargs = {"consumer_sha": _CONSUMER, "producer_sha": _PRODUCER, **(evidence or {})}
+    junit = (
+        compliant_handoff_junit(**kwargs)
+        if evidence is not None
+        else _junit(tmp_path / "missing-proof.xml", tests=3)
+    )
+    observed = _two_app(tmp_path, junit_xml=junit)["observed_result"]
+    assert observed["status"] == "INELIGIBLE"
+    assert any(reason in message for message in observed["ineligible_reasons"])
+    assert receipts.COMPLIANT_HANDOFF_PROPERTY not in observed
 
 
 @pytest.mark.parametrize(

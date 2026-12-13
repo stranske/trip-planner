@@ -1,22 +1,28 @@
 """Production consumer and pinned producer routes, real HTTP/auth/SQLite, no response mocks."""
 
 import json
+import os
 import socket
+import subprocess
 import threading
 import time
 from contextlib import contextmanager
 from datetime import date, timedelta
 from importlib import import_module
+from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 import uvicorn
 from fastapi.testclient import TestClient
 
+from scripts.build_section15_receipt import COMPLIANT_HANDOFF_PROPERTY
 from tests.integration.test_tpp_portal_contract import http_service
 from trip_planner.app.main import create_app
 from trip_planner.app.services.auth import SESSION_COOKIE_NAME, create_session_for_user
+from trip_planner.persistence.db import get_session_factory
 from trip_planner.persistence.models.account import UserAccount
+from trip_planner.persistence.models.proposal import PersistedProposalState
 
 
 @contextmanager
@@ -168,17 +174,24 @@ def _approval_status_roundtrip(two_app, action, decision):
 
 
 def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_decision_on_the_same_trip(
-    saved_portal_handoff, monkeypatch, tmp_path
+    saved_portal_handoff, monkeypatch, tmp_path, request
 ):
     """The pinned producer, not a saved fixture, issues the compliant verdict for this trip."""
     with real_two_app(saved_portal_handoff, monkeypatch, tmp_path) as two_app:
         trip_id, store, path = two_app.trip_id, two_app.store, two_app.path
-        proposal_id = f"proposal:{trip_id}"
+        workspace = f"/api/workspace/{trip_id}"
         with (
             TestClient(create_app()) as consumer,
             TestClient(two_app.producer_app) as traveler,
         ):
             consumer.cookies.set(SESSION_COOKIE_NAME, two_app.cookie)
+            original = consumer.get(workspace + "/proposal")
+            assert original.status_code == 200, original.text
+            original_state = original.json()["proposal_state"]
+            identity_fields = ("trip_id", "proposal_state_id", "proposal_id", "proposal_version")
+            original_identity = {field: original_state[field] for field in identity_fields}
+            assert original_identity["trip_id"] == trip_id
+            assert original_identity["proposal_id"] == f"proposal:{trip_id}"
             prepared = consumer.post(path, json={"traveler_answers": two_app.answers})
             assert prepared.status_code == 200, prepared.text
             review = traveler.post("/portal/handoff/receipt", data=prepared.json()["fields"])
@@ -190,16 +203,25 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
             assert pending.status_code == 200, pending.text
             state = pending.json()["proposal_state"]
             handoff = state["portal_handoff"]
+            assert {field: state[field] for field in identity_fields} == original_identity
+            assert handoff["receipt_status"] == "current"
             assert handoff["manager_submission_status"] == "pending_review"
             # Producer-side proof: its own review record carries the compliant verdict for
             # the draft it reviewed, which is bound to the issued traveler.
             manager_review = store.lookup_manager_review_for_draft(draft.draft_id)
             assert manager_review is not None, "producer issued no manager review"
+            with get_session_factory()() as session:
+                proposal = session.get(
+                    PersistedProposalState, original_identity["proposal_state_id"]
+                )
+                assert proposal is not None and proposal.portal_handoff is not None
+                producer_receipt = proposal.portal_handoff["receipt"]
+            assert producer_receipt["draft_id"] == draft.draft_id
+            assert producer_receipt["review_id"] == manager_review.review_id
             assert manager_review.policy_result.status == "pass"
             assert not [
                 issue for issue in manager_review.policy_result.issues if issue.severity == "error"
             ]
-            assert state["proposal_id"] == proposal_id
             assert draft.receipt_binding.owner_subject == "issued-traveler-a"
             decided = traveler.post(
                 f"/portal/manager/reviews/{manager_review.review_id}/decision",
@@ -214,14 +236,43 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
         # Reopening the saved trip in a new consumer shows the decision on the same proposal.
         with TestClient(create_app()) as restarted:
             restarted.cookies.set(SESSION_COOKIE_NAME, two_app.cookie)
+            opened = restarted.get(workspace)
+            assert opened.status_code == 200, opened.text
+            opened_handoff = opened.json()["proposal_state"]["portal_handoff"]
+            assert opened_handoff["source_snapshot_hash"] == handoff["source_snapshot_hash"]
             final = restarted.post(path + "/status", json={})
             assert final.status_code == 200, final.text
             reopened = final.json()["proposal_state"]
-            assert reopened["proposal_id"] == proposal_id
-            assert reopened["portal_handoff"]["manager_submission_status"] == "decision_recorded"
-            assert reopened["portal_handoff"]["manager_decision"] == "approved"
-            assert (
-                reopened["portal_handoff"]["source_snapshot_hash"]
-                == handoff["source_snapshot_hash"]
-            )
+            assert {field: reopened[field] for field in identity_fields} == original_identity
+            saved = restarted.get(workspace)
+            assert saved.status_code == 200, saved.text
+            decision = saved.json()["proposal_state"]["portal_handoff"]
+            assert decision == reopened["portal_handoff"]
+            assert decision["receipt_status"] == "current"
+            assert decision["manager_submission_status"] == "decision_recorded"
+            assert decision["manager_decision"] == "approved"
+            assert decision["source_snapshot_hash"] == handoff["source_snapshot_hash"]
             assert len(store.portal_drafts_by_id) == len(store.list_manager_reviews()) == 1
+
+        # The portal checkout gate verifies this pin and the imported producer source.
+        producer_sha = os.environ.get("TPP_PINNED_REF", "").strip()
+        if producer_sha:
+            consumer_sha = subprocess.check_output(
+                ["git", "rev-parse", "HEAD"],
+                cwd=Path(__file__).resolve().parents[2],
+                text=True,
+                timeout=10,
+            ).strip()
+            evidence = {
+                "consumer_sha": consumer_sha,
+                "producer_sha": producer_sha,
+                "trip_id": trip_id,
+                "proposal_id": original_identity["proposal_id"],
+                "proposal_version": original_identity["proposal_version"],
+                "producer_draft_id": producer_receipt["draft_id"],
+                "producer_review_id": producer_receipt["review_id"],
+                "producer_execution_id": producer_receipt["execution_id"],
+                "producer_verdict": "compliant",
+                "manager_decision": decision["manager_decision"],
+            }
+            request.node.user_properties.append((COMPLIANT_HANDOFF_PROPERTY, json.dumps(evidence)))

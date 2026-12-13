@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import date, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import patch
 from urllib import request as urllib_request
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
@@ -1245,6 +1246,73 @@ def _assert_native_live_tpp_verdict_readback(
     )
 
 
+@contextmanager
+def _record_producer_evaluations() -> Iterator[dict[str, dict[str, Any]]]:
+    """Observe the producer fields before the adapter supplies request-side defaults."""
+    from trip_planner.integrations.tpp.client import HTTPTPPIntegrationClient
+
+    responses: dict[str, dict[str, Any]] = {}
+    request_json = HTTPTPPIntegrationClient._request_json
+
+    def observe(client: HTTPTPPIntegrationClient, **kwargs: Any) -> dict[str, Any]:
+        response = request_json(client, **kwargs)
+        path = kwargs["path"]
+        if kwargs["method"] == "GET" and path.endswith("/evaluation-result"):
+            responses[path] = response
+        return response
+
+    with patch.object(HTTPTPPIntegrationClient, "_request_json", observe):
+        yield responses
+
+
+def _assert_live_tpp_compliant_response(
+    *,
+    trip_id: str,
+    submitted_state: Mapping[str, Any],
+    readback_state: Mapping[str, Any],
+    responses: Mapping[str, Any],
+) -> dict[str, str]:
+    identity = {"trip_id": trip_id}
+    for field in ("proposal_id", "proposal_version", "execution_id"):
+        value = submitted_state.get(field)
+        _require(
+            isinstance(value, str) and bool(value.strip()),
+            "live TPP compliant submission omitted a proposal identifier",
+            trip_id=trip_id,
+            field=field,
+        )
+        identity[field] = str(value)
+
+    response = responses.get(
+        f"/api/planner/executions/{identity['execution_id']}/evaluation-result"
+    )
+    if not isinstance(response, Mapping) or response.get("outcome") != "compliant":
+        raise VerificationFailure(
+            "live TPP did not return an actual compliant evaluation response", **identity
+        )
+    for field, expected in identity.items():
+        _require(
+            submitted_state.get(field)
+            == response.get(field)
+            == readback_state.get(field)
+            == expected,
+            "live TPP compliant response and readback must match the submitted proposal identity",
+            field=field,
+            **identity,
+        )
+    evaluation = (readback_state.get("evaluation") or {}).get("evaluation_result") or {}
+    evaluation_id = response.get("request_id")
+    _require(
+        isinstance(evaluation_id, str)
+        and bool(evaluation_id.strip())
+        and evaluation.get("evaluation_id") == evaluation_id
+        and evaluation.get("proposal_id") == identity["proposal_id"],
+        "live TPP compliant evaluation did not match the persisted evaluation identity",
+        **identity,
+    )
+    return {**identity, "evaluation_id": str(evaluation_id), "status": response["outcome"]}
+
+
 def _assert_native_live_tpp_reoptimization_readback(
     *,
     trip_id: str,
@@ -1533,7 +1601,10 @@ def _run_live_tpp_journey(
     with _started_tpp_service(env) as (base_url, _process):  # noqa: SIM117
         with _temporary_tpp_client_environment(base_url, env):
             configured_organization_id = os.environ["TPP_ORGANIZATION_ID"]
-            with _record_client_transitions(client) as observed_transitions:
+            with (
+                _record_client_transitions(client) as observed_transitions,
+                _record_producer_evaluations() as producer_evaluations,
+            ):
                 policy_response = client.post(
                     f"/api/workspace/{trip_id}/policy/sync",
                     json={},
@@ -1771,6 +1842,13 @@ def _run_live_tpp_journey(
                 },
                 "compatibility_control": compatibility_control,
             }
+            if expected_evaluation_status == "compliant":
+                result["producer_evaluation"] = _assert_live_tpp_compliant_response(
+                    trip_id=trip_id,
+                    submitted_state=submitted_state,
+                    readback_state=readback_state,
+                    responses=producer_evaluations,
+                )
             if reoptimization_plan is not None:
                 plan_source_version = dict(reoptimization_plan.get("source_version") or {})
                 result["reoptimization_readback"] = {

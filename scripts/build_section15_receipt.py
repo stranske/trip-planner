@@ -25,6 +25,8 @@ PINNED_TWO_APP_COMMAND = (
     "tests/integration/test_tpp_portal_contract.py "
     "tests/integration/test_authenticated_two_app_handoff.py -q"
 )
+COMPLIANT_HANDOFF_TEST = "test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_decision_on_the_same_trip"
+COMPLIANT_HANDOFF_PROPERTY = "compliant_handoff"
 EXPECTED_COMMANDS = {
     "configured_full_product": CONFIGURED_FULL_PRODUCT_COMMAND,
     "pinned_two_app": PINNED_TWO_APP_COMMAND,
@@ -134,8 +136,52 @@ def _full_product_observation(
     return observed, command, optional if isinstance(optional, list) else [], reasons
 
 
+def _compliant_handoff_evidence(suites: list[ET.Element]) -> dict[str, str] | None:
+    cases = [
+        case
+        for suite in suites
+        for case in suite.findall("testcase")
+        if case.get("classname") == "tests.integration.test_authenticated_two_app_handoff"
+        and case.get("name") == COMPLIANT_HANDOFF_TEST
+    ]
+    if len(cases) != 1 or any(
+        cases[0].find(tag) is not None for tag in ("failure", "error", "skipped")
+    ):
+        return None
+    properties = cases[0].findall(f"properties/property[@name='{COMPLIANT_HANDOFF_PROPERTY}']")
+    if len(properties) != 1:
+        return None
+    try:
+        evidence = json.loads(properties[0].get("value", ""))
+    except ValueError:
+        return None
+    fields = (
+        "consumer_sha",
+        "producer_sha",
+        "trip_id",
+        "proposal_id",
+        "proposal_version",
+        "producer_draft_id",
+        "producer_review_id",
+        "producer_execution_id",
+        "producer_verdict",
+        "manager_decision",
+    )
+    if not isinstance(evidence, dict) or any(
+        not isinstance(evidence.get(field), str) or not evidence[field].strip() for field in fields
+    ):
+        return None
+    if (
+        evidence["producer_verdict"] != "compliant"
+        or evidence["manager_decision"] != "approved"
+        or evidence["proposal_id"] != f"proposal:{evidence['trip_id']}"
+    ):
+        return None
+    return {field: evidence[field] for field in fields}
+
+
 def _pinned_two_app_observation(
-    junit_path: Path | None, exit_code: int | None
+    junit_path: Path | None, exit_code: int | None, *, consumer_sha: str, producer_sha: str
 ) -> tuple[dict[str, Any], list[str]]:
     if junit_path is None or not junit_path.is_file():
         observed: dict[str, Any] = {
@@ -180,6 +226,13 @@ def _pinned_two_app_observation(
         "tests": counts["tests"],
         "exit_code": exit_code,
     }
+    evidence = _compliant_handoff_evidence(suites)
+    if evidence is None:
+        reasons.append("pinned two-app report has no valid compliant handoff and decision evidence")
+    elif (evidence["consumer_sha"], evidence["producer_sha"]) != (consumer_sha, producer_sha):
+        reasons.append("compliant handoff evidence was recorded for a different revision pair")
+    else:
+        observed[COMPLIANT_HANDOFF_PROPERTY] = evidence
     return observed, reasons
 
 
@@ -206,7 +259,9 @@ def build_receipt(
                 reasons.append("strict result recorded no command")
             command = recorded_command or expected_command
     else:
-        observed, reasons = _pinned_two_app_observation(junit_xml, pytest_exit_code)
+        observed, reasons = _pinned_two_app_observation(
+            junit_xml, pytest_exit_code, consumer_sha=consumer_sha, producer_sha=producer_sha
+        )
         command = expected_command
     if command != expected_command:
         reasons.append("recorded command is not the layer's required command")
