@@ -5,7 +5,6 @@ import {
   type ProposalEvaluationPayload,
   type ProposalSubmissionPayload,
   readPolicyContext,
-  resolveSubmissionScenarioId,
 } from "../lib/proposalSubmission";
 import type { PlannerPanelState } from "../../../bundle/planner/orchestration-contracts";
 
@@ -303,7 +302,7 @@ export type RuntimeScenarioComparison = {
       travel_minutes_delta: number;
       transfers_delta: number | null;
       estimated_total_delta: number | null;
-    };
+    } | null;
     highlights: string[];
     policy_preview?: ScenarioPolicyPreview;
     map_view?: {
@@ -514,6 +513,8 @@ export type ActivityLogEntry = {
   summary: string;
 };
 
+export type PlannerToolCallErrorCode = "stale_presentation" | (string & {});
+
 export type PlannerToolCallResponse = {
   tool_name: string;
   status: string;
@@ -521,6 +522,7 @@ export type PlannerToolCallResponse = {
   mutates_state: boolean;
   refs: string[];
   output: Record<string, unknown>;
+  error_code?: PlannerToolCallErrorCode | null;
 };
 
 export type PlannerTurnMetadata = {
@@ -696,7 +698,15 @@ export type WorkspaceData = {
   budget_state: BudgetWorkspaceState;
   policy_state?: {
     organization_id?: string;
+    sync_status?: string;
     constraint_set?: { policy_id?: string } & Record<string, unknown>;
+    freshness?: {
+      status?: string;
+      captured_at?: string;
+      fresh_until?: string | null;
+      invalidated_at?: string | null;
+      invalidation_reason?: string | null;
+    } | null;
   } | null;
   proposal_state: {
     proposal_state_id: string;
@@ -871,7 +881,8 @@ export type PlannerToolCallRequest = {
 export async function submitPlannerTurn(
   tripId: string,
   message: string,
-  toolCalls: PlannerToolCallRequest[] = []
+  toolCalls: PlannerToolCallRequest[] = [],
+  observedPresentationId?: string | null
 ): Promise<PlannerSessionResponse> {
   return fetchJson<PlannerSessionResponse>({
     path: `/api/planner/${tripId}/turns`,
@@ -880,7 +891,11 @@ export async function submitPlannerTurn(
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({ message, tool_calls: toolCalls }),
+    body: JSON.stringify({
+      message,
+      tool_calls: toolCalls,
+      ...(observedPresentationId ? { observed_presentation_id: observedPresentationId } : {}),
+    }),
   });
 }
 
@@ -1064,8 +1079,7 @@ export async function submitTripForApproval(
   scenarioId?: string | null
 ): Promise<WorkspaceData["proposal_state"]> {
   const tripId = workspace.trip_record.trip.trip_id;
-  const resolvedScenarioId = resolveSubmissionScenarioId(workspace, scenarioId);
-  let proposalState = await submitWorkspaceProposalViaServer(tripId, resolvedScenarioId);
+  let proposalState = await submitWorkspaceProposalViaServer(tripId, scenarioId);
   if (proposalState?.evaluation.evaluation_result) {
     return proposalState;
   }
@@ -1083,7 +1097,9 @@ export async function submitTripForApproval(
     return proposalState;
   }
 
-  const evaluation = buildProposalEvaluationPayload(workspace, executionId, scenarioId);
+  const evaluation = buildProposalEvaluationPayload(
+    workspace, executionId, proposalState?.scenario_id ?? scenarioId
+  );
   const evaluated = await submitWorkspaceProposalEvaluation(tripId, evaluation);
   return evaluated ?? proposalState;
 }
@@ -1212,7 +1228,8 @@ export async function submitPlannerOptionFeedback(
   tripId: string,
   optionId: string,
   actionType: "accept" | "reject" | "revise" | "save_as_fallback" | "do_more_before_asking_again",
-  decisionId: string | null
+  decisionId: string | null,
+  presentationId: string
 ): Promise<WorkspaceData> {
   return fetchJson<WorkspaceData>({
     path: `/api/workspace/${tripId}/planner/options/${optionId}/feedback`,
@@ -1224,6 +1241,7 @@ export async function submitPlannerOptionFeedback(
     body: JSON.stringify({
       action_type: actionType,
       decision_id: decisionId,
+      presentation_id: presentationId,
     }),
   });
 }

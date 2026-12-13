@@ -1,6 +1,7 @@
 import { startTransition, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link, useLoaderData, useLocation, useNavigate } from "react-router-dom";
 
+import { getApiClientErrorStatus } from "../lib/api/errors";
 import { readPolicyContext } from "../lib/proposalSubmission";
 
 import { fetchCurrentSession } from "../api/auth";
@@ -188,6 +189,7 @@ const PLANNER_PROMPT_SUGGESTIONS: PlannerPromptSuggestion[] = [
 ];
 
 const PLANNER_BLOCK_PRESENTATION: Record<string, { label: string; order: number }> = {
+  stale_option_feedback: { label: "Option feedback not recorded", order: 5 },
   next_action: { label: "Next step", order: 10 },
   next_actions: { label: "Next step", order: 10 },
   next_steps: { label: "Next step", order: 10 },
@@ -357,15 +359,25 @@ function resolveActiveScenario(workspace: WorkspaceData) {
     (version) => version.version_id === savedScenario.current_version_id
   );
   const itineraryScenarioId = activeVersion?.snapshot_refs.itinerary_scenario_id;
+  const comparison = resolveRouteComparison(workspace);
+  const rejectedIds = new Set(
+    comparison.scenarios.filter((scenario) => scenario.state === "rejected")
+      .map((scenario) => scenario.scenario_id)
+  );
+  const eligibleScenarios = workspace.scenario_search.scenarios.filter(
+    (scenario) => !rejectedIds.has(scenario.scenario_id)
+  );
 
-  const matchedScenario = workspace.scenario_search.scenarios.find(
+  const matchedScenario = eligibleScenarios.find(
     (scenario) => scenario.scenario_id === itineraryScenarioId
   );
 
   return {
     savedScenario,
     activeVersion,
-    scenario: matchedScenario ?? workspace.scenario_search.scenarios[0] ?? null,
+    scenario: matchedScenario ??
+      eligibleScenarios.find((scenario) => scenario.scenario_id === comparison.lead_scenario_id) ??
+      eligibleScenarios[0] ?? null,
   };
 }
 
@@ -662,6 +674,46 @@ function formatPolicyPosture(workspace: WorkspaceData): string {
   }
 
   return proposalState.summary.evaluation_result_status ?? "review pending";
+}
+
+const EXPIRED_POLICY_REFRESH_ERROR =
+  "Your saved travel policy has expired and could not be refreshed. Stored policy details remain advisory until a refresh succeeds.";
+
+function isPolicyStateExpired(
+  policyState: WorkspaceData["policy_state"] | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  if (policyState == null) {
+    return false;
+  }
+  if (policyState.sync_status === "stale" || policyState.sync_status === "invalidated") {
+    return true;
+  }
+  const freshness = policyState.freshness;
+  if (freshness?.status === "stale" || freshness?.status === "invalidated") {
+    return true;
+  }
+  if (freshness?.invalidated_at) {
+    return true;
+  }
+  const syncStatus = policyState.sync_status;
+  const freshnessStatus = freshness?.status;
+  if (syncStatus === "current" || freshnessStatus === "current") {
+    return false;
+  }
+  const hasServerStatus =
+    (syncStatus != null && syncStatus !== "") ||
+    (freshnessStatus != null && freshnessStatus !== "");
+  if (hasServerStatus) {
+    return false;
+  }
+  if (freshness?.fresh_until) {
+    const expiryMs = Date.parse(freshness.fresh_until);
+    if (!Number.isNaN(expiryMs) && expiryMs <= nowMs) {
+      return true;
+    }
+  }
+  return false;
 }
 
 function hasActivePolicyState(proposalState: WorkspaceData["proposal_state"]): boolean {
@@ -1007,29 +1059,186 @@ function mergeWorkspaceBudgetState(
   };
 }
 
-function mergePlannerSessionState(
+function workspacePresentationId(
+  session: Pick<WorkspaceData["session"], "recent_option_presentations"> | null | undefined
+): string | null {
+  const presentationId = session?.recent_option_presentations?.[0]?.presentation_id?.trim();
+  return presentationId ? presentationId : null;
+}
+
+function workspaceIncludesActivity(
+  current: WorkspaceData,
+  nextWorkspace: WorkspaceData
+): boolean {
+  const nextActivity = nextWorkspace.activity_log;
+  const nextActivityIds = new Set(nextActivity.map((entry) => entry.activity_event_id));
+  if (current.activity_log.every((entry) => nextActivityIds.has(entry.activity_event_id))) {
+    return true;
+  }
+
+  // The workspace API returns at most 50 events, newest first. A full window
+  // can drop an older tail, but must still include the newer part of our window.
+  const activityWindowLimit = 50;
+  if (nextActivity.length !== activityWindowLimit) {
+    return false;
+  }
+  const oldestNextId = nextActivity[activityWindowLimit - 1].activity_event_id;
+  const overlapEnd = current.activity_log.findIndex(
+    (entry) => entry.activity_event_id === oldestNextId
+  );
+  return overlapEnd >= 0 && current.activity_log
+    .slice(0, overlapEnd + 1)
+    .every((entry) => nextActivityIds.has(entry.activity_event_id));
+}
+
+function mergePlanningModeMutation(
+  current: WorkspaceData,
+  nextWorkspace: WorkspaceData
+): WorkspaceData {
+  return {
+    ...current,
+    session: {
+      ...current.session,
+      selected_planning_mode: nextWorkspace.session.selected_planning_mode,
+    },
+  };
+}
+
+function mergeDecisionAnswerMutation(
+  current: WorkspaceData,
+  decisionId: string
+): WorkspaceData {
+  return {
+    ...current,
+    session: {
+      ...current.session,
+      pending_decisions: current.session.pending_decisions.filter(
+        (decision) => decision.decision_id !== decisionId
+      ),
+    },
+    planner_panel_state: {
+      ...current.planner_panel_state,
+      pending_decisions: current.planner_panel_state.pending_decisions.filter(
+        (decision) => decision.decision_id !== decisionId
+      ),
+    },
+  };
+}
+
+function plannerSessionIncludesWorkspaceActivity(
   workspace: WorkspaceData,
   plannerSession: PlannerSessionResponse
-): WorkspaceData {
+): boolean {
   const plannerActivityIds = new Set(
     plannerSession.activity_log.map((entry) => entry.activity_event_id)
   );
-  const sessionIncludesWorkspaceActivity = workspace.activity_log.every((entry) =>
+  return workspace.activity_log.every((entry) =>
     plannerActivityIds.has(entry.activity_event_id)
   );
+}
+
+function canInstallPlannerSessionPanel(
+  workspace: WorkspaceData,
+  plannerSession: PlannerSessionResponse,
+  rejectedPresentationIds?: ReadonlySet<string>
+): boolean {
+  const nextPresentationId = workspacePresentationId(plannerSession.session);
+  if (nextPresentationId !== null && rejectedPresentationIds?.has(nextPresentationId)) {
+    return false;
+  }
+  return plannerSessionIncludesWorkspaceActivity(workspace, plannerSession);
+}
+
+function mergePlannerSessionState(
+  workspace: WorkspaceData,
+  plannerSession: PlannerSessionResponse,
+  rejectedPresentationIds?: ReadonlySet<string>
+): WorkspaceData {
+  if (!canInstallPlannerSessionPanel(workspace, plannerSession, rejectedPresentationIds)) {
+    return workspace;
+  }
 
   return {
     ...workspace,
     session: plannerSession.session,
-    planner_panel_state: sessionIncludesWorkspaceActivity
-      ? plannerSession.planner_panel_state
-      : workspace.planner_panel_state,
-    planner_memory: sessionIncludesWorkspaceActivity
-      ? plannerSession.planner_memory
-      : workspace.planner_memory,
-    activity_log: sessionIncludesWorkspaceActivity
-      ? plannerSession.activity_log
-      : workspace.activity_log,
+    planner_panel_state: plannerSession.planner_panel_state,
+    planner_memory: plannerSession.planner_memory,
+    activity_log: plannerSession.activity_log,
+  };
+}
+
+function mergeStalePlannerRefresh(
+  current: WorkspaceData,
+  refreshed: WorkspaceData,
+  answeredDecisionIds?: ReadonlySet<string>
+): WorkspaceData {
+  const filterAnsweredDecisions = <T extends { decision_id: string }>(decisions: T[]): T[] =>
+    answeredDecisionIds && answeredDecisionIds.size > 0
+      ? decisions.filter((decision) => !answeredDecisionIds.has(decision.decision_id))
+      : decisions;
+
+  return {
+    ...current,
+    session: {
+      ...refreshed.session,
+      active_budget_plan_id: current.session.active_budget_plan_id,
+      selected_planning_mode: current.session.selected_planning_mode,
+      pending_decisions: filterAnsweredDecisions(refreshed.session.pending_decisions),
+    },
+    saved_scenarios: refreshed.saved_scenarios,
+    scenario_comparison: refreshed.scenario_comparison,
+    scenario_search: refreshed.scenario_search,
+    ranking: refreshed.ranking,
+    route_comparison: refreshed.route_comparison,
+    runtime_scenario_comparison: refreshed.runtime_scenario_comparison,
+    activity_log: refreshed.activity_log,
+    planner_memory: refreshed.planner_memory,
+    planning_ledger: refreshed.planning_ledger,
+    planner_panel_state: {
+      ...refreshed.planner_panel_state,
+      pending_decisions: filterAnsweredDecisions(refreshed.planner_panel_state.pending_decisions),
+    },
+    runtime_state: refreshed.runtime_state,
+    feasibility_summary: refreshed.feasibility_summary,
+    inventory_summary: refreshed.inventory_summary,
+  };
+}
+
+type StaleOptionFeedbackResult = {
+  message: string;
+  observedPresentationId: string | null;
+  submittedPresentationId: string | null;
+  rejectedPresentationId: string | null;
+};
+
+function readOptionalString(value: unknown): string | null {
+  return typeof value === "string" && value.trim() ? value.trim() : null;
+}
+
+function extractStaleOptionFeedbackResult(
+  message: PlannerMessage | null | undefined
+): StaleOptionFeedbackResult | null {
+  if (!message || message.role !== "planner") {
+    return null;
+  }
+  const staleCall = message.tool_calls.find((toolCall) => {
+    if (toolCall.tool_name !== "record_option_feedback" || toolCall.status !== "error") {
+      return false;
+    }
+    const errorCode =
+      readOptionalString(toolCall.error_code) ??
+      readOptionalString(toolCall.output?.error_code);
+    return errorCode === "stale_presentation";
+  });
+  if (!staleCall) {
+    return null;
+  }
+  return {
+    message:
+      "Option feedback was not recorded because the planner options changed before your request was applied. Review the updated options before submitting feedback again.",
+    observedPresentationId: readOptionalString(staleCall.output?.observed_presentation_id),
+    submittedPresentationId: readOptionalString(staleCall.output?.submitted_presentation_id),
+    rejectedPresentationId: readOptionalString(staleCall.output?.rejected_presentation_id),
   };
 }
 
@@ -1173,11 +1382,20 @@ function PlannerConversationMessage({
   const blocks = messageStructuredBlocks(message);
   const visibleBlocks = blocks.filter((block) => !isPlannerDiagnosticBlock(block));
   const diagnosticBlocks = blocks.filter(isPlannerDiagnosticBlock);
+  const staleOptionFeedback = extractStaleOptionFeedbackResult(message);
+  const hasStaleFeedbackBlock = visibleBlocks.some(
+    (block) => block.kind === "stale_option_feedback"
+  );
 
   return (
     <article className={`planner-message planner-message-${message.role}`}>
       <p className="scenario-kicker">{message.role === "user" ? "Traveler" : "Planner"}</p>
       <p>{message.content}</p>
+      {staleOptionFeedback && !hasStaleFeedbackBlock ? (
+        <p className="planner-inline-error" role="alert">
+          {staleOptionFeedback.message}
+        </p>
+      ) : null}
       {message.turn_metadata?.plan_maturity ? (
         <span className="planner-routing-pill">
           {message.turn_metadata.plan_maturity.replace(/_/g, " ")}
@@ -1327,6 +1545,7 @@ function WorkspacePageContent({
   const [showAllActivity, setShowAllActivity] = useState(false);
   const [plannerError, setPlannerError] = useState<string | null>(null);
   const [plannerBusyLabel, setPlannerBusyLabel] = useState<string | null>(null);
+  const [plannerOptionFeedbackBlocked, setPlannerOptionFeedbackBlocked] = useState(false);
   const [planningModeBusy, setPlanningModeBusy] = useState(false);
   const [planningModeError, setPlanningModeError] = useState<string | null>(null);
   const [showWorkspaceDebugDetails, setShowWorkspaceDebugDetails] = useState(false);
@@ -1358,11 +1577,56 @@ function WorkspacePageContent({
     policy: null,
   });
   const plannerSessionLoadVersion = useRef(0);
+  const staleFeedbackRecoveryVersion = useRef(0);
+  const staleFeedbackConflictVersionRef = useRef(0);
+  const staleFeedbackRecoveryInstallVersion = useRef(0);
+  const staleFeedbackRecoveryInFlightRef = useRef(false);
+  const feedbackRequestVersionRef = useRef(0);
+  // Advancing the applied state invalidates older responses. Submitting another request does not.
+  const feedbackResponseFloorRef = useRef(0);
+  const planningModeRequestVersionRef = useRef(0);
+  const planningModeBusyOwner = useRef(0);
+  const decisionAnswerRequestVersionRef = useRef(0);
+  const workspaceEpochRef = useRef(0);
+  const rejectedPresentationIdsRef = useRef<Set<string>>(new Set());
+  const answeredDecisionIdsDuringRecoveryRef = useRef<Set<string>>(new Set());
+  const renderedPresentationIdRef = useRef<string | null>(null);
+  const plannerOptionFeedbackBlockedRef = useRef(false);
+  const currentWorkspaceRef = useRef(currentWorkspace);
+  currentWorkspaceRef.current = currentWorkspace;
+  const isMountedRef = useRef(true);
   const proposalRefreshVersion = useRef(0);
   const portalHandoffAttempt = useRef<{ cancelled: boolean } | null>(null);
   const plannerConversationTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const previousWorkspaceRef = useRef(workspace);
   const isCompactLayout = useCompactWorkspaceLayout();
+
+  function setOptionFeedbackBlocked(blocked: boolean) {
+    plannerOptionFeedbackBlockedRef.current = blocked;
+    setPlannerOptionFeedbackBlocked(blocked);
+  }
+
+  function invalidateStaleFeedbackRecovery(unblock = false) {
+    staleFeedbackRecoveryVersion.current += 1;
+    staleFeedbackRecoveryInFlightRef.current = false;
+    if (unblock) {
+      answeredDecisionIdsDuringRecoveryRef.current.clear();
+      setOptionFeedbackBlocked(false);
+    }
+  }
+
+  function invalidatePendingFeedbackResponses() {
+    feedbackResponseFloorRef.current = ++feedbackRequestVersionRef.current;
+  }
+
+  useEffect(() => {
+    isMountedRef.current = true;
+    return () => {
+      isMountedRef.current = false;
+      staleFeedbackRecoveryVersion.current += 1;
+      staleFeedbackRecoveryInFlightRef.current = false;
+    };
+  }, []);
   useEffect(() => {
     // A delayed response belongs to the workspace that requested it. Leaving or
     // reloading that workspace must not navigate the browser to its old form.
@@ -1382,9 +1646,20 @@ function WorkspacePageContent({
     const previousWorkspace = previousWorkspaceRef.current;
     previousWorkspaceRef.current = workspace;
     if (previousWorkspace !== workspace) {
+      workspaceEpochRef.current += 1;
       proposalRefreshVersion.current += 1;
+      invalidatePendingFeedbackResponses();
+      planningModeRequestVersionRef.current += 1;
+      decisionAnswerRequestVersionRef.current += 1;
+      staleFeedbackConflictVersionRef.current += 1;
+      rejectedPresentationIdsRef.current.clear();
+      answeredDecisionIdsDuringRecoveryRef.current.clear();
       setProposalBusyLabel(null);
+      invalidateStaleFeedbackRecovery(true);
+      setPlannerError(null);
+      setPlannerBusyLabel(null);
     }
+    currentWorkspaceRef.current = workspace;
     setCurrentWorkspace(workspace);
     const tripChanged = previousWorkspace.trip_record.trip.trip_id !== workspace.trip_record.trip.trip_id;
     if (tripChanged) {
@@ -1406,6 +1681,63 @@ function WorkspacePageContent({
     if (previousWorkspace !== workspace) {
       setShowWorkspaceDebugDetails(false);
     }
+  }, [workspace]);
+
+  useEffect(() => {
+    if (
+      workspace.trip_record.trip.mode !== "business" ||
+      !isPolicyStateExpired(workspace.policy_state)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const tripId = workspace.trip_record.trip.trip_id;
+    const startEpoch = workspaceEpochRef.current;
+    const refreshVersion = ++proposalRefreshVersion.current;
+    const isCurrentRefresh = () =>
+      !cancelled &&
+      isMountedRef.current &&
+      workspaceEpochRef.current === startEpoch &&
+      proposalRefreshVersion.current === refreshVersion;
+    setProposalBusyLabel("Refreshing expired travel policy…");
+    setProposalError(null);
+    setProposalStatusMessage(null);
+
+    // Let StrictMode discard its first effect before starting a policy sync.
+    Promise.resolve()
+      .then(() => (isCurrentRefresh() ? syncWorkspacePolicy(tripId) : undefined))
+      .then((syncedPolicy) => {
+        if (!isCurrentRefresh()) {
+          return;
+        }
+        if (syncedPolicy != null) {
+          setCurrentWorkspace((current) => {
+            const updated = { ...current, policy_state: syncedPolicy };
+            currentWorkspaceRef.current = updated;
+            return updated;
+          });
+        }
+        if (syncedPolicy == null || isPolicyStateExpired(syncedPolicy)) {
+          setProposalError(EXPIRED_POLICY_REFRESH_ERROR);
+          return;
+        }
+        setProposalError(null);
+        setProposalStatusMessage("Travel policy refreshed.");
+      })
+      .catch(() => {
+        if (isCurrentRefresh()) {
+          setProposalError(EXPIRED_POLICY_REFRESH_ERROR);
+        }
+      })
+      .finally(() => {
+        if (isCurrentRefresh()) {
+          setProposalBusyLabel(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [workspace]);
 
   useEffect(() => {
@@ -1433,6 +1765,21 @@ function WorkspacePageContent({
         }
         startTransition(() => {
           setPlannerSession(nextPlannerSession);
+          const nextPresentationId = workspacePresentationId(nextPlannerSession.session);
+          const installsFreshPanel = canInstallPlannerSessionPanel(
+            currentWorkspaceRef.current,
+            nextPlannerSession,
+            rejectedPresentationIdsRef.current
+          );
+          const supersedesRecovery =
+            installsFreshPanel &&
+            (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
+          if (supersedesRecovery) {
+            invalidatePendingFeedbackResponses();
+            invalidateStaleFeedbackRecovery(true);
+            setPlannerError(null);
+            setPlannerBusyLabel(null);
+          }
           setCurrentWorkspace((current) => {
             if (
               current.session === nextPlannerSession.session &&
@@ -1442,7 +1789,13 @@ function WorkspacePageContent({
             ) {
               return current;
             }
-            return mergePlannerSessionState(current, nextPlannerSession);
+            const merged = mergePlannerSessionState(
+              current,
+              nextPlannerSession,
+              rejectedPresentationIdsRef.current
+            );
+            currentWorkspaceRef.current = merged;
+            return merged;
           });
         });
       })
@@ -1473,7 +1826,7 @@ function WorkspacePageContent({
     routeComparison.scenarios.find(
       (scenario) => scenario.scenario_id === (selectedScenarioId ?? activeScenario.scenario?.scenario_id)
     ) ??
-    routeComparison.scenarios[0] ??
+    routeComparison.scenarios.find((scenario) => scenario.scenario_id === routeComparison.lead_scenario_id) ??
     null;
   const timelineRouteSequence =
     selectedRuntimeScenario?.route_sequence ??
@@ -1532,7 +1885,9 @@ function WorkspacePageContent({
     currentWorkspace.proposal_state?.proposal_state_id ?? "no-proposal",
     Object.keys(workspaceDebugSections).sort().join("|"),
   ].join(":");
-  const routeTradeoffCards = routeComparison.scenarios.map((scenario) => {
+  const activeRouteScenarios = routeComparison.scenarios.filter((scenario) => scenario.state !== "rejected");
+  const allRoutesRejected = routeComparison.scenarios.length > 0 && activeRouteScenarios.length === 0;
+  const routeTradeoffCards = activeRouteScenarios.map((scenario) => {
     const reviewMetrics = buildScenarioReviewMetrics(currentWorkspace, scenario, panelVisibility);
 
     return {
@@ -1591,42 +1946,210 @@ function WorkspacePageContent({
     if (mode === currentWorkspace.session.selected_planning_mode) {
       return;
     }
+    const requestVersion = ++planningModeRequestVersionRef.current;
+    planningModeBusyOwner.current = requestVersion;
+    const startConflictVersion = staleFeedbackConflictVersionRef.current;
+    const startWorkspaceEpoch = workspaceEpochRef.current;
     setPlanningModeError(null);
     setPlanningModeBusy(true);
     plannerSessionLoadVersion.current += 1;
     try {
       const nextWorkspace = await updateWorkspacePlanningMode(trip.trip_id, mode);
-      setCurrentWorkspace(nextWorkspace);
+      if (
+        !isMountedRef.current ||
+        workspaceEpochRef.current !== startWorkspaceEpoch ||
+        planningModeRequestVersionRef.current !== requestVersion
+      ) {
+        return;
+      }
+      const nextPresentationId = workspacePresentationId(nextWorkspace.session);
+      const isRejectedPresentation =
+        nextPresentationId !== null && rejectedPresentationIdsRef.current.has(nextPresentationId);
+      const conflictOccurred = startConflictVersion !== staleFeedbackConflictVersionRef.current;
+      const canReplacePanel =
+        !isRejectedPresentation &&
+        !conflictOccurred &&
+        workspaceIncludesActivity(currentWorkspaceRef.current, nextWorkspace) &&
+        (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
+      if (canReplacePanel) {
+        invalidatePendingFeedbackResponses();
+        invalidateStaleFeedbackRecovery(true);
+        setPlannerError(null);
+        setPlannerBusyLabel(null);
+        currentWorkspaceRef.current = nextWorkspace;
+        setCurrentWorkspace(nextWorkspace);
+      } else {
+        currentWorkspaceRef.current = mergePlanningModeMutation(
+          currentWorkspaceRef.current,
+          nextWorkspace
+        );
+        setCurrentWorkspace((current) => {
+          const merged = mergePlanningModeMutation(current, nextWorkspace);
+          currentWorkspaceRef.current = merged;
+          return merged;
+        });
+      }
     } catch (error) {
-      setPlanningModeError(error instanceof Error ? error.message : "Planning mode update failed.");
+      if (
+        isMountedRef.current &&
+        workspaceEpochRef.current === startWorkspaceEpoch &&
+        planningModeRequestVersionRef.current === requestVersion
+      ) {
+        setPlanningModeError(error instanceof Error ? error.message : "Planning mode update failed.");
+      }
     } finally {
-      setPlanningModeBusy(false);
+      if (isMountedRef.current && planningModeBusyOwner.current === requestVersion) {
+        setPlanningModeBusy(false);
+      }
     }
   }
 
   async function handleDecisionAnswer(decisionId: string, choice: string) {
-    setPlannerError(null);
-    setPlannerBusyLabel("Saving planner decision...");
+    const requestVersion = ++decisionAnswerRequestVersionRef.current;
+    const startConflictVersion = staleFeedbackConflictVersionRef.current;
+    const startWorkspaceEpoch = workspaceEpochRef.current;
+    const ownsPlannerStatus = !plannerOptionFeedbackBlockedRef.current;
+    if (ownsPlannerStatus) {
+      setPlannerError(null);
+      setPlannerBusyLabel("Saving planner decision...");
+    }
     plannerSessionLoadVersion.current += 1;
     try {
       const nextWorkspace = await answerPlannerDecision(trip.trip_id, decisionId, choice);
-      setCurrentWorkspace(nextWorkspace);
+      if (!isMountedRef.current || workspaceEpochRef.current !== startWorkspaceEpoch) {
+        return;
+      }
+      const nextPresentationId = workspacePresentationId(nextWorkspace.session);
+      const isRejectedPresentation =
+        nextPresentationId !== null && rejectedPresentationIdsRef.current.has(nextPresentationId);
+      const conflictOccurred = startConflictVersion !== staleFeedbackConflictVersionRef.current;
+      const isLatestDecisionRequest = decisionAnswerRequestVersionRef.current === requestVersion;
+      const canReplacePanel =
+        isLatestDecisionRequest &&
+        !isRejectedPresentation &&
+        !conflictOccurred &&
+        workspaceIncludesActivity(currentWorkspaceRef.current, nextWorkspace) &&
+        (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
+      if (canReplacePanel) {
+        invalidatePendingFeedbackResponses();
+        invalidateStaleFeedbackRecovery(true);
+        setPlannerError(null);
+        setPlannerBusyLabel(null);
+        currentWorkspaceRef.current = nextWorkspace;
+        setCurrentWorkspace(nextWorkspace);
+      } else {
+        if (plannerOptionFeedbackBlockedRef.current || conflictOccurred) {
+          answeredDecisionIdsDuringRecoveryRef.current.add(decisionId);
+        }
+        currentWorkspaceRef.current = mergeDecisionAnswerMutation(
+          currentWorkspaceRef.current,
+          decisionId
+        );
+        setCurrentWorkspace((current) => {
+          const merged = mergeDecisionAnswerMutation(current, decisionId);
+          currentWorkspaceRef.current = merged;
+          return merged;
+        });
+      }
     } catch (error) {
-      setPlannerError(error instanceof Error ? error.message : "Planner decision update failed.");
+      if (
+        isMountedRef.current &&
+        workspaceEpochRef.current === startWorkspaceEpoch &&
+        ownsPlannerStatus &&
+        startConflictVersion === staleFeedbackConflictVersionRef.current &&
+        !plannerOptionFeedbackBlockedRef.current &&
+        decisionAnswerRequestVersionRef.current === requestVersion
+      ) {
+        setPlannerError(error instanceof Error ? error.message : "Planner decision update failed.");
+      }
     } finally {
-      setPlannerBusyLabel(null);
+      if (
+        isMountedRef.current &&
+        workspaceEpochRef.current === startWorkspaceEpoch &&
+        ownsPlannerStatus &&
+        startConflictVersion === staleFeedbackConflictVersionRef.current &&
+        !plannerOptionFeedbackBlockedRef.current &&
+        decisionAnswerRequestVersionRef.current === requestVersion
+      ) {
+        setPlannerBusyLabel(null);
+      }
+    }
+  }
+
+  async function refreshStalePlannerPanel() {
+    setOptionFeedbackBlocked(true);
+    setPlannerError("Planner options changed. Refreshing the panel...");
+    setPlannerBusyLabel("Refreshing planner panel...");
+    plannerSessionLoadVersion.current += 1;
+    staleFeedbackRecoveryVersion.current += 1;
+    staleFeedbackRecoveryInFlightRef.current = true;
+    const recoveryVersion = staleFeedbackRecoveryVersion.current;
+    try {
+      const refreshedWorkspace = await fetchWorkspace(trip.trip_id);
+      if (!isMountedRef.current || staleFeedbackRecoveryVersion.current !== recoveryVersion) {
+        return;
+      }
+      const answeredDecisionIds = new Set(answeredDecisionIdsDuringRecoveryRef.current);
+      answeredDecisionIdsDuringRecoveryRef.current.clear();
+      staleFeedbackRecoveryInstallVersion.current += 1;
+      currentWorkspaceRef.current = mergeStalePlannerRefresh(
+        currentWorkspaceRef.current,
+        refreshedWorkspace,
+        answeredDecisionIds
+      );
+      setCurrentWorkspace((current) => {
+        const merged = mergeStalePlannerRefresh(current, refreshedWorkspace, answeredDecisionIds);
+        currentWorkspaceRef.current = merged;
+        return merged;
+      });
+      const availableScenarioIds = new Set(
+        resolveRouteComparison(refreshedWorkspace).scenarios.map((scenario) => scenario.scenario_id)
+      );
+      setSelectedScenarioId((current) =>
+        current !== null && availableScenarioIds.has(current)
+          ? current
+          : resolveMapScenarioId(refreshedWorkspace)
+      );
+      setPlannerError(null);
+      setOptionFeedbackBlocked(false);
+    } catch (refreshError) {
+      if (!isMountedRef.current || staleFeedbackRecoveryVersion.current !== recoveryVersion) {
+        return;
+      }
+      setPlannerError(
+        refreshError instanceof Error
+          ? refreshError.message
+          : "Planner feedback refresh failed."
+      );
+    } finally {
+      if (isMountedRef.current && staleFeedbackRecoveryVersion.current === recoveryVersion) {
+        staleFeedbackRecoveryInFlightRef.current = false;
+        setPlannerBusyLabel(null);
+      }
     }
   }
 
   async function handleOptionFeedback(
     optionId: string,
     actionType: string,
-    decisionId: string | null
+    decisionId: string | null,
+    presentationId: string | null
   ) {
+    if (plannerOptionFeedbackBlockedRef.current) {
+      return;
+    }
+    const requestVersion = ++feedbackRequestVersionRef.current;
     setPlannerError(null);
     setPlannerBusyLabel("Saving planner feedback...");
     plannerSessionLoadVersion.current += 1;
+    const startWorkspaceEpoch = workspaceEpochRef.current;
+    const startConflictVersion = staleFeedbackConflictVersionRef.current;
+    let refreshingStalePanel = false;
     try {
+      const normalizedPresentationId = presentationId?.trim() || null;
+      if (!normalizedPresentationId) {
+        throw new Error("Planner options are not ready for feedback yet.");
+      }
       const nextWorkspace = await submitPlannerOptionFeedback(
         trip.trip_id,
         optionId,
@@ -1636,13 +2159,53 @@ function WorkspacePageContent({
           | "revise"
           | "save_as_fallback"
           | "do_more_before_asking_again",
-        decisionId
+        decisionId,
+        normalizedPresentationId
       );
-      setCurrentWorkspace(nextWorkspace);
+      if (
+        isMountedRef.current &&
+        requestVersion > feedbackResponseFloorRef.current &&
+        workspaceEpochRef.current === startWorkspaceEpoch &&
+        staleFeedbackConflictVersionRef.current === startConflictVersion
+      ) {
+        feedbackResponseFloorRef.current = requestVersion;
+        invalidateStaleFeedbackRecovery(true);
+        currentWorkspaceRef.current = nextWorkspace;
+        setCurrentWorkspace(nextWorkspace);
+        if (actionType === "reject" && selectedScenarioId === optionId) {
+          setSelectedScenarioId(resolveMapScenarioId(nextWorkspace));
+        }
+      }
     } catch (error) {
+      const normalizedPresentationId = presentationId?.trim() || null;
+      if (getApiClientErrorStatus(error) === 409) {
+        if (normalizedPresentationId) {
+          rejectedPresentationIdsRef.current.add(normalizedPresentationId);
+        }
+        if (workspacePresentationId(currentWorkspaceRef.current.session) !== normalizedPresentationId) {
+          return;
+        }
+        staleFeedbackConflictVersionRef.current += 1;
+        refreshingStalePanel = true;
+        await refreshStalePlannerPanel();
+        return;
+      }
+      if (
+        normalizedPresentationId &&
+        workspacePresentationId(currentWorkspaceRef.current.session) !== normalizedPresentationId
+      ) {
+        return;
+      }
       setPlannerError(error instanceof Error ? error.message : "Planner feedback update failed.");
     } finally {
-      setPlannerBusyLabel(null);
+      if (
+        !refreshingStalePanel &&
+        feedbackRequestVersionRef.current === requestVersion &&
+        workspaceEpochRef.current === startWorkspaceEpoch &&
+        staleFeedbackConflictVersionRef.current === startConflictVersion
+      ) {
+        setPlannerBusyLabel(null);
+      }
     }
   }
 
@@ -1653,6 +2216,11 @@ function WorkspacePageContent({
     plannerSessionLoadVersion.current += 1;
     try {
       const nextWorkspace = await submitRouteOptionAction(trip.trip_id, optionId, actionType);
+      invalidatePendingFeedbackResponses();
+      invalidateStaleFeedbackRecovery(true);
+      setPlannerError(null);
+      setPlannerBusyLabel(null);
+      currentWorkspaceRef.current = nextWorkspace;
       startTransition(() => {
         setCurrentWorkspace(nextWorkspace);
         setSelectedScenarioId(resolveMapScenarioId(nextWorkspace));
@@ -1686,19 +2254,111 @@ function WorkspacePageContent({
         },
       },
     ];
+    const turnConflictVersion = staleFeedbackConflictVersionRef.current;
+    const recoveryInstallVersionAtTurnStart = staleFeedbackRecoveryInstallVersion.current;
+    const startWorkspaceEpoch = workspaceEpochRef.current;
+    const previousPlannerMessageIds = new Set(
+      (plannerSession?.messages ?? [])
+        .filter((item) => item.role === "planner")
+        .map((item) => item.message_id)
+    );
     try {
-      const nextPlannerSession = await submitPlannerTurn(trip.trip_id, message, toolCalls);
+      const observedPresentationId = renderedPresentationIdRef.current;
+      const nextPlannerSession = observedPresentationId
+        ? await submitPlannerTurn(trip.trip_id, message, toolCalls, observedPresentationId)
+        : await submitPlannerTurn(trip.trip_id, message, toolCalls);
+      if (!isMountedRef.current || workspaceEpochRef.current !== startWorkspaceEpoch) {
+        return;
+      }
+      const latestTurnPlannerMessage = [...nextPlannerSession.messages]
+        .reverse()
+        .find(
+          (item) =>
+            item.role === "planner" && !previousPlannerMessageIds.has(item.message_id)
+        );
+      const staleOptionFeedback = extractStaleOptionFeedbackResult(latestTurnPlannerMessage);
+      const staleRejectedPresentationId = staleOptionFeedback
+        ? (staleOptionFeedback.rejectedPresentationId ??
+          (observedPresentationId &&
+          (!staleOptionFeedback.submittedPresentationId ||
+            staleOptionFeedback.submittedPresentationId === observedPresentationId)
+            ? observedPresentationId
+            : null))
+        : null;
+      if (staleRejectedPresentationId) {
+        rejectedPresentationIdsRef.current.add(staleRejectedPresentationId);
+      }
+      const nextPresentationId = workspacePresentationId(nextPlannerSession.session);
+      const startedBeforeConflict =
+        turnConflictVersion !== staleFeedbackConflictVersionRef.current;
+      const installsFreshPanel =
+        !startedBeforeConflict &&
+        recoveryInstallVersionAtTurnStart === staleFeedbackRecoveryInstallVersion.current &&
+        canInstallPlannerSessionPanel(
+          currentWorkspaceRef.current,
+          nextPlannerSession,
+          rejectedPresentationIdsRef.current
+        );
+      const supersedesRecovery =
+        installsFreshPanel &&
+        (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
+      if (supersedesRecovery) {
+        invalidatePendingFeedbackResponses();
+        invalidateStaleFeedbackRecovery(true);
+        setPlannerError(null);
+        setPlannerBusyLabel(null);
+      }
+      const currentPresentationBeforeMerge = workspacePresentationId(
+        currentWorkspaceRef.current.session
+      );
+      if (installsFreshPanel) {
+        currentWorkspaceRef.current = mergePlannerSessionState(
+          currentWorkspaceRef.current,
+          nextPlannerSession,
+          rejectedPresentationIdsRef.current
+        );
+      }
       startTransition(() => {
         setPlannerSession(nextPlannerSession);
-        setCurrentWorkspace((current) => mergePlannerSessionState(current, nextPlannerSession));
+        if (installsFreshPanel) {
+          setCurrentWorkspace((current) => {
+            const merged = mergePlannerSessionState(
+              current,
+              nextPlannerSession,
+              rejectedPresentationIdsRef.current
+            );
+            currentWorkspaceRef.current = merged;
+            return merged;
+          });
+        }
         setPlannerConversationDraft("");
       });
+      if (staleOptionFeedback) {
+        const installedCurrentPanel = installsFreshPanel && nextPresentationId !== null;
+        const currentPanelStillNeedsRecovery =
+          currentPresentationBeforeMerge === null ||
+          currentPresentationBeforeMerge === observedPresentationId ||
+          (staleRejectedPresentationId !== null &&
+            currentPresentationBeforeMerge === staleRejectedPresentationId);
+        if (
+          !installedCurrentPanel &&
+          !staleFeedbackRecoveryInFlightRef.current &&
+          currentPanelStillNeedsRecovery
+        ) {
+          staleFeedbackConflictVersionRef.current += 1;
+          void refreshStalePlannerPanel();
+        }
+      }
     } catch (error) {
-      setPlannerConversationError(
-        error instanceof Error ? error.message : "Planner conversation turn failed."
-      );
+      if (isMountedRef.current && workspaceEpochRef.current === startWorkspaceEpoch) {
+        setPlannerConversationError(
+          error instanceof Error ? error.message : "Planner conversation turn failed."
+        );
+      }
     } finally {
-      setPlannerConversationBusyLabel(null);
+      if (isMountedRef.current && workspaceEpochRef.current === startWorkspaceEpoch) {
+        setPlannerConversationBusyLabel(null);
+      }
     }
   }
 
@@ -2100,7 +2760,8 @@ function WorkspacePageContent({
     const refreshVersion = ++proposalRefreshVersion.current;
     try {
       let submissionWorkspace = currentWorkspace;
-      if (readPolicyContext(submissionWorkspace) == null) {
+      const hadExpiredPolicy = isPolicyStateExpired(submissionWorkspace.policy_state);
+      if (readPolicyContext(submissionWorkspace) == null || hadExpiredPolicy) {
         // The step nothing ever performed. Without it buildProposalSubmissionPayload
         // throws "Policy context is not available for this workspace." and the button
         // appears to do nothing at all.
@@ -2108,10 +2769,23 @@ function WorkspacePageContent({
         const syncedPolicy = await syncWorkspacePolicy(
           submissionWorkspace.trip_record.trip.trip_id
         );
+        if (refreshVersion !== proposalRefreshVersion.current) {
+          return;
+        }
         // Merge the synced policy in rather than refetching, so nothing else the
         // traveller has on screen is replaced underneath them.
-        submissionWorkspace = { ...submissionWorkspace, policy_state: syncedPolicy };
-        setCurrentWorkspace(submissionWorkspace);
+        if (syncedPolicy != null) {
+          submissionWorkspace = { ...submissionWorkspace, policy_state: syncedPolicy };
+          currentWorkspaceRef.current = submissionWorkspace;
+          setCurrentWorkspace(submissionWorkspace);
+        }
+        if (
+          isPolicyStateExpired(submissionWorkspace.policy_state) ||
+          (hadExpiredPolicy && syncedPolicy == null)
+        ) {
+          setProposalError(EXPIRED_POLICY_REFRESH_ERROR);
+          return;
+        }
         setProposalBusyLabel("Submitting for approval…");
       }
       const nextProposalState = await submitTripForApproval(submissionWorkspace, selectedScenarioId);
@@ -2537,10 +3211,25 @@ function WorkspacePageContent({
           }
           busyLabel={plannerBusyLabel}
           errorMessage={plannerError}
+          errorAction={
+            plannerOptionFeedbackBlocked && !plannerBusyLabel ? (
+              <button
+                type="button"
+                className="secondary-button"
+                onClick={() => void refreshStalePlannerPanel()}
+              >
+                Refresh planner options
+              </button>
+            ) : null
+          }
           plannerSurface={
             <PlannerSidePanelSurface
               key={currentWorkspace.planner_panel_state === workspace.planner_panel_state ? "loader" : "workspace"}
               state={currentWorkspace.planner_panel_state}
+              presentationId={workspacePresentationId(currentWorkspace.session)}
+              onRenderedPresentationChange={(nextPresentationId) => {
+                renderedPresentationIdRef.current = nextPresentationId;
+              }}
               onDecisionAnswer={handleDecisionAnswer}
               onOptionFeedback={handleOptionFeedback}
             />
@@ -2855,7 +3544,9 @@ function WorkspacePageContent({
               showPolicyPosture={panelVisibility.showPolicyPosture}
               scenarios={routeTradeoffCards}
               emptyMessage={
-                currentWorkspace.runtime_state.status === "partial"
+                allRoutesRejected
+                  ? "All measured routes have been rejected."
+                  : currentWorkspace.runtime_state.status === "partial"
                   ? "Add a little more trip detail before route comparison can start."
                   : // Say what stopped it, e.g. a destination the planner could not locate.
                     (currentWorkspace.runtime_state.status === "empty" &&
@@ -2864,21 +3555,23 @@ function WorkspacePageContent({
               }
             />
 
-            {/* One comparison leads: the route cards above. The detail table and the route
-                actions render the same options again, so they sit behind one disclosure,
-                open only when there is more than one route to weigh (issue 1844). */}
+            {/* Open the detail view for multiple routes or when the traveler needs to reopen one. */}
             {routeComparison.scenarios.length > 0 ? (
               <details
                 className="compare-detail-disclosure"
                 data-testid="compare-detail-disclosure"
-                open={routeComparison.scenarios.length > 1}
+                open={allRoutesRejected || routeComparison.scenarios.length > 1}
               >
-                <summary>Compare in detail, and keep or reject a route</summary>
+                <summary>
+                  {allRoutesRejected ? "Rejected route history" : "Compare in detail, and keep or reject a route"}
+                </summary>
                 <ScenarioComparison
                   comparison={routeComparison}
                   savedScenarios={currentWorkspace.saved_scenarios}
                   selectedScenarioId={selectedScenarioId}
                   onSelectScenario={handleScenarioSelection}
+                  onReopenRoute={(optionId) => void handleRouteOptionAction(optionId, "reopen")}
+                  reopenDisabled={Boolean(routeOptionBusyLabel)}
                 />
 
                 <RouteOptionWorkbench
