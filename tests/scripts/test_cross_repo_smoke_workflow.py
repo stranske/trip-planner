@@ -524,10 +524,17 @@ def _two_app(tmp_path: Path, **overrides: Any) -> dict[str, Any]:
     return receipts.build_receipt(**kwargs)
 
 
+@pytest.mark.parametrize("snapshot_hash", ["a" * 64, "sha256:" + "a" * 64])
 def test_pinned_two_app_receipt_records_actual_counts(
-    tmp_path: Path, compliant_handoff_junit
+    tmp_path: Path, compliant_handoff_junit, snapshot_hash: str
 ) -> None:
-    receipt = _two_app(tmp_path, junit_xml=compliant_handoff_junit(_CONSUMER, _PRODUCER))
+    junit = compliant_handoff_junit(
+        _CONSUMER,
+        _PRODUCER,
+        source_snapshot_hash=snapshot_hash,
+        readback_source_snapshot_hash=snapshot_hash,
+    )
+    receipt = _two_app(tmp_path, junit_xml=junit)
     observed = receipt["observed_result"]
     assert observed["status"] == "PASS"
     assert observed["skipped"] == 0
@@ -545,7 +552,7 @@ def test_pinned_two_app_receipt_records_actual_counts(
     assert evidence["readback_proposal_state_id"] == evidence["proposal_state_id"] == "state-1"
     assert evidence["readback_proposal_id"] == evidence["proposal_id"]
     assert evidence["readback_proposal_version"] == evidence["proposal_version"]
-    assert evidence["readback_source_snapshot_hash"] == evidence["source_snapshot_hash"] == "a" * 64
+    assert evidence["readback_source_snapshot_hash"] == evidence["source_snapshot_hash"] == snapshot_hash
     assert evidence["producer_verdict"] == "compliant"
     assert evidence["manager_decision"] == "approved"
     assert evidence["manager_decision_at"] == "2026-12-13T00:00:00+00:00"

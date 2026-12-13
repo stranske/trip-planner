@@ -40,7 +40,8 @@ FULL_PRODUCT_REQUIRED_CHECK_NAMES = (
     "live-tpp",
 )
 _SHA = re.compile(r"[0-9a-f]{40}")
-_SNAPSHOT_HASH = re.compile(r"[0-9a-f]{64}")
+# Production portal snapshots prefix the digest. Older receipts used bare hex.
+_SNAPSHOT_HASH = re.compile(r"(?:sha256:)?[0-9a-f]{64}")
 _RUN_URL = re.compile(r"https://github\.com/[^/\s?#]+/[^/\s?#]+/actions/runs/[1-9][0-9]*")
 _ARTIFACT_URL = re.compile(_RUN_URL.pattern + r"/artifacts/[1-9][0-9]*")
 _TPP_PINNED_REF = re.compile(r"^\s*TPP_PINNED_REF:\s*([0-9a-f]{40})\s*$", re.MULTILINE)
