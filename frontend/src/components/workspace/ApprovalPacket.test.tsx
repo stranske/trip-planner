@@ -163,14 +163,30 @@ describe("ApprovalPacket", () => {
     expect(screen.getByTestId("approval-packet-fare-link")).toHaveTextContent(flight.evidence_url ?? "");
   });
 
-  it("does not count the selected fare URL again with a different hostname spelling", () => {
+  it("does not count the selected fare URL again with different casing and the default port", () => {
     const [flight, ...others] = PRICED.components;
     const prices: TripPricesState = {
       ...PRICED,
-      components: [{ ...flight, lowest_evidence_url: "https://WWW.GOOGLE.COM/travel/flights/booking?tfs=abc#quote" }, ...others],
+      components: [{ ...flight, lowest_evidence_url: "https://WWW.GOOGLE.COM:443/travel/flights/booking?tfs=abc#quote" }, ...others],
     };
     render(<ApprovalPacket workspace={workspace()} prices={prices} onPrint={vi.fn()} />);
     expect(screen.getByTestId("approval-packet-fare-detail")).toHaveTextContent("no separate quote documented");
+  });
+
+  it("keeps the saved link and missing-evidence notices for a legacy transport price", () => {
+    const prices: TripPricesState = {
+      ...PRICED,
+      components: PRICED.components.map((component) =>
+        component.component === "transport" ? { ...component, transport_category: null } : component
+      ),
+    };
+    render(<ApprovalPacket workspace={workspace()} prices={prices} onPrint={vi.fn()} />);
+    const fare = screen.getByTestId("approval-packet-fare-detail");
+    expect(fare).toHaveTextContent("Airfare: not documented");
+    expect(fare).toHaveTextContent("no separate quote documented");
+    expect(screen.getByTestId("approval-packet-fare-link")).toHaveTextContent(
+      "https://www.google.com/travel/flights/booking?tfs=abc"
+    );
   });
 
   it("does not invent a budget cap when none was set", () => {

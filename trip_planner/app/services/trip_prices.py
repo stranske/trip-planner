@@ -151,7 +151,11 @@ def airfare_amount(row: PersistedTripPrice) -> float | None:
 
 def _fare_evidence_identity(url: str) -> str:
     parsed = urlparse(url)
-    return parsed._replace(netloc=parsed.netloc.lower(), fragment="").geturl()
+    authority = parsed.netloc.lower()
+    host, separator, port = authority.rpartition(":")
+    if separator and port.lstrip("0") == "443":
+        authority = host
+    return parsed._replace(netloc=authority, path=parsed.path or "/", fragment="").geturl()
 
 
 def comparison_evidence_url(row: PersistedTripPrice) -> str | None:
