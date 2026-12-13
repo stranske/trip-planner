@@ -677,8 +677,10 @@ def test_same_focused_input_fails_with_previous_staged_put_behavior_and_passes_a
         f"/api/workspace/{trip_id}/prices",
         json={
             "component": "transport",
+            "transport_category": "air",
             "amount": 620.0,
             "lowest_amount": 400.0,
+            "lowest_evidence_url": "https://fares.example/verification-comparison",
             "currency": "USD",
             "note": "Synthetic full-product verification fare evidence",
             "evidence_attested": True,

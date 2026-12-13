@@ -1783,7 +1783,10 @@ function WorkspacePageContent({
         note,
         ...(fareDetail
           ? {
+              transport_category: fareDetail.transportCategory,
+              flight_amount: fareDetail.flightAmount,
               lowest_amount: fareDetail.lowestAmount,
+              lowest_evidence_url: fareDetail.lowestEvidenceUrl,
               evidence_attested: fareDetail.evidenceAttested,
               cabin_class: fareDetail.cabinClass,
               flight_hours: fareDetail.flightHours,

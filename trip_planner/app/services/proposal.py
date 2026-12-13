@@ -3,6 +3,7 @@ from __future__ import annotations
 import logging
 import os
 from datetime import UTC, datetime
+from decimal import Decimal
 from typing import Any, TypeGuard
 from uuid import uuid4
 
@@ -18,6 +19,8 @@ from trip_planner.app.schemas.proposal import (
 from trip_planner.app.services.auth import AuthenticatedUser
 from trip_planner.app.services.trip_prices import (
     COMPONENT_LABELS,
+    airfare_amount,
+    comparison_evidence_url,
     policy_price_evidence,
     read_trip_prices_for_owner,
 )
@@ -153,14 +156,32 @@ _TPP_EXPENSE_CATEGORY_MAP = {
 }
 
 
-#: How each traveller-priced component is filed with TPP. `transport` is labelled "Flights and
-#: ground travel" on the Budget tab, and TPP's fare rules read it as the airfare.
+#: TPP categories for Budget entries with no transport classification to resolve.
 _PRICE_COMPONENT_TPP_CATEGORY: dict[str, str] = {
-    "transport": "airfare",
     "lodging": "lodging",
     "activities": "meals",
     "other": "other",
 }
+
+
+def _price_lines(row: PersistedTripPrice) -> list[tuple[str, str, float]]:
+    """Allocate a saved Budget total to TPP expense lines."""
+    if row.component == "transport":
+        flight = airfare_amount(row)
+        if row.transport_category == "air" and flight is not None:
+            return [("airfare", "Airfare", flight)]
+        if row.transport_category == "ground":
+            return [("ground_transport", "Ground travel", row.amount)]
+        if row.transport_category == "mixed" and flight is not None:
+            ground = float(Decimal(str(row.amount)) - Decimal(str(flight)))
+            return [("airfare", "Airfare", flight), ("ground_transport", "Ground travel", ground)]
+    return [
+        (
+            _PRICE_COMPONENT_TPP_CATEGORY.get(row.component, "other"),
+            COMPONENT_LABELS.get(row.component, row.component),
+            row.amount,
+        )
+    ]
 
 
 #: What `_home_airport_from_workspace` returns when the trip has no origin. The traveller
@@ -218,23 +239,26 @@ def _traveller_supplied_policy_fields(
     """
 
     rows = list(trip_prices or [])
-    transport = next((row for row in rows if row.component == "transport"), None)
+    flight = next((row for row in rows if airfare_amount(row) is not None), None)
     expenses = [
         {
-            "category": _PRICE_COMPONENT_TPP_CATEGORY.get(row.component, "other"),
-            "description": (
-                f"{row.component.replace('_', ' ')}: {row.note}" if row.note else row.component
-            ),
+            "category": category,
+            "description": f"{label}: {row.note}" if row.note else label,
             "vendor": row.note or None,
-            "amount": row.amount,
+            "amount": amount,
             "expense_date": departure_date,
             # TPP's ExpenseItem.receipt_url is its only link field. Before the trip the page
             # behind the fare is the evidence; receipt_attached stays unset (it is not one).
-            **({"receipt_url": row.evidence_url} if row.evidence_url else {}),
+            **(
+                {"receipt_url": row.evidence_url}
+                if category == "airfare" and row.evidence_url
+                else {}
+            ),
         }
         for row in rows
+        for category, label, amount in _price_lines(row)
     ]
-    if transport is None:
+    if flight is None:
         return {
             "lowest_fare": None,
             "fare_evidence_attached": None,
@@ -243,10 +267,10 @@ def _traveller_supplied_policy_fields(
             "expenses": expenses or None,
         }
     return {
-        "lowest_fare": transport.lowest_amount,
-        "fare_evidence_attached": bool(transport.evidence_attested),
-        "cabin_class": transport.cabin_class,
-        "flight_duration_hours": transport.flight_hours,
+        "lowest_fare": flight.lowest_amount if comparison_evidence_url(flight) else None,
+        "fare_evidence_attached": bool(flight.evidence_attested),
+        "cabin_class": flight.cabin_class,
+        "flight_duration_hours": flight.flight_hours,
         "expenses": expenses or None,
     }
 
@@ -274,8 +298,9 @@ def _tpp_trip_plan_payload(
         and comparable.estimated_cost.typical_amount is not None
     ]
     airfare_cost = costs.get("airfare")
-    lodging_cost = costs.get("lodging")
-    transportation_mode = "air" if airfare_cost is not None else "mixed"
+    transportation_mode = (
+        "air" if airfare_cost is not None and "ground_transport" not in costs else "mixed"
+    )
     departure_date = _required_tpp_trip_date(record.start_date, "start_date")
     home_airport = proposal.traveler_context.home_airport
 
@@ -297,7 +322,7 @@ def _tpp_trip_plan_payload(
         "selected_fare": airfare_cost,
         "flight_cost": airfare_cost,
         **_traveller_supplied_policy_fields(trip_prices, departure_date=departure_date),
-        "comparable_hotels": comparable_hotels or ([lodging_cost] if lodging_cost else None),
+        "comparable_hotels": comparable_hotels or None,
         "selected_providers": selected_providers,
         "validation_results": [],
         "approval_history": [],
@@ -896,7 +921,11 @@ def _portal_handoff_snapshot(
                     "attributed_to": price.entered_by,
                     "captured_at": price.captured_at,
                 },
+                "transport_category": price.transport_category,
+                "flight_amount": airfare_amount(price),
                 "lowest_amount": price.lowest_amount,
+                "lowest_evidence_url": comparison_evidence_url(price),
+                "evidence_url": price.evidence_url,
                 "evidence_attested": price.evidence_attested,
                 "cabin_class": price.cabin_class,
                 "flight_hours": price.flight_hours,
@@ -1550,6 +1579,7 @@ def build_workspace_submission_proposal(
     user: AuthenticatedUser,
     trip_id: str,
     scenario_id: str | None = None,
+    trip_prices: list[PersistedTripPrice] | None = None,
 ) -> tuple[dict[str, Any], str]:
     """Build a costed proposal from the persisted workspace, not a policy preview.
 
@@ -1564,7 +1594,7 @@ def build_workspace_submission_proposal(
     if workspace is None:
         raise WorkspaceProposalNotFoundError(f"Trip '{trip_id}' was not found.")
 
-    organization_id, constraint_set_id = _policy_context_from_workspace(workspace)
+    _, constraint_set_id = _policy_context_from_workspace(workspace)
     scenario_row = _selected_scenario_row(workspace, scenario_id)
     if scenario_row is None and scenario_id is not None:
         raise ValueError("Selected scenario is not in this trip's workspace.")
@@ -1575,11 +1605,12 @@ def build_workspace_submission_proposal(
     )
     booking_channel = _booking_channel_from_workspace(workspace)
 
-    # The proposal is priced line by line from what the traveller entered — the only
-    # approved price source today. The old path sent one lump "itinerary" line (filed with
-    # TPP as `other`, so no airfare ever reached its fare rules), attributed it to the policy
-    # engine as vendor, and fell back to the budget cap or 0.0 when nothing was priced.
-    price_rows = read_trip_prices_for_owner(db_session, user_id=user.user_id, trip_id=trip_id)
+    # Budget entries are the approved price source for workspace submissions.
+    price_rows = (
+        trip_prices
+        if trip_prices is not None
+        else read_trip_prices_for_owner(db_session, user_id=user.user_id, trip_id=trip_id)
+    )
     if not price_rows:
         raise WorkspaceProposalUnpricedError(
             "This trip has no price yet, so it cannot be submitted for approval. Enter the "
@@ -1598,50 +1629,40 @@ def build_workspace_submission_proposal(
             currency=currency, typical_amount=amount, min_amount=amount, max_amount=amount
         )
 
-    selected_options = [
-        SelectedOptionSummary(
-            category=_PRICE_COMPONENT_TPP_CATEGORY.get(row.component, "other"),
-            option_id=f"trip-price:{trip_id}:{row.component}",
-            label=COMPONENT_LABELS.get(row.component, row.component),
-            vendor=row.note or f"Entered by {row.entered_by}",
-            booking_channel=booking_channel,
-            estimated_cost=_money(row.amount),
-            justification_refs=[
-                f"Entered by {row.entered_by} on {row.captured_at[:10]}",
-                *([row.evidence_url] if row.evidence_url else []),
-            ],
-        )
-        for row in price_rows
-    ]
+    selected_options: list[SelectedOptionSummary] = []
     category_estimates: dict[str, float] = {}
+    comparables: list[ComparableOption] = []
     for row in price_rows:
-        category = _PRICE_COMPONENT_TPP_CATEGORY.get(row.component, "other")
-        category_estimates[category] = category_estimates.get(category, 0.0) + float(row.amount)
-    typical_amount = sum(category_estimates.values())
-    comparables = [
-        ComparableOption(
-            category=_PRICE_COMPONENT_TPP_CATEGORY.get(row.component, "other"),
-            label=COMPONENT_LABELS.get(row.component, row.component),
-            vendor=row.note or f"Entered by {row.entered_by}",
-            booking_channel=booking_channel,
-            estimated_cost=_money(row.amount),
-            notes=[
-                f"Entered by {row.entered_by} on {row.captured_at[:10]}",
-                *([f"Fare link: {row.evidence_url}"] if row.evidence_url else []),
-            ],
-        )
-        for row in price_rows
-    ]
-    transport_row = next((row for row in price_rows if row.component == "transport"), None)
-    if transport_row is not None and transport_row.lowest_amount is not None:
+        lines = _price_lines(row)
+        attribution = f"Entered by {row.entered_by} on {row.captured_at[:10]}"
+        for category, label, amount in lines:
+            option_id = row.trip_price_id if len(lines) == 1 else f"{row.trip_price_id}:{category}"
+            selected_options.append(
+                SelectedOptionSummary(
+                    category=category,
+                    option_id=option_id,
+                    label=label,
+                    vendor=row.note or f"Entered by {row.entered_by}",
+                    booking_channel=booking_channel,
+                    estimated_cost=_money(amount),
+                    justification_refs=[
+                        attribution,
+                        *([row.evidence_url] if category == "airfare" and row.evidence_url else []),
+                    ],
+                )
+            )
+            category_estimates[category] = category_estimates.get(category, 0.0) + amount
+        comparison_link = comparison_evidence_url(row)
+        if comparison_link is None or row.lowest_amount is None:
+            continue
         comparables.append(
             ComparableOption(
                 category="airfare",
                 label="Lowest available fare (for comparison)",
-                vendor=transport_row.note or f"Entered by {transport_row.entered_by}",
+                vendor=f"Entered by {row.entered_by}",
                 booking_channel=booking_channel,
-                estimated_cost=_money(transport_row.lowest_amount),
-                notes=[f"Entered by {transport_row.entered_by}"],
+                estimated_cost=_money(row.lowest_amount),
+                notes=[attribution, f"Comparison fare link: {comparison_link}"],
             )
         )
     summary_note = "Priced from amounts the traveller entered on the Budget tab."
@@ -1659,7 +1680,7 @@ def build_workspace_submission_proposal(
         selected_options=selected_options,
         cost_summary=ProposalCostSummary(
             currency=currency,
-            total_estimated_cost=typical_amount,
+            total_estimated_cost=sum(row.amount for row in price_rows),
             category_estimates=category_estimates,
             notes=[summary_note],
         ),
@@ -1762,11 +1783,14 @@ def submit_workspace_proposal_for_trip(
 
     from trip_planner.app.services.policy import get_workspace_policy_payload
 
+    # Bind the proposal, trip plan and saved verdict to the same price read.
+    trip_prices = read_trip_prices_for_owner(db_session, user_id=user.user_id, trip_id=trip_id)
     proposal_payload, resolved_scenario_id = build_workspace_submission_proposal(
         db_session,
         user=user,
         trip_id=trip_id,
         scenario_id=scenario_id,
+        trip_prices=trip_prices,
     )
     policy_payload = get_workspace_policy_payload(db_session, user=user, trip_id=trip_id)
     policy_state = policy_payload.get("policy_state")
@@ -1797,6 +1821,7 @@ def submit_workspace_proposal_for_trip(
         response_payload=None,
         proposal_version=str(proposal_payload.get("proposal_version") or "v1"),
         scenario_id=resolved_scenario_id,
+        trip_prices=trip_prices,
     )
 
 
@@ -1810,6 +1835,7 @@ def save_workspace_proposal_submission(
     response_payload: dict[str, Any] | None,
     proposal_version: str,
     scenario_id: str | None,
+    trip_prices: list[PersistedTripPrice] | None = None,
 ) -> dict[str, Any]:
     trip_record = _get_owned_trip_record(db_session, user=user, trip_id=trip_id)
     if trip_record.mode != "business":
@@ -1827,7 +1853,8 @@ def save_workspace_proposal_submission(
         raise ValueError("proposal.trip_id must match the workspace trip.")
 
     request = TPPRequestEnvelope.from_dict(request_payload)
-    trip_prices = read_trip_prices_for_owner(db_session, user_id=user.user_id, trip_id=trip_id)
+    if trip_prices is None:
+        trip_prices = read_trip_prices_for_owner(db_session, user_id=user.user_id, trip_id=trip_id)
     try:
         response = _resolve_submission_response(
             request,

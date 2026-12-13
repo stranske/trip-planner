@@ -14,7 +14,10 @@ class TripPriceComponent(BaseModel):
     #: None when nobody has priced this component. Never 0.0 as a stand-in for absent.
     typical_amount: float | None = None
     note: str = ""
+    transport_category: str | None = None
+    flight_amount: float | None = None
     lowest_amount: float | None = None
+    lowest_evidence_url: str | None = None
     evidence_attested: bool = False
     cabin_class: str | None = None
     flight_hours: float | None = None
@@ -49,8 +52,14 @@ class TripPriceUpsertRequest(BaseModel):
     # New components still default to USD in the service layer.
     currency: str | None = None
     note: str = Field(default="", max_length=400)
+    #: air | ground | mixed. When omitted there is no documented transport category.
+    transport_category: str | None = None
+    #: Airfare included in a mixed transport total.
+    flight_amount: float | None = None
     #: Lowest fare available for the same journey, as the traveller found it.
     lowest_amount: float | None = None
+    #: Link to the independent comparison fare.
+    lowest_evidence_url: str | None = Field(default=None, max_length=500)
     #: The traveller states they hold fare evidence (e.g. a screenshot) for the approver.
     evidence_attested: bool = False
     #: economy | premium_economy | business | first, from the traveller's quote.

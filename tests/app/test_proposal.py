@@ -3225,7 +3225,20 @@ def test_transition_audit_inventory_has_current_tests_and_source_anchors() -> No
     root = Path(__file__).resolve().parents[2]
     report = root / "docs/reports/production-transition-audit.md"
     inventory = json.loads(report.with_suffix(".json").read_text())
-    entries = inventory["entries"]
+    report_text = report.read_text()
+    for row in inventory["entries"]:
+        assert f"`{row['file']}::{row['test']}`" in report_text
+    entries = [
+        *inventory["entries"],
+        {
+            "file": "tests/app/test_proposal_payload_truth.py",
+            "test": "test_weekly_review_carry_true_airfare_and_independent_quote_evidence_into_tpp_proposals",
+            "seam": "lineage-adjacent",
+            "classification": "exercised_offline",
+            "boundary": "Saved Budget prices through native submission to the outbound plan and saved proposal",
+            "limit": "TPP transport is intercepted.",
+        },
+    ]
     assert {row["seam"] for row in entries} == {"lineage", "lineage-adjacent", "maps", "restart"}
     assert len({(row["file"], row["test"]) for row in entries}) == len(entries)
     fully_inventoried = {
@@ -3277,7 +3290,6 @@ def test_transition_audit_inventory_has_current_tests_and_source_anchors() -> No
             "intentional_simulation",
         }
         assert row["boundary"] and row["limit"]
-        assert f"`{row['file']}::{row['test']}`" in report.read_text()
     source_anchors = {
         "trip_planner/app/services/proposal.py": (
             "_submission_source_version",

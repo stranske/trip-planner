@@ -1333,6 +1333,8 @@ export async function setNotebookFocus(
   });
 }
 
+export type TransportCategory = "air" | "ground" | "mixed";
+
 export type TripPriceComponent = {
   component: string;
   label: string;
@@ -1340,8 +1342,11 @@ export type TripPriceComponent = {
   /** Null when nobody has priced this component. Never 0 as a stand-in for absent. */
   typical_amount: number | null;
   note: string;
+  transport_category?: TransportCategory | null;
+  flight_amount?: number | null;
   /** Lowest fare the traveller found for the same journey (flights row). */
   lowest_amount?: number | null;
+  lowest_evidence_url?: string | null;
   /** The traveller states they hold fare evidence to give the approver. */
   evidence_attested?: boolean;
   cabin_class?: string | null;
@@ -1376,7 +1381,10 @@ export async function saveTripPrice(
     amount: number | null;
     currency?: string;
     note?: string;
+    transport_category?: TransportCategory | null;
+    flight_amount?: number | null;
     lowest_amount?: number | null;
+    lowest_evidence_url?: string | null;
     evidence_attested?: boolean;
     cabin_class?: string | null;
     flight_hours?: number | null;

@@ -68,7 +68,10 @@ describe("TripPricesPanel", () => {
 
     await waitFor(() => {
       expect(onSave).toHaveBeenCalledWith("transport", 486, "USD", "United.com", {
+        transportCategory: null,
+        flightAmount: null,
         lowestAmount: null,
+        lowestEvidenceUrl: null,
         evidenceAttested: false,
         cabinClass: null,
         flightHours: null,
@@ -111,7 +114,10 @@ describe("TripPricesPanel", () => {
 
     await waitFor(() => {
       expect(onSave).toHaveBeenCalledWith("transport", null, "USD", "United.com", {
+        transportCategory: null,
+        flightAmount: null,
         lowestAmount: null,
+        lowestEvidenceUrl: null,
         evidenceAttested: false,
         cabinClass: null,
         flightHours: null,
@@ -120,15 +126,20 @@ describe("TripPricesPanel", () => {
     });
   });
 
-  it("sends the lowest fare and the evidence attestation with the flight price", async () => {
-    // TPP's fare rules fail when either is absent, so without these approval was blocked
-    // whatever the fare. Both are the traveller's own statement.
+  it("saves the air portion and the separate comparison evidence with a mixed total", async () => {
     const onSave = vi.fn();
     render(<TripPricesPanel prices={EMPTY} busy={false} errorMessage={null} onSave={onSave} />);
 
-    fireEvent.change(screen.getByLabelText("Flights and ground travel"), { target: { value: "486" } });
+    fireEvent.change(screen.getByLabelText("Flights and ground travel"), { target: { value: "620" } });
+    fireEvent.change(screen.getByLabelText("What does this amount cover?"), { target: { value: "mixed" } });
+    fireEvent.change(screen.getByLabelText("Airfare included in the transport total"), {
+      target: { value: "486" },
+    });
     fireEvent.change(screen.getByLabelText("Lowest fare you found for the same journey"), {
       target: { value: "470" },
+    });
+    fireEvent.change(screen.getByLabelText("Link to the separate comparison fare"), {
+      target: { value: "https://fares.example/alternate" },
     });
     fireEvent.click(
       screen.getByLabelText("I have a screenshot or other fare evidence to give my approver")
@@ -138,8 +149,11 @@ describe("TripPricesPanel", () => {
     fireEvent.click(screen.getByRole("button", { name: "Save Flights and ground travel" }));
 
     await waitFor(() => {
-      expect(onSave).toHaveBeenCalledWith("transport", 486, "USD", "", {
+      expect(onSave).toHaveBeenCalledWith("transport", 620, "USD", "", {
+        transportCategory: "mixed",
+        flightAmount: 486,
         lowestAmount: 470,
+        lowestEvidenceUrl: "https://fares.example/alternate",
         evidenceAttested: true,
         cabinClass: "economy",
         flightHours: 4.5,

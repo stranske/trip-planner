@@ -62,8 +62,11 @@ test("policy (check -> native submit -> approval packet print (real frontend/bac
   await createBusinessTrip(page);
 
   await page.getByRole("tab", { name: "Budget", exact: true }).click();
+  await page.getByLabel("What does this amount cover?", { exact: true }).selectOption("air");
   await page.getByLabel("Flights and ground travel", { exact: true }).fill(FARE_AMOUNT);
   await page.getByLabel("Lowest fare you found for the same journey", { exact: true }).fill(LOWEST_FARE);
+  await page.getByLabel("Link to the separate comparison fare", { exact: true })
+    .fill("https://fares.example/canary-comparison");
   await page.getByRole("button", { name: "Save Flights and ground travel", exact: true }).click();
   await expect(page.getByText(/\$486\b/)).toBeVisible();
 
