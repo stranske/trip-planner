@@ -245,11 +245,17 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
             original_identity = {field: original_state[field] for field in identity_fields}
             assert original_identity["trip_id"] == trip_id
             assert original_identity["proposal_id"] == f"proposal:{trip_id}"
+            source_snapshot_hash = original_state["portal_handoff"]["source_snapshot_hash"]
             prepared = consumer.post(path, json={"traveler_answers": two_app.answers})
             assert prepared.status_code == 200, prepared.text
-            review = traveler.post("/portal/handoff/receipt", data=prepared.json()["fields"])
+            preparation = prepared.json()
+            assert preparation["handoff"]["source_snapshot_hash"] == source_snapshot_hash
+            prepared_receipt = _retained_producer_receipt(original_identity["proposal_state_id"])
+            assert prepared_receipt.state == "prepared"
+            review = traveler.post("/portal/handoff/receipt", data=preparation["fields"])
             assert review.status_code == 200, review.text
             draft = next(iter(store.portal_drafts_by_id.values()))
+            assert prepared_receipt.draft_id == draft.draft_id
             submitted = consumer.post(path + "/submit", json={})
             assert submitted.status_code == 200, submitted.text
             pending = consumer.post(path + "/status", json={})
@@ -259,9 +265,12 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
             assert {field: state[field] for field in identity_fields} == original_identity
             assert handoff["receipt_status"] == "current"
             assert handoff["manager_submission_status"] == "pending_review"
-            producer_receipt = _retained_producer_receipt(original_identity["proposal_state_id"])
+            assert handoff["source_snapshot_hash"] == source_snapshot_hash
+            submitted_receipt = _retained_producer_receipt(original_identity["proposal_state_id"])
+            producer_receipt = validate_portal_receipt(
+                submitted_receipt, binding=prepared_receipt, previous=prepared_receipt
+            )
             assert producer_receipt.state == "pending_review"
-            assert producer_receipt.draft_id == draft.draft_id
             manager_review = _compliant_producer_review(store, producer_receipt)
             decided = traveler.post(
                 f"/portal/manager/reviews/{manager_review.review_id}/decision",
@@ -274,13 +283,11 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
             )
             assert decided.status_code == 303, decided.text
         saved_state = _reopen_trip(
-            two_app.cookie, workspace, path, original_identity, handoff["source_snapshot_hash"]
+            two_app.cookie, workspace, path, original_identity, source_snapshot_hash
         )
         decision = saved_state["portal_handoff"]
         final_receipt = _retained_producer_receipt(saved_state["proposal_state_id"])
-        validate_portal_receipt(
-            final_receipt.model_dump(), binding=producer_receipt, previous=producer_receipt
-        )
+        validate_portal_receipt(final_receipt, binding=prepared_receipt, previous=producer_receipt)
         decided_review = store.lookup_manager_review(manager_review.review_id)
         assert decided_review is not None
         assert final_receipt.state == "decision_recorded"
@@ -303,10 +310,14 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
                 "consumer_sha": consumer_sha,
                 "producer_sha": producer_sha,
                 "trip_id": trip_id,
+                "proposal_state_id": original_identity["proposal_state_id"],
                 "proposal_id": original_identity["proposal_id"],
                 "proposal_version": original_identity["proposal_version"],
+                "source_snapshot_hash": source_snapshot_hash,
+                "readback_proposal_state_id": saved_state["proposal_state_id"],
                 "readback_proposal_id": saved_state["proposal_id"],
                 "readback_proposal_version": saved_state["proposal_version"],
+                "readback_source_snapshot_hash": decision["source_snapshot_hash"],
                 "producer_draft_id": producer_receipt.draft_id,
                 "producer_review_id": producer_receipt.review_id,
                 "producer_execution_id": producer_receipt.execution_id,

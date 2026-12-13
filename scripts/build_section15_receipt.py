@@ -39,6 +39,7 @@ FULL_PRODUCT_REQUIRED_CHECK_NAMES = (
     "live-tpp",
 )
 _SHA = re.compile(r"[0-9a-f]{40}")
+_SNAPSHOT_HASH = re.compile(r"[0-9a-f]{64}")
 _RUN_URL = re.compile(r"https://github\.com/[^/\s?#]+/[^/\s?#]+/actions/runs/[1-9][0-9]*")
 _ARTIFACT_URL = re.compile(_RUN_URL.pattern + r"/artifacts/[1-9][0-9]*")
 
@@ -159,10 +160,14 @@ def _compliant_handoff_evidence(suites: list[ET.Element]) -> dict[str, str] | No
         "consumer_sha",
         "producer_sha",
         "trip_id",
+        "proposal_state_id",
         "proposal_id",
         "proposal_version",
+        "source_snapshot_hash",
+        "readback_proposal_state_id",
         "readback_proposal_id",
         "readback_proposal_version",
+        "readback_source_snapshot_hash",
         "producer_draft_id",
         "producer_review_id",
         "producer_execution_id",
@@ -178,8 +183,11 @@ def _compliant_handoff_evidence(suites: list[ET.Element]) -> dict[str, str] | No
         evidence["producer_verdict"] != "compliant"
         or evidence["manager_decision"] != "approved"
         or evidence["proposal_id"] != f"proposal:{evidence['trip_id']}"
+        or evidence["readback_proposal_state_id"] != evidence["proposal_state_id"]
         or evidence["readback_proposal_id"] != evidence["proposal_id"]
         or evidence["readback_proposal_version"] != evidence["proposal_version"]
+        or not _SNAPSHOT_HASH.fullmatch(evidence["source_snapshot_hash"])
+        or evidence["readback_source_snapshot_hash"] != evidence["source_snapshot_hash"]
     ):
         return None
     return {field: evidence[field] for field in fields}
