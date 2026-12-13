@@ -226,6 +226,7 @@ types-pyyaml==6.0.12.20261122
 typing-extensions==4.16.0
     # via
     #   alembic
+    #   anyio
     #   fastapi
     #   geonamescache
     #   langchain-core

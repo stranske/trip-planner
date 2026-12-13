@@ -78,7 +78,7 @@ def main(output_path: str = "data/segments_generated.json") -> None:
     openai_client.api_key = api_key
 
     response = openai_client.ChatCompletion.create(  # type: ignore[attr-defined]
-        model="gpt-4o-mini",
+        model="gpt-5.4-mini",
         messages=[{"role": "user", "content": prompt}],
         temperature=0.7,
     )

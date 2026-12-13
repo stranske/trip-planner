@@ -1,0 +1,14 @@
+{
+  "runs": [
+    {
+      "run_id": 49004625554,
+      "event": "push",
+      "branch": "main",
+      "consumer_sha": "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c",
+      "producer_sha": "d74324624ca411369b277e48e0df30b952e0a206",
+      "run_url": "https://github.com/stranske/trip-planner/actions/runs/49004625554",
+      "receipts_dir": "tests/fixtures/section15_exact_pair/missing/receipts",
+      "artifacts_expired": true
+    }
+  ]
+}

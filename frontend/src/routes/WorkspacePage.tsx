@@ -676,6 +676,46 @@ function formatPolicyPosture(workspace: WorkspaceData): string {
   return proposalState.summary.evaluation_result_status ?? "review pending";
 }
 
+const EXPIRED_POLICY_REFRESH_ERROR =
+  "Your saved travel policy has expired and could not be refreshed. Stored policy details remain advisory until a refresh succeeds.";
+
+function isPolicyStateExpired(
+  policyState: WorkspaceData["policy_state"] | null | undefined,
+  nowMs = Date.now()
+): boolean {
+  if (policyState == null) {
+    return false;
+  }
+  if (policyState.sync_status === "stale" || policyState.sync_status === "invalidated") {
+    return true;
+  }
+  const freshness = policyState.freshness;
+  if (freshness?.status === "stale" || freshness?.status === "invalidated") {
+    return true;
+  }
+  if (freshness?.invalidated_at) {
+    return true;
+  }
+  const syncStatus = policyState.sync_status;
+  const freshnessStatus = freshness?.status;
+  if (syncStatus === "current" || freshnessStatus === "current") {
+    return false;
+  }
+  const hasServerStatus =
+    (syncStatus != null && syncStatus !== "") ||
+    (freshnessStatus != null && freshnessStatus !== "");
+  if (hasServerStatus) {
+    return false;
+  }
+  if (freshness?.fresh_until) {
+    const expiryMs = Date.parse(freshness.fresh_until);
+    if (!Number.isNaN(expiryMs) && expiryMs <= nowMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
 function hasActivePolicyState(proposalState: WorkspaceData["proposal_state"]): boolean {
   if (proposalState == null) {
     return false;
@@ -1641,6 +1681,63 @@ function WorkspacePageContent({
     if (previousWorkspace !== workspace) {
       setShowWorkspaceDebugDetails(false);
     }
+  }, [workspace]);
+
+  useEffect(() => {
+    if (
+      workspace.trip_record.trip.mode !== "business" ||
+      !isPolicyStateExpired(workspace.policy_state)
+    ) {
+      return;
+    }
+    let cancelled = false;
+    const tripId = workspace.trip_record.trip.trip_id;
+    const startEpoch = workspaceEpochRef.current;
+    const refreshVersion = ++proposalRefreshVersion.current;
+    const isCurrentRefresh = () =>
+      !cancelled &&
+      isMountedRef.current &&
+      workspaceEpochRef.current === startEpoch &&
+      proposalRefreshVersion.current === refreshVersion;
+    setProposalBusyLabel("Refreshing expired travel policy…");
+    setProposalError(null);
+    setProposalStatusMessage(null);
+
+    // Let StrictMode discard its first effect before starting a policy sync.
+    Promise.resolve()
+      .then(() => (isCurrentRefresh() ? syncWorkspacePolicy(tripId) : undefined))
+      .then((syncedPolicy) => {
+        if (!isCurrentRefresh()) {
+          return;
+        }
+        if (syncedPolicy != null) {
+          setCurrentWorkspace((current) => {
+            const updated = { ...current, policy_state: syncedPolicy };
+            currentWorkspaceRef.current = updated;
+            return updated;
+          });
+        }
+        if (syncedPolicy == null || isPolicyStateExpired(syncedPolicy)) {
+          setProposalError(EXPIRED_POLICY_REFRESH_ERROR);
+          return;
+        }
+        setProposalError(null);
+        setProposalStatusMessage("Travel policy refreshed.");
+      })
+      .catch(() => {
+        if (isCurrentRefresh()) {
+          setProposalError(EXPIRED_POLICY_REFRESH_ERROR);
+        }
+      })
+      .finally(() => {
+        if (isCurrentRefresh()) {
+          setProposalBusyLabel(null);
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
   }, [workspace]);
 
   useEffect(() => {
@@ -2660,7 +2757,8 @@ function WorkspacePageContent({
     const refreshVersion = ++proposalRefreshVersion.current;
     try {
       let submissionWorkspace = currentWorkspace;
-      if (readPolicyContext(submissionWorkspace) == null) {
+      const hadExpiredPolicy = isPolicyStateExpired(submissionWorkspace.policy_state);
+      if (readPolicyContext(submissionWorkspace) == null || hadExpiredPolicy) {
         // The step nothing ever performed. Without it buildProposalSubmissionPayload
         // throws "Policy context is not available for this workspace." and the button
         // appears to do nothing at all.
@@ -2668,10 +2766,23 @@ function WorkspacePageContent({
         const syncedPolicy = await syncWorkspacePolicy(
           submissionWorkspace.trip_record.trip.trip_id
         );
+        if (refreshVersion !== proposalRefreshVersion.current) {
+          return;
+        }
         // Merge the synced policy in rather than refetching, so nothing else the
         // traveller has on screen is replaced underneath them.
-        submissionWorkspace = { ...submissionWorkspace, policy_state: syncedPolicy };
-        setCurrentWorkspace(submissionWorkspace);
+        if (syncedPolicy != null) {
+          submissionWorkspace = { ...submissionWorkspace, policy_state: syncedPolicy };
+          currentWorkspaceRef.current = submissionWorkspace;
+          setCurrentWorkspace(submissionWorkspace);
+        }
+        if (
+          isPolicyStateExpired(submissionWorkspace.policy_state) ||
+          (hadExpiredPolicy && syncedPolicy == null)
+        ) {
+          setProposalError(EXPIRED_POLICY_REFRESH_ERROR);
+          return;
+        }
         setProposalBusyLabel("Submitting for approval…");
       }
       const nextProposalState = await submitTripForApproval(submissionWorkspace, selectedScenarioId);

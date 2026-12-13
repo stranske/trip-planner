@@ -78,6 +78,10 @@ class WorkspacePolicyMissingForSubmissionError(ValueError):
     """The trip must have a synced policy before proposal submission."""
 
 
+class WorkspacePolicyStaleForSubmissionError(ValueError):
+    """The stored trip policy is stale, invalidated, or invalid and must be refreshed."""
+
+
 class WorkspaceProposalRouteUnavailableError(ValueError):
     """The requested route, or every measured route, has been rejected."""
 
@@ -1807,6 +1811,41 @@ def get_workspace_proposal_payload(
     }
 
 
+def _require_current_policy_for_submission(policy_payload: dict[str, Any]) -> str:
+    policy_state = policy_payload.get("policy_state")
+    if not isinstance(policy_state, dict):
+        raise WorkspacePolicyMissingForSubmissionError(
+            "This trip has no travel policy yet. Sync the policy for your organization "
+            "before submitting for approval."
+        )
+    summary = policy_payload.get("summary")
+    summary_dict = summary if isinstance(summary, dict) else {}
+    freshness = policy_state.get("freshness")
+    freshness_dict = freshness if isinstance(freshness, dict) else {}
+    if (
+        summary_dict.get("status") == "policy_state_invalid"
+        or summary_dict.get("is_stale") is True
+        or summary_dict.get("sync_status") != "current"
+        or policy_state.get("sync_status") != "current"
+        or freshness_dict.get("status") != "current"
+    ):
+        raise WorkspacePolicyStaleForSubmissionError(
+            "This trip's saved travel policy has expired or is no longer current. "
+            "Refresh the travel policy before submitting for approval."
+        )
+    organization_id = str(policy_state.get("organization_id") or "")
+    constraint_set = policy_state.get("constraint_set")
+    constraint_set_id = (
+        str(constraint_set.get("policy_id") or "") if isinstance(constraint_set, dict) else ""
+    )
+    if not organization_id or not constraint_set_id:
+        raise WorkspacePolicyMissingForSubmissionError(
+            "This trip has no travel policy yet. Sync the policy for your organization "
+            "before submitting for approval."
+        )
+    return organization_id
+
+
 def submit_workspace_proposal_for_trip(
     db_session: Session,
     *,
@@ -1823,17 +1862,14 @@ def submit_workspace_proposal_for_trip(
 
     from trip_planner.app.services.policy import get_workspace_policy_payload
 
+    policy_payload = get_workspace_policy_payload(db_session, user=user, trip_id=trip_id)
+    organization_id = _require_current_policy_for_submission(policy_payload)
     proposal_payload, resolved_scenario_id = build_workspace_submission_proposal(
         db_session,
         user=user,
         trip_id=trip_id,
         scenario_id=scenario_id,
     )
-    policy_payload = get_workspace_policy_payload(db_session, user=user, trip_id=trip_id)
-    policy_state = policy_payload.get("policy_state")
-    organization_id = ""
-    if isinstance(policy_state, dict):
-        organization_id = str(policy_state.get("organization_id") or "")
 
     proposal_id = str(proposal_payload["proposal_id"])
     request_payload = TPPRequestEnvelope(

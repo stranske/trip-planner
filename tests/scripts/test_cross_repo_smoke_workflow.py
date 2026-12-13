@@ -753,3 +753,225 @@ def test_receipt_builder_cli_writes_configured_receipt_without_result(
         "not hosted",
     ):
         assert boundary in receipt["environment"]
+
+
+def test_weekly_review_report_resolves_configured_pair_from_workflow(workflow: dict) -> None:
+    repo_root = WORKFLOW_PATH.resolve().parents[2]
+    consumer = "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c"
+    producer = workflow["env"]["TPP_PINNED_REF"]
+    resolved = receipts.resolve_configured_pair(
+        repo_root=repo_root,
+        workflow_path=WORKFLOW_PATH,
+        consumer_sha=consumer,
+    )
+    assert resolved == (consumer, producer)
+
+
+@pytest.mark.parametrize("default_head", ["origin", "main", "HEAD"])
+def test_configured_pair_uses_default_branch_without_consumer_sha(
+    tmp_path: Path, default_head: str, workflow: dict
+) -> None:
+    def git(*args: str) -> str:
+        return subprocess.run(
+            ["git", *args], cwd=tmp_path, check=True, capture_output=True, text=True
+        ).stdout.strip()
+
+    git("init", "--initial-branch=main")
+    git("config", "user.name", "Section 15 Test")
+    git("config", "user.email", "section15@example.com")
+    git("config", "commit.gpgSign", "false")
+    git("commit", "--allow-empty", "-m", "local main")
+    local_main = git("rev-parse", "HEAD")
+    git("switch", "-c", "topic")
+    git("commit", "--allow-empty", "-m", "remote default")
+    remote_default = git("rev-parse", "HEAD")
+    git("commit", "--allow-empty", "-m", "checked-out work")
+    git("switch", "--detach", "HEAD")
+    expected = git("rev-parse", "HEAD")
+    git("symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    if default_head == "origin":
+        git("update-ref", "refs/remotes/origin/trunk", remote_default)
+        expected = remote_default
+    elif default_head == "main":
+        expected = local_main
+    else:
+        git("update-ref", "-d", "refs/heads/main")
+
+    assert receipts.resolve_configured_pair(repo_root=tmp_path, workflow_path=WORKFLOW_PATH) == (
+        expected,
+        workflow["env"]["TPP_PINNED_REF"],
+    )
+
+
+@pytest.mark.parametrize(
+    "fixture_name, expected_status",
+    [
+        ("current", "current"),
+        ("stale", "historical"),
+        ("missing", "unavailable"),
+        ("empty", "unavailable"),
+    ],
+)
+def test_weekly_review_report_offline_retained_runs(
+    fixture_name: str, expected_status: str
+) -> None:
+    repo_root = WORKFLOW_PATH.resolve().parents[2]
+    consumer = "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c"
+    manifest = (
+        repo_root / "tests/fixtures/section15_exact_pair" / fixture_name / "retained_runs.json"
+    )
+    report = receipts.weekly_review_report(
+        repo_root=repo_root,
+        workflow_path=WORKFLOW_PATH,
+        coverage_map_path=repo_root / "docs/design-coverage-map.md",
+        retained_runs_path=manifest,
+        consumer_sha=consumer,
+    )
+    assert report["selection_status"] == expected_status
+    if expected_status == "current":
+        assert all(
+            report["observed_layers"][layer]["passing"] for layer in receipts.SMOKE_OBSERVED_LAYERS
+        )
+
+
+@pytest.fixture
+def retained_run(tmp_path: Path) -> dict[str, Any]:
+    fixture_dir = WORKFLOW_PATH.parents[2] / "tests/fixtures/section15_exact_pair/current"
+    shutil.copytree(fixture_dir, tmp_path, dirs_exist_ok=True)
+    run = json.loads((tmp_path / "retained_runs.json").read_text())["runs"][0]
+    run.update(receipts_dir="receipts", evidence_dir="evidence")
+    return run
+
+
+def _report_retained_run(repo_root: Path, run: dict[str, Any]) -> dict[str, Any]:
+    return receipts.weekly_review_report(
+        repo_root=repo_root,
+        workflow_path=WORKFLOW_PATH,
+        coverage_map_path=WORKFLOW_PATH.parents[2] / "docs/design-coverage-map.md",
+        retained_runs=[run],
+        consumer_sha=run["consumer_sha"],
+    )
+
+
+@pytest.mark.parametrize(
+    "field, value, error",
+    [
+        (None, None, "missing retained pinned_two_app receipt"),
+        ("consumer_sha", "a" * 40, "receipt consumer_sha mismatch"),
+        ("producer_sha", "b" * 40, "receipt producer_sha mismatch"),
+        ("run", _RUN + "1", "receipt run mismatch"),
+        ("command", "pytest other_tests", "receipt command mismatch"),
+        ("artifact", "{run}/artifacts/not-an-id", "receipt artifact"),
+    ],
+)
+def test_weekly_review_rejects_missing_or_mismatched_receipt(
+    tmp_path: Path, retained_run: dict[str, Any], field: str | None, value: str | None, error: str
+) -> None:
+    path = tmp_path / "receipts/pinned_two_app.json"
+    if field is None:
+        path.unlink()
+    else:
+        receipt = json.loads(path.read_text())
+        receipt[field] = value.format(run=retained_run["run_url"]) if value is not None else value
+        path.write_text(json.dumps(receipt))
+
+    report = _report_retained_run(tmp_path, retained_run)
+    layer = report["observed_layers"]["pinned_two_app"]
+    assert report["selection_status"] == "unavailable"
+    assert layer["passing"] is False
+    assert any(error in reason for reason in layer["validation_errors"])
+
+
+@pytest.mark.parametrize(
+    "field, value",
+    [("run_id", 1), ("run_url", "https://example.com/actions/runs/49004625554")],
+)
+def test_weekly_review_rejects_invalid_manifest_run_identity(
+    tmp_path: Path, retained_run: dict[str, Any], field: str, value: str | int
+) -> None:
+    retained_run[field] = value
+    report = _report_retained_run(tmp_path, retained_run)
+    assert report["selection_status"] == "unavailable"
+    assert report["selected_run"] is None
+    assert report["observed_layers"] is None
+
+
+def test_weekly_review_rejects_evidence_directory_outside_repository(
+    tmp_path: Path, retained_run: dict[str, Any]
+) -> None:
+    retained_run["evidence_dir"] = ".."
+    report = _report_retained_run(tmp_path, retained_run)
+    assert report["selection_status"] == "unavailable"
+    for layer in report["observed_layers"].values():
+        assert layer["passing"] is False
+        assert "inside the repository" in layer["validation_errors"][0]
+
+
+@pytest.mark.parametrize(
+    "filename, old, new, error",
+    [
+        ("pinned_two_app.junit.xml", None, None, "pytest report missing"),
+        (
+            "pinned_two_app.junit.xml",
+            'tests="3"',
+            'tests="4"',
+            "evidence observed result mismatch",
+        ),
+        (
+            "pinned_two_app.junit.xml",
+            'skipped="0"',
+            'skipped="1"',
+            "pytest skipped required tests",
+        ),
+        (
+            "pinned_two_app.junit.xml",
+            'tests="3"',
+            'tests="invalid"',
+            "pytest report has invalid counts",
+        ),
+        (
+            "configured_full_product.result.json",
+            None,
+            None,
+            "strict full-product result missing",
+        ),
+        (
+            "configured_full_product.result.json",
+            "--live-tpp=required",
+            "--live-tpp=off",
+            "evidence command mismatch",
+        ),
+        (
+            "configured_full_product.result.json",
+            '"live-tpp", "status": "PASS"',
+            '"live-tpp", "status": "FAIL"',
+            "not every required check passed",
+        ),
+        (
+            "configured_full_product.result.json",
+            '"map-provider", "status": "SKIPPED"',
+            '"map-provider", "status": "PASS"',
+            "evidence optional observations mismatch",
+        ),
+    ],
+)
+def test_weekly_review_rejects_missing_or_mismatched_evidence(
+    tmp_path: Path,
+    retained_run: dict[str, Any],
+    filename: str,
+    old: str | None,
+    new: str | None,
+    error: str,
+) -> None:
+    path = tmp_path / "evidence" / filename
+    if old is None:
+        path.unlink()
+    else:
+        assert new is not None
+        path.write_text(path.read_text().replace(old, new, 1))
+
+    report = _report_retained_run(tmp_path, retained_run)
+    observed = report["observed_layers"][filename.split(".", 1)[0]]
+    assert report["selection_status"] == "unavailable"
+    assert observed["passing"] is False
+    assert any(error in reason for reason in observed["validation_errors"])
