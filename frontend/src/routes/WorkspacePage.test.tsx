@@ -784,11 +784,12 @@ const plannerSessionPayload = {
   ],
 } satisfies PlannerSessionResponse;
 
-function renderWorkspacePage() {
+function renderWorkspacePage(reactStrictMode = false) {
   return render(
     <TestMemoryRouter>
       <WorkspacePage />
-    </TestMemoryRouter>
+    </TestMemoryRouter>,
+    { reactStrictMode }
   );
 }
 
@@ -3752,7 +3753,7 @@ describe("WorkspacePage", () => {
     );
   });
 
-  it("requests a policy sync when returning to a business trip with an expired policy and restores submission", async () => {
+  it("refreshes an expired business policy once in StrictMode and restores submission", async () => {
     const expiredPolicy = {
       organization_id: "org-northwind",
       constraint_set: { policy_id: "policy-standard-2026-02" },
@@ -3782,7 +3783,7 @@ describe("WorkspacePage", () => {
       trips: Promise.resolve(tripComparisonPayload),
     });
 
-    renderWorkspacePage();
+    renderWorkspacePage(true);
 
     await waitFor(() => {
       expect(mockedSyncWorkspacePolicy).toHaveBeenCalledWith("trip-business-tokyo-summit");

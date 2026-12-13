@@ -1683,18 +1683,20 @@ function WorkspacePageContent({
     const tripId = workspace.trip_record.trip.trip_id;
     const startEpoch = workspaceEpochRef.current;
     const refreshVersion = ++proposalRefreshVersion.current;
+    const isCurrentRefresh = () =>
+      !cancelled &&
+      isMountedRef.current &&
+      workspaceEpochRef.current === startEpoch &&
+      proposalRefreshVersion.current === refreshVersion;
     setProposalBusyLabel("Refreshing expired travel policy…");
     setProposalError(null);
     setProposalStatusMessage(null);
 
-    syncWorkspacePolicy(tripId)
+    // Let StrictMode discard its first effect before starting a policy sync.
+    Promise.resolve()
+      .then(() => (isCurrentRefresh() ? syncWorkspacePolicy(tripId) : undefined))
       .then((syncedPolicy) => {
-        if (
-          cancelled ||
-          !isMountedRef.current ||
-          workspaceEpochRef.current !== startEpoch ||
-          proposalRefreshVersion.current !== refreshVersion
-        ) {
+        if (!isCurrentRefresh()) {
           return;
         }
         if (syncedPolicy != null) {
@@ -1712,23 +1714,12 @@ function WorkspacePageContent({
         setProposalStatusMessage("Travel policy refreshed.");
       })
       .catch(() => {
-        if (
-          cancelled ||
-          !isMountedRef.current ||
-          workspaceEpochRef.current !== startEpoch ||
-          proposalRefreshVersion.current !== refreshVersion
-        ) {
-          return;
+        if (isCurrentRefresh()) {
+          setProposalError(EXPIRED_POLICY_REFRESH_ERROR);
         }
-        setProposalError(EXPIRED_POLICY_REFRESH_ERROR);
       })
       .finally(() => {
-        if (
-          !cancelled &&
-          isMountedRef.current &&
-          workspaceEpochRef.current === startEpoch &&
-          proposalRefreshVersion.current === refreshVersion
-        ) {
+        if (isCurrentRefresh()) {
           setProposalBusyLabel(null);
         }
       });
