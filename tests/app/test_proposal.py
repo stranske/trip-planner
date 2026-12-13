@@ -1,5 +1,6 @@
 import json
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Literal, Self, cast
 
@@ -3203,9 +3204,13 @@ def test_proposal_state_persists_across_create_app_restart(
     )
 
     def policy_response(request, _response_payload, *, trip_plan_payload):
+        now = datetime.now(UTC)
         fixture = _load_fixture("policy", "standard_policy_sync.json")["response"]
         fixture["request_id"] = request.request_id
         fixture["correlation_id"] = request.correlation_id.to_dict()
+        freshness = fixture["result_payload"]["freshness"]
+        freshness["captured_at"] = now.isoformat().replace("+00:00", "Z")
+        freshness["fresh_until"] = (now + timedelta(days=1)).isoformat().replace("+00:00", "Z")
         return TPPResponseEnvelope.from_dict(fixture)
 
     monkeypatch.setattr(policy_service, "_resolve_policy_response", policy_response)

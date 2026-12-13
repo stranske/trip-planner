@@ -784,11 +784,12 @@ const plannerSessionPayload = {
   ],
 } satisfies PlannerSessionResponse;
 
-function renderWorkspacePage() {
+function renderWorkspacePage(reactStrictMode = false) {
   return render(
     <TestMemoryRouter>
       <WorkspacePage />
-    </TestMemoryRouter>
+    </TestMemoryRouter>,
+    { reactStrictMode }
   );
 }
 
@@ -3750,6 +3751,183 @@ describe("WorkspacePage", () => {
     expect(mockedSyncWorkspacePolicy.mock.invocationCallOrder[0]).toBeLessThan(
       mockedSubmitTripForApproval.mock.invocationCallOrder[0]
     );
+  });
+
+  it("refreshes an expired business policy once in StrictMode and restores submission", async () => {
+    const expiredPolicy = {
+      organization_id: "org-northwind",
+      constraint_set: { policy_id: "policy-standard-2026-02" },
+      freshness: {
+        status: "stale",
+        fresh_until: "2026-02-16T11:58:00Z",
+      },
+    };
+    const refreshedPolicy = {
+      organization_id: "org-northwind",
+      constraint_set: { policy_id: "policy-standard-2026-02" },
+      sync_status: "current",
+      freshness: {
+        status: "current",
+        fresh_until: "2099-02-17T11:58:00Z",
+      },
+    };
+    mockedSyncWorkspacePolicy.mockResolvedValue(refreshedPolicy);
+    mockedSubmitTripForApproval.mockResolvedValue(workspacePayload.proposal_state);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+        proposal_state: null,
+        policy_state: expiredPolicy,
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage(true);
+
+    await waitFor(() => {
+      expect(mockedSyncWorkspacePolicy).toHaveBeenCalledWith("trip-business-tokyo-summit");
+    });
+
+    await selectWorkspaceTab("Policy");
+    await waitFor(() => {
+      expect(screen.getByText("Travel policy refreshed.")).toBeInTheDocument();
+    });
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
+
+    await waitFor(() => {
+      expect(mockedSubmitTripForApproval).toHaveBeenCalledWith(
+        expect.objectContaining({ policy_state: refreshedPolicy }),
+        expect.anything()
+      );
+    });
+    expect(mockedSyncWorkspacePolicy).toHaveBeenCalledTimes(1);
+  });
+
+  it("treats server-current policy as fresh even when fresh_until is behind the browser clock", async () => {
+    const clockSkewedCurrentPolicy = {
+      organization_id: "org-northwind",
+      constraint_set: { policy_id: "policy-standard-2026-02" },
+      sync_status: "current",
+      freshness: {
+        status: "current",
+        fresh_until: "2020-01-01T00:00:00Z",
+      },
+    };
+    mockedSyncWorkspacePolicy.mockResolvedValue(clockSkewedCurrentPolicy);
+    mockedSubmitTripForApproval.mockResolvedValue(workspacePayload.proposal_state);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+        proposal_state: null,
+        policy_state: clockSkewedCurrentPolicy,
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+
+    await selectWorkspaceTab("Policy");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
+
+    await waitFor(() => {
+      expect(mockedSubmitTripForApproval).toHaveBeenCalledWith(
+        expect.objectContaining({ policy_state: clockSkewedCurrentPolicy }),
+        expect.anything()
+      );
+    });
+    expect(mockedSyncWorkspacePolicy).not.toHaveBeenCalled();
+  });
+
+  it("keeps advisory policy when pre-submit sync returns null", async () => {
+    const expiredPolicy = {
+      organization_id: "org-northwind",
+      constraint_set: { policy_id: "policy-standard-2026-02" },
+      freshness: {
+        status: "stale",
+        fresh_until: "2026-02-16T11:58:00Z",
+      },
+    };
+    mockedSyncWorkspacePolicy.mockResolvedValue(null);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+        proposal_state: null,
+        policy_state: expiredPolicy,
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage(true);
+
+    await waitFor(() => {
+      expect(mockedSyncWorkspacePolicy).toHaveBeenCalled();
+    });
+
+    await selectWorkspaceTab("Policy");
+    await waitFor(() => {
+      expect(
+        screen.getByText(/saved travel policy has expired and could not be refreshed/i)
+      ).toBeInTheDocument();
+    });
+
+    const user = userEvent.setup();
+    mockedSyncWorkspacePolicy.mockClear();
+    mockedSyncWorkspacePolicy.mockResolvedValue(null);
+    await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
+
+    await waitFor(() => {
+      expect(mockedSyncWorkspacePolicy).toHaveBeenCalled();
+      expect(mockedSubmitTripForApproval).not.toHaveBeenCalled();
+    });
+  });
+
+  it("keeps expired policy advisory and blocks submission when refresh fails", async () => {
+    const expiredPolicy = {
+      organization_id: "org-northwind",
+      constraint_set: { policy_id: "policy-standard-2026-02" },
+      freshness: {
+        status: "stale",
+        fresh_until: "2026-02-16T11:58:00Z",
+      },
+    };
+    mockedSyncWorkspacePolicy.mockResolvedValue(expiredPolicy);
+    mockedSubmitTripForApproval.mockResolvedValue(workspacePayload.proposal_state);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+        proposal_state: null,
+        policy_state: expiredPolicy,
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(mockedSyncWorkspacePolicy).toHaveBeenCalledWith("trip-business-tokyo-summit");
+    });
+
+    await selectWorkspaceTab("Policy");
+    await waitFor(() => {
+      expect(
+        screen.getByText(/saved travel policy has expired and could not be refreshed/i)
+      ).toBeInTheDocument();
+    });
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
+
+    await waitFor(() => {
+      expect(mockedSyncWorkspacePolicy).toHaveBeenCalledTimes(2);
+    });
+    expect(mockedSubmitTripForApproval).not.toHaveBeenCalled();
   });
 
   it("surfaces an error when approval submission fails", async () => {

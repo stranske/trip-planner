@@ -1,6 +1,7 @@
 import json
 import re
 from collections.abc import Iterator
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any, Literal, Self
 from urllib import error as urllib_error
@@ -11,6 +12,7 @@ from fastapi.testclient import TestClient
 from trip_planner.app.main import create_app
 from trip_planner.app.routes import errors as route_errors
 from trip_planner.app.routes import policy as policy_routes
+from trip_planner.app.services import policy as policy_service
 from trip_planner.app.services.auth import AuthenticatedUser
 from trip_planner.app.services.policy import _tpp_trip_plan_payload
 from trip_planner.integrations.tpp import TPPTransportError
@@ -119,7 +121,15 @@ def client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[TestClie
     reset_database_state()
 
 
-def test_workspace_policy_import_persists_constraint_set_and_readiness(client: TestClient) -> None:
+def test_workspace_policy_import_persists_constraint_set_and_readiness(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        policy_service,
+        "_current_utc_time",
+        lambda: datetime(2026, 2, 15, 14, 0, tzinfo=UTC),
+    )
     created = client.post(
         "/api/trips",
         json={
@@ -206,8 +216,14 @@ def test_workspace_policy_import_maps_tpp_failure_to_blocking_reasons(client: Te
 @pytest.mark.parametrize("freshness_status", ["current", "stale"])
 def test_workspace_policy_reload_pass_status_with_blocking_issues_is_non_compliant(
     client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
     freshness_status: str,
 ) -> None:
+    monkeypatch.setattr(
+        policy_service,
+        "_current_utc_time",
+        lambda: datetime(2026, 2, 15, 14, 0, tzinfo=UTC),
+    )
     created = client.post(
         "/api/trips",
         json={

@@ -10,6 +10,7 @@ from __future__ import annotations
 import json
 import re
 import subprocess
+from datetime import datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -19,6 +20,7 @@ from scripts.reconcile_pr_acceptance_checkboxes import (
     reconciled_checklist_complete,
     verification_doc_gates_pass,
 )
+from scripts.tpp_http_canary_stub import TppCanaryStubHandler
 
 NAMED_JOURNEY_TITLE_FRAGMENT = (
     "policy (check -> native submit -> approval packet print "
@@ -27,6 +29,13 @@ NAMED_JOURNEY_TITLE_FRAGMENT = (
 )
 DELIBERATE_BREAK_COMMIT = "039d13fb"
 DELIBERATE_BREAK_REVERT_COMMIT = "87d7f2eb"
+
+
+def test_tpp_canary_stub_policy_snapshot_expires_one_day_after_generated() -> None:
+    snapshot = TppCanaryStubHandler._policy_snapshot()
+    generated = datetime.fromisoformat(snapshot["generated_at"])
+    expires = datetime.fromisoformat(snapshot["expires_at"])
+    assert expires - generated == timedelta(days=1)
 
 
 def test_canary_script_starts_tpp_stub_and_exports_tpp_base_url() -> None:
