@@ -33,9 +33,7 @@ class PersistedTripPrice(Base):
 
     __tablename__ = "persisted_trip_prices"
     __table_args__ = (
-        UniqueConstraint(
-            "trip_id", "component", name="uq_persisted_trip_prices_trip_component"
-        ),
+        UniqueConstraint("trip_id", "component", name="uq_persisted_trip_prices_trip_component"),
     )
 
     trip_price_id: Mapped[str] = mapped_column(String(128), primary_key=True)
@@ -77,9 +75,7 @@ class PersistedTripPrice(Base):
     #: Link to the fare the traveller chose (a Google Flights or airline page), printed on
     #: the packet and sent to TPP as fare evidence. The traveller's own link; never fetched.
     evidence_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(
-        DateTime(timezone=True), default=_utcnow
-    )
+    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )
