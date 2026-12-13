@@ -1,0 +1,20 @@
+{
+  "artifact": "https://github.com/stranske/trip-planner/actions/runs/49004625554/artifacts/291045678",
+  "command": "../Travel-Plan-Permission/.venv/bin/python -m pytest tests/integration/test_tpp_portal_contract.py tests/integration/test_authenticated_two_app_handoff.py -q",
+  "consumer_sha": "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c",
+  "environment": "GitHub Actions ubuntu-latest runner, CPython 3.14.0; one interpreter (TPP .venv) importing both apps; pinned Travel-Plan-Permission producer served by in-process uvicorn on 127.0.0.1 loopback HTTP; trip-planner consumer in-process; TPP bootstrap-token auth with test-minted tokens and test signing secrets; temporary SQLite stores; no external providers; not hosted and not in an approved deployment perimeter",
+  "layer": "pinned_two_app",
+  "observations_outside_claim": [],
+  "observed_result": {
+    "errors": 0,
+    "exit_code": 0,
+    "failed": 0,
+    "passed": 3,
+    "skipped": 0,
+    "status": "PASS",
+    "summary": "3 passed, 0 failed, 0 errors, 0 skipped of 3 pinned two-app tests",
+    "tests": 3
+  },
+  "producer_sha": "d74324624ca411369b277e48e0df30b952e0a206",
+  "run": "https://github.com/stranske/trip-planner/actions/runs/49004625554"
+}

@@ -798,3 +798,68 @@ def test_emitted_section15_receipts_round_trip_through_claim_validator(
             "observations_outside_claim"
         ]
         assert "map-provider" not in receipt["observed_result"]["summary"]
+
+
+def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_reviewed_claims() -> None:
+    """Current pair smoke receipts report observed layers separately from reviewed claims."""
+    from scripts import build_section15_receipt as section15
+
+    root = Path(__file__).resolve().parents[2]
+    coverage_path = root / "docs/design-coverage-map.md"
+    coverage_before = coverage_path.read_text(encoding="utf-8")
+    workflow_path = root / ".github/workflows/cross-repo-smoke.yml"
+    consumer = "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c"
+    producer = "d74324624ca411369b277e48e0df30b952e0a206"
+
+    current = section15.weekly_review_report(
+        repo_root=root,
+        workflow_path=workflow_path,
+        coverage_map_path=coverage_path,
+        retained_runs_path=root / "tests/fixtures/section15_exact_pair/current/retained_runs.json",
+        consumer_sha=consumer,
+    )
+    assert coverage_path.read_text(encoding="utf-8") == coverage_before
+    assert current["configured_pair"] == {
+        "consumer_sha": consumer,
+        "producer_sha": producer,
+        "producer_pin": producer,
+    }
+    assert current["selection_status"] == "current"
+    assert current["selected_run"]["run_id"] == 49004625554
+    observed = current["observed_layers"]
+    assert observed is not None
+    for layer in section15.SMOKE_OBSERVED_LAYERS:
+        assert observed[layer]["passing"] is True
+        assert observed[layer]["observed_result"]["status"] == "PASS"
+        assert observed[layer]["observed_result"]["skipped"] == 0
+    outside = observed["configured_full_product"]["observations_outside_claim"]
+    assert {"name": "map-provider", "status": "SKIPPED"} in outside
+    reviewed = current["reviewed_execution_claims"]
+    assert len(reviewed) == len(_PROOF_LAYERS)
+    assert all(claim["status"] == "UNVERIFIED" for claim in reviewed)
+    claim_by_layer = {claim["layer"]: claim for claim in reviewed}
+    for layer in section15.SMOKE_OBSERVED_LAYERS:
+        assert claim_by_layer[layer]["status"] == "UNVERIFIED"
+
+    stale = section15.weekly_review_report(
+        repo_root=root,
+        workflow_path=workflow_path,
+        coverage_map_path=coverage_path,
+        retained_runs_path=root / "tests/fixtures/section15_exact_pair/stale/retained_runs.json",
+        consumer_sha=consumer,
+    )
+    assert stale["selection_status"] == "historical"
+    assert stale["pair_mismatch"]["configured"]["consumer_sha"] == consumer
+    assert stale["observed_layers"] is None
+
+    unavailable = section15.weekly_review_report(
+        repo_root=root,
+        workflow_path=workflow_path,
+        coverage_map_path=coverage_path,
+        retained_runs_path=root / "tests/fixtures/section15_exact_pair/missing/retained_runs.json",
+        consumer_sha=consumer,
+    )
+    assert unavailable["selection_status"] == "unavailable"
+    assert unavailable["unavailable_reason"] == "retained artifacts expired or missing"
+
+    assert coverage_path.read_text(encoding="utf-8") == coverage_before
