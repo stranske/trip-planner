@@ -552,7 +552,11 @@ def test_pinned_two_app_receipt_records_actual_counts(
     assert evidence["readback_proposal_state_id"] == evidence["proposal_state_id"] == "state-1"
     assert evidence["readback_proposal_id"] == evidence["proposal_id"]
     assert evidence["readback_proposal_version"] == evidence["proposal_version"]
-    assert evidence["readback_source_snapshot_hash"] == evidence["source_snapshot_hash"] == snapshot_hash
+    assert (
+        evidence["readback_source_snapshot_hash"]
+        == evidence["source_snapshot_hash"]
+        == snapshot_hash
+    )
     assert evidence["producer_verdict"] == "compliant"
     assert evidence["manager_decision"] == "approved"
     assert evidence["manager_decision_at"] == "2026-12-13T00:00:00+00:00"
