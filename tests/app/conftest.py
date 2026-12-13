@@ -9,7 +9,7 @@ policy service.
 import copy
 import json
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -55,7 +55,7 @@ def tpp_client(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Test
     )
 
     def policy_response(request: Any, _response_payload: Any, *, trip_plan_payload: Any) -> Any:
-        now = datetime.now(UTC)
+        now = policy_service._current_utc_time()
         response = copy.deepcopy(fixture["response"])
         response["request_id"] = request.request_id
         response["correlation_id"] = request.correlation_id.to_dict()

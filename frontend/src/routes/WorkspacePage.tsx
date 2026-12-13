@@ -696,6 +696,17 @@ function isPolicyStateExpired(
   if (freshness?.invalidated_at) {
     return true;
   }
+  const syncStatus = policyState.sync_status;
+  const freshnessStatus = freshness?.status;
+  if (syncStatus === "current" || freshnessStatus === "current") {
+    return false;
+  }
+  const hasServerStatus =
+    (syncStatus != null && syncStatus !== "") ||
+    (freshnessStatus != null && freshnessStatus !== "");
+  if (hasServerStatus) {
+    return false;
+  }
   if (freshness?.fresh_until) {
     const expiryMs = Date.parse(freshness.fresh_until);
     if (!Number.isNaN(expiryMs) && expiryMs <= nowMs) {
@@ -2760,7 +2771,7 @@ function WorkspacePageContent({
         }
         // Merge the synced policy in rather than refetching, so nothing else the
         // traveller has on screen is replaced underneath them.
-        if (syncedPolicy !== undefined) {
+        if (syncedPolicy != null) {
           submissionWorkspace = { ...submissionWorkspace, policy_state: syncedPolicy };
           currentWorkspaceRef.current = submissionWorkspace;
           setCurrentWorkspace(submissionWorkspace);
