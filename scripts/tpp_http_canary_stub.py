@@ -7,6 +7,7 @@ import argparse
 import json
 import re
 import sys
+from datetime import UTC, datetime, timedelta
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from socketserver import BaseServer
 from typing import Any
@@ -104,11 +105,12 @@ class TppCanaryStubHandler(BaseHTTPRequestHandler):
 
     @staticmethod
     def _policy_snapshot() -> dict[str, Any]:
+        now = datetime.now(UTC)
         return {
             "trip_id": "placeholder",
             "freshness": "current",
-            "generated_at": GENERATED_AT,
-            "expires_at": "2026-11-17T12:00:00Z",
+            "generated_at": now.isoformat().replace("+00:00", "Z"),
+            "expires_at": (now + timedelta(days=1)).isoformat().replace("+00:00", "Z"),
             "invalidated_at": None,
             "invalidation_reason": None,
             "policy_status": "pass",

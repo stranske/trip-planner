@@ -698,7 +698,15 @@ export type WorkspaceData = {
   budget_state: BudgetWorkspaceState;
   policy_state?: {
     organization_id?: string;
+    sync_status?: string;
     constraint_set?: { policy_id?: string } & Record<string, unknown>;
+    freshness?: {
+      status?: string;
+      captured_at?: string;
+      fresh_until?: string | null;
+      invalidated_at?: string | null;
+      invalidation_reason?: string | null;
+    } | null;
   } | null;
   proposal_state: {
     proposal_state_id: string;
