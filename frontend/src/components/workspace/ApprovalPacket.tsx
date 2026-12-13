@@ -93,7 +93,8 @@ function policyTripLimit(workspace: WorkspaceData): { amount: number; ruleId: st
 
 
 function fareEvidenceIdentity(url: string): string {
-  return url.split("#", 1)[0].replace(/^https:\/\/[^/?#]+/i, (authority) => authority.toLowerCase());
+  return url.split("#", 1)[0].replace(/^https:\/\/[^/?#]+/i, (authority) => authority.toLowerCase().replace(/:0*443$/, ""))
+    .replace(/^(https:\/\/[^/?#]+)(?=\?|$)/i, "$1/");
 }
 
 export function ApprovalPacket({
@@ -224,7 +225,7 @@ export function ApprovalPacket({
             </tfoot>
           </table>
         )}
-        {flight && (flight.transport_category === "air" || flight.transport_category === "mixed") ? (
+        {flight && flight.typical_amount != null && flight.transport_category !== "ground" ? (
           <ul className="approval-packet-fare-detail" data-testid="approval-packet-fare-detail">
             <li>
               Airfare:{" "}
