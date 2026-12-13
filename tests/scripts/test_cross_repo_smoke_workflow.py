@@ -693,3 +693,46 @@ def test_receipt_builder_cli_writes_configured_receipt_without_result(
         "not hosted",
     ):
         assert boundary in receipt["environment"]
+
+
+def test_weekly_review_report_resolves_configured_pair_from_workflow(workflow: dict) -> None:
+    repo_root = WORKFLOW_PATH.resolve().parents[2]
+    consumer = "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c"
+    producer = workflow["env"]["TPP_PINNED_REF"]
+    resolved = receipts.resolve_configured_pair(
+        repo_root=repo_root,
+        workflow_path=WORKFLOW_PATH,
+        consumer_sha=consumer,
+    )
+    assert resolved == (consumer, producer)
+
+
+@pytest.mark.parametrize(
+    "fixture_name, expected_status",
+    [
+        ("current", "current"),
+        ("stale", "historical"),
+        ("missing", "unavailable"),
+        ("empty", "unavailable"),
+    ],
+)
+def test_weekly_review_report_offline_retained_runs(
+    fixture_name: str, expected_status: str
+) -> None:
+    repo_root = WORKFLOW_PATH.resolve().parents[2]
+    consumer = "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c"
+    manifest = (
+        repo_root / "tests/fixtures/section15_exact_pair" / fixture_name / "retained_runs.json"
+    )
+    report = receipts.weekly_review_report(
+        repo_root=repo_root,
+        workflow_path=WORKFLOW_PATH,
+        coverage_map_path=repo_root / "docs/design-coverage-map.md",
+        retained_runs_path=manifest,
+        consumer_sha=consumer,
+    )
+    assert report["selection_status"] == expected_status
+    if expected_status == "current":
+        assert all(
+            report["observed_layers"][layer]["passing"] for layer in receipts.SMOKE_OBSERVED_LAYERS
+        )

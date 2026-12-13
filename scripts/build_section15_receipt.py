@@ -12,10 +12,11 @@ import argparse
 import json
 import platform
 import re
+import subprocess
 import sys
 import xml.etree.ElementTree as ET
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 CONFIGURED_FULL_PRODUCT_COMMAND = (
     "python scripts/check_full_product_verification.py --live-tpp=required"
@@ -39,6 +40,9 @@ FULL_PRODUCT_REQUIRED_CHECK_NAMES = (
 _SHA = re.compile(r"[0-9a-f]{40}")
 _RUN_URL = re.compile(r"https://github\.com/[^/\s?#]+/[^/\s?#]+/actions/runs/[1-9][0-9]*")
 _ARTIFACT_URL = re.compile(_RUN_URL.pattern + r"/artifacts/[1-9][0-9]*")
+_TPP_PINNED_REF = re.compile(r"^\s*TPP_PINNED_REF:\s*([0-9a-f]{40})\s*$", re.MULTILINE)
+SMOKE_OBSERVED_LAYERS = ("pinned_two_app", "configured_full_product")
+SelectionStatus = Literal["current", "historical", "unavailable"]
 
 
 def environment(layer: str, *, runner: str, python_version: str) -> str:
@@ -239,7 +243,281 @@ def build_receipt(
     }
 
 
-def main(argv: list[str] | None = None) -> int:
+def parse_tpp_pinned_ref(workflow_text: str) -> str | None:
+    """Read the configured producer pin from cross-repo-smoke workflow text."""
+    match = _TPP_PINNED_REF.search(workflow_text)
+    return match.group(1) if match else None
+
+
+def load_reviewed_execution_claims(coverage_map_path: Path) -> list[dict[str, Any]]:
+    """Return execution claims from the coverage map registry without modifying it."""
+    text = coverage_map_path.read_text(encoding="utf-8")
+    blocks = re.findall(r"```json\n(.*?)\n```", text, re.DOTALL)
+    if len(blocks) != 1:
+        raise ValueError("coverage map must contain one execution-claims JSON block")
+    payload = json.loads(blocks[0])
+    claims = payload.get("execution_claims")
+    if not isinstance(claims, list):
+        raise ValueError("execution_claims must be a list")
+    return claims
+
+
+def resolve_configured_pair(
+    *,
+    repo_root: Path,
+    workflow_path: Path,
+    consumer_sha: str | None = None,
+) -> tuple[str, str]:
+    """Resolve the current consumer SHA and configured producer pin."""
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+    producer_sha = parse_tpp_pinned_ref(workflow_text)
+    if producer_sha is None:
+        raise ValueError("cross-repo-smoke workflow is missing a full TPP_PINNED_REF")
+    if consumer_sha is not None and consumer_sha.strip():
+        resolved_consumer = consumer_sha.strip()
+    else:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            cwd=repo_root,
+            check=True,
+            capture_output=True,
+            text=True,
+        )
+        resolved_consumer = completed.stdout.strip()
+    if not _SHA.fullmatch(resolved_consumer):
+        raise ValueError("consumer SHA must be a full 40-character revision")
+    return resolved_consumer, producer_sha
+
+
+def _run_sort_key(run: dict[str, Any]) -> tuple[int, str]:
+    run_id = run.get("run_id")
+    if isinstance(run_id, int):
+        return run_id, ""
+    if isinstance(run_id, str) and run_id.isdigit():
+        return int(run_id), ""
+    return 0, str(run_id)
+
+
+def select_exact_main_push_run(
+    runs: list[dict[str, Any]],
+    *,
+    consumer_sha: str,
+    producer_sha: str,
+) -> tuple[dict[str, Any] | None, SelectionStatus]:
+    """Pick the newest exact-main push run for the configured pair, if retained."""
+    main_pushes = [
+        run
+        for run in runs
+        if run.get("event") == "push"
+        and run.get("branch") == "main"
+        and isinstance(run.get("run_url"), str)
+    ]
+    exact = [
+        run
+        for run in main_pushes
+        if run.get("consumer_sha") == consumer_sha and run.get("producer_sha") == producer_sha
+    ]
+    if exact:
+        return max(exact, key=_run_sort_key), "current"
+    if main_pushes:
+        return max(main_pushes, key=_run_sort_key), "historical"
+    return None, "unavailable"
+
+
+def _load_retained_receipt(path: Path) -> dict[str, Any] | None:
+    receipt = _load_json(path)
+    return receipt if isinstance(receipt, dict) else None
+
+
+def _receipt_pair_matches_run(
+    receipt: dict[str, Any],
+    *,
+    layer: str,
+    consumer_sha: str,
+    producer_sha: str,
+    run_url: str,
+) -> list[str]:
+    reasons = []
+    if receipt.get("layer") != layer:
+        reasons.append(f"{layer} receipt layer mismatch")
+    for field, expected in (
+        ("consumer_sha", consumer_sha),
+        ("producer_sha", producer_sha),
+        ("run", run_url),
+    ):
+        if receipt.get(field) != expected:
+            reasons.append(f"{layer} receipt {field} mismatch")
+    artifact = receipt.get("artifact")
+    if not isinstance(artifact, str) or artifact.rsplit("/artifacts/", 1)[0] != run_url:
+        reasons.append(f"{layer} receipt artifact must belong to the recorded run")
+    return reasons
+
+
+def _observed_layer_from_receipt(
+    receipt: dict[str, Any], *, layer: str, reasons: list[str]
+) -> dict[str, Any]:
+    observed = receipt.get("observed_result")
+    entry: dict[str, Any] = {
+        "layer": layer,
+        "run": receipt.get("run"),
+        "artifact": receipt.get("artifact"),
+        "command": receipt.get("command"),
+        "observed_result": observed if isinstance(observed, dict) else None,
+        "observations_outside_claim": (
+            receipt.get("observations_outside_claim")
+            if isinstance(receipt.get("observations_outside_claim"), list)
+            else []
+        ),
+        "validation_errors": reasons,
+    }
+    if isinstance(observed, dict) and observed.get("status") == "PASS":
+        entry["passing"] = True
+    else:
+        entry["passing"] = False
+    return entry
+
+
+def weekly_review_report(
+    *,
+    repo_root: Path,
+    workflow_path: Path,
+    coverage_map_path: Path,
+    retained_runs_path: Path | None = None,
+    retained_runs: list[dict[str, Any]] | None = None,
+    consumer_sha: str | None = None,
+) -> dict[str, Any]:
+    """Read-only status for the configured pair, same-run receipts and reviewed claims."""
+    consumer, producer = resolve_configured_pair(
+        repo_root=repo_root,
+        workflow_path=workflow_path,
+        consumer_sha=consumer_sha,
+    )
+    claims = load_reviewed_execution_claims(coverage_map_path)
+    if retained_runs is None:
+        if retained_runs_path is None:
+            runs: list[dict[str, Any]] = []
+        else:
+            payload = _load_json(retained_runs_path)
+            raw = payload.get("runs") if isinstance(payload, dict) else None
+            runs = raw if isinstance(raw, list) else []
+    else:
+        runs = retained_runs
+
+    selected, selection_status = select_exact_main_push_run(
+        runs, consumer_sha=consumer, producer_sha=producer
+    )
+    report: dict[str, Any] = {
+        "configured_pair": {
+            "consumer_sha": consumer,
+            "producer_sha": producer,
+            "producer_pin": producer,
+        },
+        "selection_status": selection_status,
+        "selected_run": None,
+        "observed_layers": None,
+        "reviewed_execution_claims": claims,
+    }
+    if selected is None:
+        return report
+
+    report["selected_run"] = {
+        key: selected.get(key)
+        for key in ("run_id", "run_url", "consumer_sha", "producer_sha", "event", "branch")
+    }
+    if selected.get("artifacts_expired") is True:
+        report["selection_status"] = "unavailable"
+        report["unavailable_reason"] = "retained artifacts expired or missing"
+        return report
+    if selection_status == "historical":
+        report["pair_mismatch"] = {
+            "configured": {"consumer_sha": consumer, "producer_sha": producer},
+            "run": {
+                "consumer_sha": selected.get("consumer_sha"),
+                "producer_sha": selected.get("producer_sha"),
+            },
+        }
+        return report
+
+    receipts_dir = selected.get("receipts_dir")
+    if not isinstance(receipts_dir, str):
+        report["selection_status"] = "unavailable"
+        report["unavailable_reason"] = "selected run retained no receipt directory"
+        return report
+    base = (repo_root / receipts_dir).resolve()
+    if not base.is_relative_to(repo_root.resolve()):
+        report["selection_status"] = "unavailable"
+        report["unavailable_reason"] = "receipt directory escapes repository"
+        return report
+
+    run_url = selected["run_url"]
+    layers: dict[str, Any] = {}
+    layer_errors: list[str] = []
+    for layer in SMOKE_OBSERVED_LAYERS:
+        receipt_path = base / f"{layer}.json"
+        receipt = _load_retained_receipt(receipt_path)
+        if receipt is None:
+            layer_errors.append(f"missing retained {layer} receipt")
+            layers[layer] = {
+                "layer": layer,
+                "passing": False,
+                "validation_errors": [f"missing retained {layer} receipt"],
+            }
+            continue
+        reasons = _receipt_pair_matches_run(
+            receipt,
+            layer=layer,
+            consumer_sha=consumer,
+            producer_sha=producer,
+            run_url=run_url,
+        )
+        layer_errors.extend(reasons)
+        layers[layer] = _observed_layer_from_receipt(receipt, layer=layer, reasons=reasons)
+
+    if layer_errors or not all(layers[layer].get("passing") for layer in SMOKE_OBSERVED_LAYERS):
+        report["selection_status"] = "unavailable"
+        report["unavailable_reason"] = "retained receipts missing or not passing for the exact pair"
+    else:
+        report["selection_status"] = "current"
+    report["observed_layers"] = layers
+    return report
+
+
+def report_main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        description="Report Section 15 smoke evidence for the configured main/producer pair."
+    )
+    parser.add_argument("--repo-root", type=Path, default=Path.cwd())
+    parser.add_argument(
+        "--workflow",
+        type=Path,
+        default=Path(".github/workflows/cross-repo-smoke.yml"),
+    )
+    parser.add_argument(
+        "--coverage-map",
+        type=Path,
+        default=Path("docs/design-coverage-map.md"),
+    )
+    parser.add_argument("--retained-runs", type=Path, required=True)
+    parser.add_argument("--consumer-sha", default="")
+    parser.add_argument("--output", type=Path)
+    args = parser.parse_args(argv)
+    repo_root = args.repo_root.resolve()
+    report = weekly_review_report(
+        repo_root=repo_root,
+        workflow_path=(repo_root / args.workflow).resolve(),
+        coverage_map_path=(repo_root / args.coverage_map).resolve(),
+        retained_runs_path=(repo_root / args.retained_runs).resolve(),
+        consumer_sha=args.consumer_sha.strip() or None,
+    )
+    rendered = json.dumps(report, indent=2, sort_keys=True) + "\n"
+    if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
+        args.output.write_text(rendered, encoding="utf-8")
+    print(rendered, end="")
+    return 0
+
+
+def build_main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--layer", choices=sorted(EXPECTED_COMMANDS), required=True)
     parser.add_argument("--consumer-sha", default="")
@@ -278,6 +556,13 @@ def main(argv: list[str] | None = None) -> int:
     for reason in observed.get("ineligible_reasons", []):
         print(f"  ineligible: {reason}", file=sys.stderr)
     return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    argv = list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0] == "report":
+        return report_main(argv[1:])
+    return build_main(argv)
 
 
 if __name__ == "__main__":
