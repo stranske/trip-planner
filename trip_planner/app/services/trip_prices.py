@@ -30,6 +30,7 @@ from trip_planner.pricing import SourcedPrice, UnsourcedPriceError, manual_overr
 #: matches how an approval packet is read, not the planner's internal option taxonomy.
 #: Cabin classes the traveller can choose, matching TPP's cabin rule vocabulary.
 CABIN_CLASSES: tuple[str, ...] = ("economy", "premium_economy", "business", "first")
+TRANSPORT_CATEGORIES = ("air", "ground", "mixed")
 
 PRICE_COMPONENTS: tuple[str, ...] = (
     "transport",
@@ -129,6 +130,42 @@ def _validated_evidence_url(url: str | None) -> str | None:
     return text
 
 
+def _validate_transport_category(
+    component: str, category: str | None, flight_amount: float | None, total: float
+) -> None:
+    if category is not None and (component != "transport" or category not in TRANSPORT_CATEGORIES):
+        raise TripPriceInvalidError("transport category must be air, ground, or mixed")
+    if flight_amount is not None and (category != "mixed" or not 0 <= flight_amount <= total):
+        raise TripPriceInvalidError("airfare must be within the mixed transport total")
+
+
+def airfare_amount(row: PersistedTripPrice) -> float | None:
+    """Read the portion of a saved transport entry with explicit airfare attribution."""
+    if row.component == "transport":
+        if row.transport_category == "air":
+            return row.amount
+        if row.transport_category == "mixed":
+            return row.flight_amount
+    return None
+
+
+def _fare_evidence_identity(url: str) -> str:
+    parsed = urlparse(url)
+    return parsed._replace(netloc=parsed.netloc.lower(), fragment="").geturl()
+
+
+def comparison_evidence_url(row: PersistedTripPrice) -> str | None:
+    """Identify the saved comparison quote by its own evidence."""
+    url = row.lowest_evidence_url
+    if airfare_amount(row) is None or row.lowest_amount is None or not url:
+        return None
+    if row.evidence_url and _fare_evidence_identity(url) == _fare_evidence_identity(
+        row.evidence_url
+    ):
+        return None
+    return url
+
+
 # Only policy determinants participate: save timestamps and descriptive notes do not.
 POLICY_PRICE_FIELDS = (
     "amount",
@@ -138,6 +175,12 @@ POLICY_PRICE_FIELDS = (
     "cabin_class",
     "flight_hours",
 )
+TRANSPORT_POLICY_FIELDS = (
+    "transport_category",
+    "flight_amount",
+    "evidence_url",
+    "lowest_evidence_url",
+)
 
 
 def policy_price_evidence(rows: list[PersistedTripPrice]) -> list[dict[str, Any]]:
@@ -146,6 +189,11 @@ def policy_price_evidence(rows: list[PersistedTripPrice]) -> list[dict[str, Any]
         {
             "component": row.component,
             **{field: getattr(row, field) for field in POLICY_PRICE_FIELDS},
+            **(
+                {field: getattr(row, field) for field in TRANSPORT_POLICY_FIELDS}
+                if row.component == "transport"
+                else {}
+            ),
         }
         for row in sorted(rows, key=lambda row: row.component)
     ]
@@ -170,7 +218,10 @@ def save_trip_price(
     amount: float | None,
     currency: str | None = None,
     note: str = "",
+    transport_category: str | None = None,
+    flight_amount: float | None = None,
     lowest_amount: float | None = None,
+    lowest_evidence_url: str | None = None,
     evidence_attested: bool = False,
     cabin_class: str | None = None,
     flight_hours: float | None = None,
@@ -222,6 +273,7 @@ def save_trip_price(
         )
     except (UnsourcedPriceError, TypeError, ValueError) as error:
         raise TripPriceInvalidError(str(error)) from error
+    _validate_transport_category(component, transport_category, flight_amount, price.amount)
     if lowest_amount is not None:
         try:
             lowest = manual_override(
@@ -244,6 +296,7 @@ def save_trip_price(
     else:
         hours = None
     link = _validated_evidence_url(evidence_url)
+    comparison_link = _validated_evidence_url(lowest_evidence_url)
 
     determinants = {
         "amount": price.amount,
@@ -252,7 +305,12 @@ def save_trip_price(
         "evidence_attested": bool(evidence_attested),
         "cabin_class": cabin_class,
         "flight_hours": hours,
+        "transport_category": transport_category,
+        "flight_amount": flight_amount,
+        "lowest_evidence_url": comparison_link,
     }
+    if component == "transport":
+        determinants["evidence_url"] = link
     material_change = existing is None or any(
         getattr(existing, field) != value for field, value in determinants.items()
     )
@@ -271,7 +329,10 @@ def save_trip_price(
                 entered_by=price.source.attributed_to,
                 note=note.strip()[:400],
                 captured_at=price.source.captured_at,
+                transport_category=transport_category,
+                flight_amount=flight_amount,
                 lowest_amount=lowest,
+                lowest_evidence_url=comparison_link,
                 evidence_attested=bool(evidence_attested),
                 cabin_class=cabin_class,
                 flight_hours=hours,
@@ -284,7 +345,10 @@ def save_trip_price(
         existing.entered_by = price.source.attributed_to
         existing.note = note.strip()[:400]
         existing.captured_at = price.source.captured_at
+        existing.transport_category = transport_category
+        existing.flight_amount = flight_amount
         existing.lowest_amount = lowest
+        existing.lowest_evidence_url = comparison_link
         existing.evidence_attested = bool(evidence_attested)
         existing.cabin_class = cabin_class
         existing.flight_hours = hours
@@ -334,7 +398,14 @@ def build_trip_prices_payload(rows: list[PersistedTripPrice]) -> dict[str, Any]:
                 "currency": entered[component].currency if component in entered else "USD",
                 "typical_amount": entered[component].amount if component in entered else None,
                 "note": entered[component].note if component in entered else "",
+                "transport_category": (
+                    entered[component].transport_category if component in entered else None
+                ),
+                "flight_amount": entered[component].flight_amount if component in entered else None,
                 "lowest_amount": entered[component].lowest_amount if component in entered else None,
+                "lowest_evidence_url": (
+                    entered[component].lowest_evidence_url if component in entered else None
+                ),
                 "evidence_attested": (
                     bool(entered[component].evidence_attested) if component in entered else False
                 ),

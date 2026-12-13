@@ -81,7 +81,7 @@ def test_combined_transport_amount_is_not_mapped_as_airfare() -> None:
     assert "selected_fare" not in fields
     assert "flight_cost" not in fields
     assert "flight_pref_outbound.roundtrip_cost" not in fields
-    assert fields["lowest_fare"] == "350.00"
+    assert "lowest_fare" not in fields
     assert fields["cabin_class"] == "economy"
     assert fields["flight_duration_hours"] == "2.5"
     assert fields["fare_evidence_attached"] == "true"

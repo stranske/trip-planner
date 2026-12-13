@@ -31,7 +31,9 @@ const PRICED: TripPricesState = {
       currency: "USD",
       typical_amount: 486,
       note: "United.com economy",
+      transport_category: "air",
       lowest_amount: 470,
+      lowest_evidence_url: "https://fares.example/alternate",
       evidence_attested: true,
       cabin_class: "economy",
       flight_hours: 4.25,
@@ -145,6 +147,30 @@ describe("ApprovalPacket", () => {
     expect(screen.getByTestId("approval-packet-fare-link")).toHaveTextContent(
       "Fare link: https://www.google.com/travel/flights/booking?tfs=abc"
     );
+  });
+
+  it("preserves saved facts when the airfare split is missing", () => {
+    const [flight, ...others] = PRICED.components;
+    const prices: TripPricesState = {
+      ...PRICED,
+      components: [{ ...flight, transport_category: "mixed", flight_amount: null }, ...others],
+    };
+    render(<ApprovalPacket workspace={workspace()} prices={prices} onPrint={vi.fn()} />);
+    const fare = screen.getByTestId("approval-packet-fare-detail");
+    expect(fare).toHaveTextContent("Airfare: not documented");
+    expect(fare).toHaveTextContent("no separate quote documented");
+    expect(fare).toHaveTextContent("Cabin: economy");
+    expect(screen.getByTestId("approval-packet-fare-link")).toHaveTextContent(flight.evidence_url ?? "");
+  });
+
+  it("does not count the selected fare URL again with a different hostname spelling", () => {
+    const [flight, ...others] = PRICED.components;
+    const prices: TripPricesState = {
+      ...PRICED,
+      components: [{ ...flight, lowest_evidence_url: "https://WWW.GOOGLE.COM/travel/flights/booking?tfs=abc#quote" }, ...others],
+    };
+    render(<ApprovalPacket workspace={workspace()} prices={prices} onPrint={vi.fn()} />);
+    expect(screen.getByTestId("approval-packet-fare-detail")).toHaveTextContent("no separate quote documented");
   });
 
   it("does not invent a budget cap when none was set", () => {

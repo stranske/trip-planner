@@ -92,6 +92,10 @@ function policyTripLimit(workspace: WorkspaceData): { amount: number; ruleId: st
 }
 
 
+function fareEvidenceIdentity(url: string): string {
+  return url.split("#", 1)[0].replace(/^https:\/\/[^/?#]+/i, (authority) => authority.toLowerCase());
+}
+
 export function ApprovalPacket({
   workspace,
   onPrint,
@@ -113,6 +117,14 @@ export function ApprovalPacket({
     (component) => component.typical_amount == null
   );
   const flight = (prices?.components ?? []).find((component) => component.component === "transport");
+  const airfare = flight?.transport_category === "air"
+    ? flight.typical_amount
+    : flight?.transport_category === "mixed" ? flight.flight_amount : null;
+  const comparisonLink = flight?.lowest_evidence_url;
+  const comparisonFare = airfare != null && comparisonLink &&
+    fareEvidenceIdentity(comparisonLink) !== fareEvidenceIdentity(flight?.evidence_url ?? "")
+    ? flight?.lowest_amount
+    : null;
   const requester =
     requesterName?.trim() || prices?.total?.price_source.attributed_to || "Not recorded";
 
@@ -212,14 +224,19 @@ export function ApprovalPacket({
             </tfoot>
           </table>
         )}
-        {flight && flight.typical_amount != null ? (
+        {flight && (flight.transport_category === "air" || flight.transport_category === "mixed") ? (
           <ul className="approval-packet-fare-detail" data-testid="approval-packet-fare-detail">
             <li>
-              Lowest fare found for the same journey:{" "}
-              {flight.lowest_amount != null
-                ? formatMoney({ currency: flight.currency, typical_amount: flight.lowest_amount })
-                : "not given"}
+              Airfare:{" "}
+              {airfare == null ? "not documented" : formatMoney({ currency: flight.currency, typical_amount: airfare })}
             </li>
+            <li>
+              Lowest fare found for the same journey:{" "}
+              {comparisonFare != null
+                ? formatMoney({ currency: flight.currency, typical_amount: comparisonFare })
+                : "no separate quote documented"}
+            </li>
+            {comparisonFare != null && <li>Comparison fare link: {comparisonLink}</li>}
             <li>Cabin: {flight.cabin_class ? flight.cabin_class.replace(/_/g, " ") : "not given"}</li>
             {flight.evidence_url ? (
               <li data-testid="approval-packet-fare-link">

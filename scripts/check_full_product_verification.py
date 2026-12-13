@@ -1628,7 +1628,10 @@ def _run_live_tpp_journey(
                 # production must continue to reject missing traveler-supplied facts.
                 price_input: dict[str, Any] = {
                     "component": "transport",
+                    "transport_category": "air",
                     "amount": 620.0,
+                    "evidence_url": "https://example.com/verification/selected-fare",
+                    "lowest_evidence_url": "https://example.com/verification/comparison-fare",
                     "lowest_amount": (
                         620.0 if expected_evaluation_status == "compliant" else 400.0
                     ),

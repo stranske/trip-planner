@@ -129,6 +129,14 @@
       "limit": "Synthetic external TPP responses; does not prove remote policy service."
     },
     {
+      "file": "tests/app/test_proposal_payload_truth.py",
+      "test": "test_weekly_review_carry_true_airfare_and_independent_quote_evidence_into_tpp_proposals",
+      "seam": "lineage-adjacent",
+      "classification": "exercised_offline",
+      "boundary": "Saved trip prices -> native proposal submission -> captured TPP plan with airfare classification and independent comparison evidence.",
+      "limit": "Intercepted external TPP responses exercise the consumer payload without claiming remote policy-service acceptance."
+    },
+    {
       "file": "tests/integrations/test_canonical_state_seam.py",
       "test": "test_canonical_state_seam_persists_planner_turn_and_proposal_lifecycle",
       "seam": "restart",

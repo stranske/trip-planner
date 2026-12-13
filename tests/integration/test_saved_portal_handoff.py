@@ -364,6 +364,27 @@ def test_handoff_binds_policy_details_even_when_the_form_and_verdict_status_are_
     "saved_portal_handoff",
     [
         {
+            "transport_category": "mixed",
+            "flight_amount": 315.0,
+            "lowest_amount": 290.0,
+            "lowest_evidence_url": "https://fares.example/alternate",
+        },
+    ],
+    indirect=True,
+)
+def test_saved_mixed_price_prefills_airfare_and_independent_quote(saved_portal_handoff) -> None:
+    _, _, _, form = saved_portal_handoff
+    fields = form["fields"]
+    assert fields["selected_fare"] == fields["flight_cost"] == "315.00"
+    assert fields["lowest_fare"] == "290.00"
+    assert "USD 430.00" in fields["notes"]
+    assert "Comparison fare evidence: https://fares.example/alternate" in fields["notes"]
+
+
+@pytest.mark.parametrize(
+    "saved_portal_handoff",
+    [
+        {
             "lowest_amount": 350.0,
             "cabin_class": "business",
             "flight_hours": 8.5,
@@ -386,8 +407,6 @@ def test_saved_flight_facts_prefill_the_form_without_inventing_airfare(
     price = session.get(PersistedTripPrice, f"trip-price:{trip_id}:transport")
     assert price is not None
     expected_flight_fields = {
-        "lowest_cost_roundtrip": f"{price.lowest_amount:.2f}",
-        "lowest_fare": f"{price.lowest_amount:.2f}",
         "cabin_class": price.cabin_class,
         "flight_duration_hours": str(price.flight_hours),
         "fare_evidence_attached": "true" if price.evidence_attested else "false",
@@ -416,10 +435,13 @@ def test_saved_flight_facts_prefill_the_form_without_inventing_airfare(
     assert form["method"] == "POST"
     assert response.headers["cache-control"] == "no-store"
     assert form["fields"].items() >= expected_flight_fields.items()
-    # The persisted transport amount can include ground travel, so it is not airfare.
-    assert {"selected_fare", "flight_cost", "flight_pref_outbound.roundtrip_cost"}.isdisjoint(
-        form["fields"]
-    )
+    assert {
+        "selected_fare",
+        "flight_cost",
+        "flight_pref_outbound.roundtrip_cost",
+        "lowest_cost_roundtrip",
+        "lowest_fare",
+    }.isdisjoint(form["fields"])
     assert "USD 430.00" in form["fields"]["notes"]
     assert form["handoff"] == saved_metadata
     assert form == first_form

@@ -355,7 +355,10 @@ def test_submit_builds_costed_proposal_not_policy_preview(
         f"/api/workspace/{trip_id}/prices",
         json={
             "component": "transport",
+            "transport_category": "air",
             "amount": 620.0,
+            "evidence_url": "https://example.com/test/selected-fare",
+            "lowest_evidence_url": "https://example.com/test/comparison-fare",
             "lowest_amount": 400.0,
             "currency": "USD",
             "note": "Entered fare for native proposal submit test",
@@ -924,7 +927,10 @@ def test_same_focused_input_fails_with_previous_staged_put_behavior_and_passes_a
         f"/api/workspace/{trip_id}/prices",
         json={
             "component": "transport",
+            "transport_category": "air",
             "amount": 620.0,
+            "evidence_url": "https://example.com/test/selected-fare",
+            "lowest_evidence_url": "https://example.com/test/comparison-fare",
             "lowest_amount": 400.0,
             "currency": "USD",
             "note": "Synthetic full-product verification fare evidence",
@@ -1619,7 +1625,10 @@ def test_weekly_review_require_a_policy_refresh_when_a_saved_business_trip_retur
         f"/api/workspace/{trip_id}/prices",
         json={
             "component": "transport",
+            "transport_category": "air",
             "amount": 620.0,
+            "evidence_url": "https://example.com/test/selected-fare",
+            "lowest_evidence_url": "https://example.com/test/comparison-fare",
             "lowest_amount": 620.0,
             "currency": "USD",
             "note": "Entered fare for policy expiry lifecycle check",

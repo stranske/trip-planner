@@ -10,7 +10,15 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, String, UniqueConstraint, false
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from trip_planner.persistence.db import Base
@@ -46,9 +54,14 @@ class PersistedTripPrice(Base):
     #: Where they got it, in their own words: "United.com, 21 Sep" or "Concur quote".
     note: Mapped[str] = mapped_column(String(400), default="")
     captured_at: Mapped[str] = mapped_column(String(64))
-    #: The lowest fare the traveller found for the same journey, when they give one. Sent to
-    #: TPP as `lowest_fare`; its fare-comparison rule fails without it.
+    #: Explicitly entered mode for the transport total. Older rows have no classification.
+    transport_category: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: Separately entered airfare within a mixed transport total.
+    flight_amount: Mapped[float | None] = mapped_column(Float(), nullable=True)
+    #: The lowest fare the traveller found for the same journey, when they give one.
     lowest_amount: Mapped[float | None] = mapped_column(Float(), nullable=True)
+    #: Evidence for the comparison fare, independent of the selected fare's evidence.
+    lowest_evidence_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     #: The traveller's statement that they hold fare evidence (e.g. a screenshot) to give the
     #: approver. An attestation, not an attachment; sent as `fare_evidence_attached`.
     evidence_attested: Mapped[bool] = mapped_column(
