@@ -257,6 +257,8 @@ def _notes(snapshot: dict[str, Any]) -> str:
             f"Price {row.get('label') or row.get('component')}: {amount_text}; "
             f"{note}; entered by {attribution} on {captured}."
         )
+        if row.get("lowest_evidence_url"):
+            lines.append(f"Comparison fare evidence: {row['lowest_evidence_url']}")
     lines.append(
         "This prior policy result and these prices are context only; TPP recalculates policy "
         "from the completed portal draft."
@@ -265,13 +267,7 @@ def _notes(snapshot: dict[str, Any]) -> str:
 
 
 def _flight_fields(transport: dict[str, Any] | None) -> dict[str, str]:
-    if not transport or not (
-        any(
-            transport.get(key) is not None
-            for key in ("flight_amount", "lowest_amount", "cabin_class", "flight_hours")
-        )
-        or transport.get("evidence_attested") is True
-    ):
+    if not transport or transport.get("transport_category") == "ground":
         return {}
 
     fields: dict[str, str] = {}
@@ -288,14 +284,16 @@ def _flight_fields(transport: dict[str, Any] | None) -> dict[str, str]:
                 "flight_cost": amount,
             }
         )
-    lowest = _money(transport.get("lowest_amount"))
+    lowest = _money(transport.get("lowest_amount")) if transport.get("lowest_evidence_url") else ""
     if lowest:
         fields.update({"lowest_cost_roundtrip": lowest, "lowest_fare": lowest})
     if transport.get("cabin_class"):
         fields["cabin_class"] = str(transport["cabin_class"])
     if transport.get("flight_hours") is not None:
         fields["flight_duration_hours"] = str(transport["flight_hours"])
-    if transport.get("evidence_attested") is not None:
+    if transport.get("evidence_attested") is True or (
+        fields and transport.get("evidence_attested") is False
+    ):
         fields["fare_evidence_attached"] = "true" if transport["evidence_attested"] else "false"
     return fields
 

@@ -63,8 +63,10 @@ def test_the_trip_plan_carries_what_tpp_rules_read(client: TestClient) -> None:
         json={
             "component": "transport",
             "amount": 486.0,
+            "transport_category": "air",
             "note": "United.com economy",
             "lowest_amount": 470.0,
+            "lowest_evidence_url": "https://fares.example/comparison",
             "evidence_attested": True,
             "cabin_class": "economy",
             "flight_hours": 4.5,
@@ -90,6 +92,7 @@ def test_the_trip_plan_carries_what_tpp_rules_read(client: TestClient) -> None:
     assert plan["transportation_mode"] == "air"
     assert plan["estimated_cost"] == pytest.approx(1098.0)
     assert {item["category"] for item in plan["expenses"]} == {"airfare", "lodging"}
+    assert plan["comparable_hotels"] is None
     assert "department" not in plan
     assert "funding_source" not in plan
 
@@ -99,12 +102,102 @@ def test_an_absent_attestation_is_sent_as_absent_not_as_true(client: TestClient)
 
     trip_id = _business_trip(client)
     _seed_policy(client, trip_id)
-    client.put(f"/api/workspace/{trip_id}/prices", json={"component": "transport", "amount": 486.0})
+    client.put(
+        f"/api/workspace/{trip_id}/prices",
+        json={"component": "transport", "amount": 486.0, "transport_category": "air"},
+    )
 
     assert _submit(client, trip_id).status_code == 200
     plan = _SENT[-1]
     assert plan["fare_evidence_attached"] is False
     assert plan["lowest_fare"] is None
+
+
+@pytest.mark.parametrize(
+    ("category", "flight_amount", "comparison_url", "expected_costs", "expected_lowest"),
+    [
+        ("air", None, None, {"airfare": 620.0}, None),
+        ("ground", None, "https://fares.example/alternate", {"ground_transport": 620.0}, None),
+        (
+            "mixed",
+            480.0,
+            "https://fares.example/alternate",
+            {"airfare": 480.0, "ground_transport": 140.0},
+            480.0,
+        ),
+        ("air", None, "https://fares.example/selected#details", {"airfare": 620.0}, None),
+        ("mixed", None, None, {"other": 620.0}, None),
+        (None, None, None, {"other": 620.0}, None),
+    ],
+    ids=[
+        "air-only",
+        "ground-only",
+        "mixed",
+        "selected-link-reused",
+        "mixed-without-split",
+        "legacy",
+    ],
+)
+def test_weekly_review_carry_true_airfare_and_independent_quote_evidence_into_tpp_proposals(
+    client: TestClient,
+    category: str | None,
+    flight_amount: float | None,
+    comparison_url: str | None,
+    expected_costs: dict[str, float],
+    expected_lowest: float | None,
+) -> None:
+    trip_id = _business_trip(client)
+    _seed_policy(client, trip_id)
+    selected_url = "https://fares.example/selected"
+    prices_path = f"/api/workspace/{trip_id}/prices"
+    saved = client.put(
+        prices_path,
+        json={
+            "component": "transport",
+            "transport_category": category,
+            "amount": 620.0,
+            "flight_amount": flight_amount,
+            "note": "Selected booking",
+            "evidence_url": selected_url,
+            "lowest_amount": (flight_amount or 620.0) if comparison_url else None,
+            "lowest_evidence_url": comparison_url,
+        },
+    )
+    assert saved.status_code == 200, saved.text
+    transport = next(
+        row
+        for row in client.get(prices_path).json()["components"]
+        if row["component"] == "transport"
+    )
+    assert transport["transport_category"] == category
+    assert transport["flight_amount"] == flight_amount
+    assert transport["lowest_evidence_url"] == comparison_url
+
+    submitted = _submit(client, trip_id)
+    assert submitted.status_code == 200, submitted.text
+    plan = _SENT[-1]
+    assert plan["selected_fare"] == plan["flight_cost"] == expected_costs.get("airfare")
+    assert plan["expected_costs"] == plan["expense_breakdown"] == expected_costs
+    assert {line["category"]: line["amount"] for line in plan["expenses"]} == expected_costs
+    assert {line["category"] for line in plan["expenses"] if line.get("receipt_url")} == (
+        {"airfare"} if "airfare" in expected_costs else set()
+    )
+    assert plan["estimated_cost"] == 620.0
+    assert plan["lowest_fare"] == expected_lowest
+    assert plan["fare_evidence_attached"] is (False if "airfare" in expected_costs else None)
+
+    proposal = client.get(f"/api/workspace/{trip_id}/proposal").json()["proposal_state"]["proposal"]
+    assert proposal["cost_summary"]["category_estimates"] == expected_costs
+    comparables = proposal["comparables"]
+    if expected_lowest is None:
+        assert comparables == []
+    else:
+        (comparable,) = comparables
+        assert comparable["category"] == "airfare"
+        assert comparable["estimated_cost"]["typical_amount"] == expected_lowest
+        assert comparable["vendor"] != "Selected booking"
+        assert f"Comparison fare link: {comparison_url}" in comparable["notes"]
+        assert all(selected_url not in note for note in comparable["notes"])
 
 
 def test_an_unpriced_trip_is_refused_rather_than_sent_as_zero(client: TestClient) -> None:
@@ -195,8 +288,10 @@ def test_the_fare_link_is_kept_and_sent_with_the_airfare(client: TestClient) -> 
         json={
             "component": "transport",
             "amount": 486.0,
+            "transport_category": "air",
             "note": "Google Flights, United economy",
             "lowest_amount": 470.0,
+            "lowest_evidence_url": "https://fares.example/alternate",
             "evidence_attested": True,
             "evidence_url": GOOGLE_FARE,
         },

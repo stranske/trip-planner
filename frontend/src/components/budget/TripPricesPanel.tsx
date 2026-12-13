@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 
-import type { TripPriceComponent, TripPricesState } from "../../api/workspace";
+import type { TransportCategory, TripPriceComponent, TripPricesState } from "../../api/workspace";
 import { formatInstantDate } from "../../lib/dates";
 import { formatMoney } from "../../lib/money";
 
@@ -20,7 +20,10 @@ export type TripPricesPanelProps = {
 };
 
 export type FareDetail = {
+  transportCategory: TransportCategory | null;
+  flightAmount: number | null;
   lowestAmount: number | null;
+  lowestEvidenceUrl: string | null;
   evidenceAttested: boolean;
   cabinClass: string | null;
   flightHours: number | null;
@@ -34,7 +37,6 @@ const CABIN_OPTIONS: Array<{ value: string; label: string }> = [
   { value: "first", label: "First" },
 ];
 
-/** The one component TPP's fare rules read. */
 const FARE_COMPONENT = "transport";
 
 function sourceLine(component: TripPriceComponent): string | null {
@@ -54,7 +56,10 @@ export function TripPricesPanel({
 }: TripPricesPanelProps) {
   const [drafts, setDrafts] = useState<Record<string, string>>({});
   const [notes, setNotes] = useState<Record<string, string>>({});
+  const [transportCategory, setTransportCategory] = useState<TransportCategory | "">("");
+  const [flightAmount, setFlightAmount] = useState("");
   const [lowestFare, setLowestFare] = useState("");
+  const [lowestEvidenceUrl, setLowestEvidenceUrl] = useState("");
   const [evidenceAttested, setEvidenceAttested] = useState(false);
   const [cabinClass, setCabinClass] = useState("");
   const [flightHours, setFlightHours] = useState("");
@@ -80,7 +85,10 @@ export function TripPricesPanel({
       )
     );
     const fare = prices.components.find((component) => component.component === FARE_COMPONENT);
+    setTransportCategory(fare?.transport_category ?? "");
+    setFlightAmount(fare?.flight_amount == null ? "" : String(fare.flight_amount));
     setLowestFare(fare?.lowest_amount == null ? "" : String(fare.lowest_amount));
+    setLowestEvidenceUrl(fare?.lowest_evidence_url ?? "");
     setEvidenceAttested(Boolean(fare?.evidence_attested));
     setCabinClass(fare?.cabin_class ?? "");
     setFlightHours(fare?.flight_hours == null ? "" : String(fare.flight_hours));
@@ -182,6 +190,7 @@ export function TripPricesPanel({
                 onClick={() => {
                   const raw = (drafts[component.component] ?? "").trim();
                   const lowestRaw = lowestFare.trim();
+                  const hasFlightDetails = transportCategory !== "ground";
                   onSave(
                     component.component,
                     raw === "" ? null : Number(raw),
@@ -189,11 +198,16 @@ export function TripPricesPanel({
                     notes[component.component] ?? "",
                     component.component === FARE_COMPONENT
                       ? {
-                          lowestAmount: lowestRaw === "" ? null : Number(lowestRaw),
-                          evidenceAttested,
-                          cabinClass: cabinClass === "" ? null : cabinClass,
-                          flightHours: flightHours.trim() === "" ? null : Number(flightHours),
-                          evidenceUrl: evidenceUrl.trim() === "" ? null : evidenceUrl.trim(),
+                          transportCategory: transportCategory || null,
+                          flightAmount: transportCategory === "mixed" && flightAmount !== ""
+                            ? Number(flightAmount)
+                            : null,
+                          lowestAmount: hasFlightDetails && lowestRaw !== "" ? Number(lowestRaw) : null,
+                          lowestEvidenceUrl: hasFlightDetails ? lowestEvidenceUrl.trim() || null : null,
+                          evidenceAttested: hasFlightDetails && evidenceAttested,
+                          cabinClass: hasFlightDetails ? cabinClass || null : null,
+                          flightHours: hasFlightDetails && flightHours !== "" ? Number(flightHours) : null,
+                          evidenceUrl: hasFlightDetails ? evidenceUrl.trim() || null : null,
                         }
                       : undefined
                   );
@@ -214,13 +228,43 @@ export function TripPricesPanel({
               ) : null}
               {component.component === FARE_COMPONENT ? (
                 <div className="trip-price-fare-detail">
+                  <label htmlFor="trip-price-transport-category">What does this amount cover?</label>
+                  <select
+                    id="trip-price-transport-category"
+                    value={transportCategory}
+                    disabled={busy}
+                    onChange={(event) => setTransportCategory(event.target.value as TransportCategory | "")}
+                  >
+                    <option value="">Choose a travel mode</option>
+                    <option value="air">Flights only</option>
+                    <option value="ground">Ground travel only</option>
+                    <option value="mixed">Flights and ground travel</option>
+                  </select>
+                  {transportCategory === "mixed" ? (
+                    <>
+                      <label htmlFor="trip-price-flight-amount">Airfare included in the transport total</label>
+                      <input
+                        id="trip-price-flight-amount"
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        inputMode="decimal"
+                        value={flightAmount}
+                        disabled={busy}
+                        onChange={(event) => setFlightAmount(event.target.value)}
+                      />
+                    </>
+                  ) : null}
+                </div>
+              ) : null}
+              {component.component === FARE_COMPONENT && transportCategory !== "ground" ? (
+                <div className="trip-price-fare-detail">
                   {fareSearchUrl ? (
                     <p className="field-hint" data-testid="fare-search-link">
                       <a href={fareSearchUrl} target="_blank" rel="noopener noreferrer">
                         Find fares for this trip on Google Flights
                       </a>{" "}
-                      (opens in a new tab). Enter the fare you choose and the lowest one shown,
-                      and paste the page&apos;s link below.
+                      (opens in a new tab).
                     </p>
                   ) : null}
                   <label htmlFor="trip-price-fare-link">Link to the fare you chose</label>
@@ -246,6 +290,15 @@ export function TripPricesPanel({
                     value={lowestFare}
                     disabled={busy}
                     onChange={(event) => setLowestFare(event.target.value)}
+                  />
+                  <label htmlFor="trip-price-comparison-link">Link to the separate comparison fare</label>
+                  <input
+                    id="trip-price-comparison-link"
+                    type="url"
+                    inputMode="url"
+                    value={lowestEvidenceUrl}
+                    disabled={busy}
+                    onChange={(event) => setLowestEvidenceUrl(event.target.value)}
                   />
                   <label htmlFor="trip-price-cabin">Cabin booked</label>
                   <select
@@ -284,10 +337,7 @@ export function TripPricesPanel({
                     I have a screenshot or other fare evidence to give my approver
                   </label>
                   <p className="field-hint">
-                    Travel policy compares your fare with the lowest available, checks the
-                    cabin against the flight time, and asks for evidence of the fare. Take all
-                    four from your airline quote; without them approval is blocked whatever the
-                    fare.
+                    Travel policy compares your chosen fare with the lowest fare you can document separately.
                   </p>
                 </div>
               ) : null}

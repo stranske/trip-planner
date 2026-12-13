@@ -10,7 +10,15 @@ from __future__ import annotations
 
 from datetime import UTC, datetime
 
-from sqlalchemy import Boolean, DateTime, Float, ForeignKey, String, UniqueConstraint, false
+from sqlalchemy import (
+    Boolean,
+    DateTime,
+    Float,
+    ForeignKey,
+    String,
+    UniqueConstraint,
+    false,
+)
 from sqlalchemy.orm import Mapped, mapped_column
 
 from trip_planner.persistence.db import Base
@@ -25,7 +33,9 @@ class PersistedTripPrice(Base):
 
     __tablename__ = "persisted_trip_prices"
     __table_args__ = (
-        UniqueConstraint("trip_id", "component", name="uq_persisted_trip_prices_trip_component"),
+        UniqueConstraint(
+            "trip_id", "component", name="uq_persisted_trip_prices_trip_component"
+        ),
     )
 
     trip_price_id: Mapped[str] = mapped_column(String(128), primary_key=True)
@@ -46,9 +56,14 @@ class PersistedTripPrice(Base):
     #: Where they got it, in their own words: "United.com, 21 Sep" or "Concur quote".
     note: Mapped[str] = mapped_column(String(400), default="")
     captured_at: Mapped[str] = mapped_column(String(64))
-    #: The lowest fare the traveller found for the same journey, when they give one. Sent to
-    #: TPP as `lowest_fare`; its fare-comparison rule fails without it.
+    #: Explicitly entered mode for the transport total. Older rows have no classification.
+    transport_category: Mapped[str | None] = mapped_column(String(16), nullable=True)
+    #: Separately entered airfare within a mixed transport total.
+    flight_amount: Mapped[float | None] = mapped_column(Float(), nullable=True)
+    #: The lowest fare the traveller found for the same journey, when they give one.
     lowest_amount: Mapped[float | None] = mapped_column(Float(), nullable=True)
+    #: Evidence for the comparison fare, independent of the selected fare's evidence.
+    lowest_evidence_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
     #: The traveller's statement that they hold fare evidence (e.g. a screenshot) to give the
     #: approver. An attestation, not an attachment; sent as `fare_evidence_attached`.
     evidence_attested: Mapped[bool] = mapped_column(
@@ -62,7 +77,9 @@ class PersistedTripPrice(Base):
     #: Link to the fare the traveller chose (a Google Flights or airline page), printed on
     #: the packet and sent to TPP as fare evidence. The traveller's own link; never fetched.
     evidence_url: Mapped[str | None] = mapped_column(String(500), nullable=True)
-    created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=_utcnow)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=_utcnow
+    )
     updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True), default=_utcnow, onupdate=_utcnow
     )

@@ -5,6 +5,7 @@ import {
   type ProposalEvaluationPayload,
   type ProposalSubmissionPayload,
   readPolicyContext,
+  resolveSubmissionScenarioId,
 } from "../lib/proposalSubmission";
 import type { PlannerPanelState } from "../../../bundle/planner/orchestration-contracts";
 
@@ -302,7 +303,7 @@ export type RuntimeScenarioComparison = {
       travel_minutes_delta: number;
       transfers_delta: number | null;
       estimated_total_delta: number | null;
-    } | null;
+    };
     highlights: string[];
     policy_preview?: ScenarioPolicyPreview;
     map_view?: {
@@ -513,8 +514,6 @@ export type ActivityLogEntry = {
   summary: string;
 };
 
-export type PlannerToolCallErrorCode = "stale_presentation" | (string & {});
-
 export type PlannerToolCallResponse = {
   tool_name: string;
   status: string;
@@ -522,7 +521,6 @@ export type PlannerToolCallResponse = {
   mutates_state: boolean;
   refs: string[];
   output: Record<string, unknown>;
-  error_code?: PlannerToolCallErrorCode | null;
 };
 
 export type PlannerTurnMetadata = {
@@ -698,15 +696,7 @@ export type WorkspaceData = {
   budget_state: BudgetWorkspaceState;
   policy_state?: {
     organization_id?: string;
-    sync_status?: string;
     constraint_set?: { policy_id?: string } & Record<string, unknown>;
-    freshness?: {
-      status?: string;
-      captured_at?: string;
-      fresh_until?: string | null;
-      invalidated_at?: string | null;
-      invalidation_reason?: string | null;
-    } | null;
   } | null;
   proposal_state: {
     proposal_state_id: string;
@@ -881,8 +871,7 @@ export type PlannerToolCallRequest = {
 export async function submitPlannerTurn(
   tripId: string,
   message: string,
-  toolCalls: PlannerToolCallRequest[] = [],
-  observedPresentationId?: string | null
+  toolCalls: PlannerToolCallRequest[] = []
 ): Promise<PlannerSessionResponse> {
   return fetchJson<PlannerSessionResponse>({
     path: `/api/planner/${tripId}/turns`,
@@ -891,11 +880,7 @@ export async function submitPlannerTurn(
     headers: {
       "Content-Type": "application/json",
     },
-    body: JSON.stringify({
-      message,
-      tool_calls: toolCalls,
-      ...(observedPresentationId ? { observed_presentation_id: observedPresentationId } : {}),
-    }),
+    body: JSON.stringify({ message, tool_calls: toolCalls }),
   });
 }
 
@@ -1079,7 +1064,8 @@ export async function submitTripForApproval(
   scenarioId?: string | null
 ): Promise<WorkspaceData["proposal_state"]> {
   const tripId = workspace.trip_record.trip.trip_id;
-  let proposalState = await submitWorkspaceProposalViaServer(tripId, scenarioId);
+  const resolvedScenarioId = resolveSubmissionScenarioId(workspace, scenarioId);
+  let proposalState = await submitWorkspaceProposalViaServer(tripId, resolvedScenarioId);
   if (proposalState?.evaluation.evaluation_result) {
     return proposalState;
   }
@@ -1097,9 +1083,7 @@ export async function submitTripForApproval(
     return proposalState;
   }
 
-  const evaluation = buildProposalEvaluationPayload(
-    workspace, executionId, proposalState?.scenario_id ?? scenarioId
-  );
+  const evaluation = buildProposalEvaluationPayload(workspace, executionId, scenarioId);
   const evaluated = await submitWorkspaceProposalEvaluation(tripId, evaluation);
   return evaluated ?? proposalState;
 }
@@ -1228,8 +1212,7 @@ export async function submitPlannerOptionFeedback(
   tripId: string,
   optionId: string,
   actionType: "accept" | "reject" | "revise" | "save_as_fallback" | "do_more_before_asking_again",
-  decisionId: string | null,
-  presentationId: string
+  decisionId: string | null
 ): Promise<WorkspaceData> {
   return fetchJson<WorkspaceData>({
     path: `/api/workspace/${tripId}/planner/options/${optionId}/feedback`,
@@ -1241,7 +1224,6 @@ export async function submitPlannerOptionFeedback(
     body: JSON.stringify({
       action_type: actionType,
       decision_id: decisionId,
-      presentation_id: presentationId,
     }),
   });
 }
@@ -1351,6 +1333,8 @@ export async function setNotebookFocus(
   });
 }
 
+export type TransportCategory = "air" | "ground" | "mixed";
+
 export type TripPriceComponent = {
   component: string;
   label: string;
@@ -1358,8 +1342,11 @@ export type TripPriceComponent = {
   /** Null when nobody has priced this component. Never 0 as a stand-in for absent. */
   typical_amount: number | null;
   note: string;
+  transport_category?: TransportCategory | null;
+  flight_amount?: number | null;
   /** Lowest fare the traveller found for the same journey (flights row). */
   lowest_amount?: number | null;
+  lowest_evidence_url?: string | null;
   /** The traveller states they hold fare evidence to give the approver. */
   evidence_attested?: boolean;
   cabin_class?: string | null;
@@ -1394,7 +1381,10 @@ export async function saveTripPrice(
     amount: number | null;
     currency?: string;
     note?: string;
+    transport_category?: TransportCategory | null;
+    flight_amount?: number | null;
     lowest_amount?: number | null;
+    lowest_evidence_url?: string | null;
     evidence_attested?: boolean;
     cabin_class?: string | null;
     flight_hours?: number | null;
