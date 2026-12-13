@@ -112,7 +112,7 @@ def _full_product_observation(
         if name not in seen:
             reasons.append(f"required check missing: {name}")
     statuses = [check.get("status") for check in required if isinstance(check, dict)]
-    skipped = sum(status in {"SKIPPED", "BLOCKED"} for status in statuses)
+    skipped = sum(status in ("SKIPPED", "BLOCKED") for status in statuses)
     if result.get("exit_code") != 0:
         reasons.append(f"strict gate exit code {result.get('exit_code')!r}")
     if result.get("status") != "PASS":
@@ -156,10 +156,14 @@ def _pinned_two_app_observation(
         }
         return observed, ["pinned two-app pytest report unreadable"]
     suites = [root] if root.tag == "testsuite" else root.findall("testsuite")
-    counts = {
-        key: sum(int(suite.get(key, "0") or 0) for suite in suites)
-        for key in ("tests", "failures", "errors", "skipped")
-    }
+    try:
+        counts = {
+            key: sum(int(suite.get(key, "0") or 0) for suite in suites)
+            for key in ("tests", "failures", "errors", "skipped")
+        }
+    except ValueError:
+        observed = {"status": "MISSING", "summary": "Pinned two-app pytest report is invalid."}
+        return observed, ["pinned two-app pytest report has invalid counts"]
     passed = counts["tests"] - counts["failures"] - counts["errors"] - counts["skipped"]
     reasons = []
     if exit_code != 0:
@@ -276,14 +280,25 @@ def resolve_configured_pair(
     if consumer_sha is not None and consumer_sha.strip():
         resolved_consumer = consumer_sha.strip()
     else:
-        completed = subprocess.run(
-            ["git", "rev-parse", "HEAD"],
+        origin_head = subprocess.run(
+            ["git", "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"],
             cwd=repo_root,
-            check=True,
             capture_output=True,
             text=True,
-        )
-        resolved_consumer = completed.stdout.strip()
+        ).stdout.strip()
+        resolved_consumer = ""
+        for ref in (origin_head, "refs/heads/main", "HEAD"):
+            if not ref:
+                continue
+            completed = subprocess.run(
+                ["git", "rev-parse", "--verify", f"{ref}^{{commit}}"],
+                cwd=repo_root,
+                capture_output=True,
+                text=True,
+            )
+            if completed.returncode == 0:
+                resolved_consumer = completed.stdout.strip()
+                break
     if not _SHA.fullmatch(resolved_consumer):
         raise ValueError("consumer SHA must be a full 40-character revision")
     return resolved_consumer, producer_sha
@@ -305,13 +320,16 @@ def select_exact_main_push_run(
     producer_sha: str,
 ) -> tuple[dict[str, Any] | None, SelectionStatus]:
     """Pick the newest exact-main push run for the configured pair, if retained."""
-    main_pushes = [
-        run
-        for run in runs
-        if run.get("event") == "push"
-        and run.get("branch") == "main"
-        and isinstance(run.get("run_url"), str)
-    ]
+    main_pushes = []
+    for run in runs:
+        if run.get("event") != "push" or run.get("branch") != "main":
+            continue
+        run_url = run.get("run_url")
+        if not isinstance(run_url, str) or not _RUN_URL.fullmatch(run_url):
+            continue
+        if "run_id" in run and not run_url.rstrip("/").endswith(f"/actions/runs/{run['run_id']}"):
+            continue
+        main_pushes.append(run)
     exact = [
         run
         for run in main_pushes
@@ -344,12 +362,51 @@ def _receipt_pair_matches_run(
         ("consumer_sha", consumer_sha),
         ("producer_sha", producer_sha),
         ("run", run_url),
+        ("command", EXPECTED_COMMANDS[layer]),
     ):
         if receipt.get(field) != expected:
             reasons.append(f"{layer} receipt {field} mismatch")
     artifact = receipt.get("artifact")
-    if not isinstance(artifact, str) or artifact.rsplit("/artifacts/", 1)[0] != run_url:
-        reasons.append(f"{layer} receipt artifact must belong to the recorded run")
+    if (
+        not isinstance(artifact, str)
+        or not _ARTIFACT_URL.fullmatch(artifact)
+        or artifact.rsplit("/artifacts/", 1)[0] != run_url
+    ):
+        reasons.append(
+            f"{layer} receipt artifact must be an Actions artifact URL for the recorded run"
+        )
+    return reasons
+
+
+def _retained_evidence_errors(
+    receipt: dict[str, Any], *, layer: str, evidence_dir: Path | None
+) -> list[str]:
+    if evidence_dir is None:
+        return ["selected run needs a retained evidence directory inside the repository"]
+    filename = (
+        "pinned_two_app.junit.xml"
+        if layer == "pinned_two_app"
+        else "configured_full_product.result.json"
+    )
+    evidence_path = (evidence_dir / filename).resolve()
+    if not evidence_path.is_relative_to(evidence_dir):
+        return [f"{filename} escapes the retained evidence directory"]
+
+    recorded = receipt.get("observed_result")
+    command: str | None
+    if layer == "pinned_two_app":
+        exit_code = recorded.get("exit_code") if isinstance(recorded, dict) else None
+        observed, reasons = _pinned_two_app_observation(evidence_path, exit_code=exit_code)
+        command = EXPECTED_COMMANDS[layer]
+        observations: list[dict[str, Any]] = []
+    else:
+        observed, command, observations, reasons = _full_product_observation(evidence_path)
+    if observed != recorded:
+        reasons.append(f"{layer} evidence observed result mismatch")
+    if command != receipt.get("command"):
+        reasons.append(f"{layer} evidence command mismatch")
+    if observations != receipt.get("observations_outside_claim", []):
+        reasons.append(f"{layer} evidence optional observations mismatch")
     return reasons
 
 
@@ -370,10 +427,9 @@ def _observed_layer_from_receipt(
         ),
         "validation_errors": reasons,
     }
-    if isinstance(observed, dict) and observed.get("status") == "PASS":
-        entry["passing"] = True
-    else:
-        entry["passing"] = False
+    entry["passing"] = bool(
+        not reasons and isinstance(observed, dict) and observed.get("status") == "PASS"
+    )
     return entry
 
 
@@ -444,19 +500,22 @@ def weekly_review_report(
         report["unavailable_reason"] = "selected run retained no receipt directory"
         return report
     base = (repo_root / receipts_dir).resolve()
-    if not base.is_relative_to(repo_root.resolve()):
+    resolved_root = repo_root.resolve()
+    if not base.is_relative_to(resolved_root):
         report["selection_status"] = "unavailable"
         report["unavailable_reason"] = "receipt directory escapes repository"
         return report
 
+    evidence_dir = selected.get("evidence_dir")
+    evidence_base = (repo_root / evidence_dir).resolve() if isinstance(evidence_dir, str) else None
+    if evidence_base is not None and not evidence_base.is_relative_to(resolved_root):
+        evidence_base = None
     run_url = selected["run_url"]
     layers: dict[str, Any] = {}
-    layer_errors: list[str] = []
     for layer in SMOKE_OBSERVED_LAYERS:
         receipt_path = base / f"{layer}.json"
         receipt = _load_retained_receipt(receipt_path)
         if receipt is None:
-            layer_errors.append(f"missing retained {layer} receipt")
             layers[layer] = {
                 "layer": layer,
                 "passing": False,
@@ -470,12 +529,14 @@ def weekly_review_report(
             producer_sha=producer,
             run_url=run_url,
         )
-        layer_errors.extend(reasons)
+        reasons.extend(_retained_evidence_errors(receipt, layer=layer, evidence_dir=evidence_base))
         layers[layer] = _observed_layer_from_receipt(receipt, layer=layer, reasons=reasons)
 
-    if layer_errors or not all(layers[layer].get("passing") for layer in SMOKE_OBSERVED_LAYERS):
+    if not all(layers[layer]["passing"] for layer in SMOKE_OBSERVED_LAYERS):
         report["selection_status"] = "unavailable"
-        report["unavailable_reason"] = "retained receipts missing or not passing for the exact pair"
+        report["unavailable_reason"] = (
+            "retained receipts or evidence missing or invalid for the exact pair"
+        )
     else:
         report["selection_status"] = "current"
     report["observed_layers"] = layers
