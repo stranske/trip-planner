@@ -51,3 +51,6 @@ def test_generate_segments_schema(mock_openai, tmp_path, monkeypatch):
     seg = data["segments"][0]
     for key in ("id", "Nat", "Cult", "GS", "EB"):
         assert key in seg
+
+    mock_openai.assert_called_once()
+    assert mock_openai.call_args.kwargs["model"] == "gpt-5.4-mini"
