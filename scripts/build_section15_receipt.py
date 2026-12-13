@@ -448,7 +448,12 @@ def _receipt_pair_matches_run(
 
 
 def _retained_evidence_errors(
-    receipt: dict[str, Any], *, layer: str, evidence_dir: Path | None
+    receipt: dict[str, Any],
+    *,
+    layer: str,
+    evidence_dir: Path | None,
+    consumer_sha: str,
+    producer_sha: str,
 ) -> list[str]:
     if evidence_dir is None:
         return ["selected run needs a retained evidence directory inside the repository"]
@@ -465,7 +470,9 @@ def _retained_evidence_errors(
     command: str | None
     if layer == "pinned_two_app":
         exit_code = recorded.get("exit_code") if isinstance(recorded, dict) else None
-        observed, reasons = _pinned_two_app_observation(evidence_path, exit_code=exit_code)
+        observed, reasons = _pinned_two_app_observation(
+            evidence_path, exit_code=exit_code, consumer_sha=consumer_sha, producer_sha=producer_sha
+        )
         command = EXPECTED_COMMANDS[layer]
         observations: list[dict[str, Any]] = []
     else:
@@ -598,7 +605,15 @@ def weekly_review_report(
             producer_sha=producer,
             run_url=run_url,
         )
-        reasons.extend(_retained_evidence_errors(receipt, layer=layer, evidence_dir=evidence_base))
+        reasons.extend(
+            _retained_evidence_errors(
+                receipt,
+                layer=layer,
+                evidence_dir=evidence_base,
+                consumer_sha=consumer,
+                producer_sha=producer,
+            )
+        )
         layers[layer] = _observed_layer_from_receipt(receipt, layer=layer, reasons=reasons)
 
     if not all(layers[layer]["passing"] for layer in SMOKE_OBSERVED_LAYERS):
