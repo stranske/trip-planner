@@ -248,7 +248,14 @@ def _traveller_supplied_policy_fields(
     """
 
     rows = list(trip_prices or [])
-    flight = next((row for row in rows if airfare_amount(row) is not None), None)
+    flight = next(
+        (
+            row
+            for row in rows
+            if row.component == "transport" and row.transport_category in {"air", "mixed"}
+        ),
+        None,
+    )
     expenses = [
         {
             "category": category,

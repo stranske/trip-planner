@@ -126,6 +126,7 @@ def test_an_absent_attestation_is_sent_as_absent_not_as_true(client: TestClient)
             480.0,
         ),
         ("air", None, "https://fares.example/selected#details", {"airfare": 620.0}, None),
+        ("air", None, "https://FARES.example/selected", {"airfare": 620.0}, None),
         ("mixed", None, None, {"other": 620.0}, None),
         (None, None, None, {"other": 620.0}, None),
     ],
@@ -134,6 +135,7 @@ def test_an_absent_attestation_is_sent_as_absent_not_as_true(client: TestClient)
         "ground-only",
         "mixed",
         "selected-link-reused",
+        "selected-link-host-case",
         "mixed-without-split",
         "legacy",
     ],
@@ -161,6 +163,9 @@ def test_weekly_review_carry_true_airfare_and_independent_quote_evidence_into_tp
             "evidence_url": selected_url,
             "lowest_amount": (flight_amount or 620.0) if comparison_url else None,
             "lowest_evidence_url": comparison_url,
+            "cabin_class": "business",
+            "flight_hours": 8.5,
+            "evidence_attested": category in {"air", "mixed"},
         },
     )
     assert saved.status_code == 200, saved.text
@@ -184,7 +189,10 @@ def test_weekly_review_carry_true_airfare_and_independent_quote_evidence_into_tp
     )
     assert plan["estimated_cost"] == 620.0
     assert plan["lowest_fare"] == expected_lowest
-    assert plan["fare_evidence_attached"] is (False if "airfare" in expected_costs else None)
+    has_flight = category in {"air", "mixed"}
+    assert plan["fare_evidence_attached"] is (True if has_flight else None)
+    assert plan["cabin_class"] == ("business" if has_flight else None)
+    assert plan["flight_duration_hours"] == (8.5 if has_flight else None)
 
     proposal = client.get(f"/api/workspace/{trip_id}/proposal").json()["proposal_state"]["proposal"]
     assert proposal["cost_summary"]["category_estimates"] == expected_costs

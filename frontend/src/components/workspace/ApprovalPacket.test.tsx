@@ -149,6 +149,30 @@ describe("ApprovalPacket", () => {
     );
   });
 
+  it("preserves saved facts when the airfare split is missing", () => {
+    const [flight, ...others] = PRICED.components;
+    const prices: TripPricesState = {
+      ...PRICED,
+      components: [{ ...flight, transport_category: "mixed", flight_amount: null }, ...others],
+    };
+    render(<ApprovalPacket workspace={workspace()} prices={prices} onPrint={vi.fn()} />);
+    const fare = screen.getByTestId("approval-packet-fare-detail");
+    expect(fare).toHaveTextContent("Airfare: not documented");
+    expect(fare).toHaveTextContent("no separate quote documented");
+    expect(fare).toHaveTextContent("Cabin: economy");
+    expect(screen.getByTestId("approval-packet-fare-link")).toHaveTextContent(flight.evidence_url ?? "");
+  });
+
+  it("does not count the selected fare URL again with a different hostname spelling", () => {
+    const [flight, ...others] = PRICED.components;
+    const prices: TripPricesState = {
+      ...PRICED,
+      components: [{ ...flight, lowest_evidence_url: "https://WWW.GOOGLE.COM/travel/flights/booking?tfs=abc#quote" }, ...others],
+    };
+    render(<ApprovalPacket workspace={workspace()} prices={prices} onPrint={vi.fn()} />);
+    expect(screen.getByTestId("approval-packet-fare-detail")).toHaveTextContent("no separate quote documented");
+  });
+
   it("does not invent a budget cap when none was set", () => {
     render(<ApprovalPacket workspace={workspace()} prices={PRICED} onPrint={vi.fn()} />);
 

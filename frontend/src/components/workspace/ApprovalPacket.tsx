@@ -92,6 +92,10 @@ function policyTripLimit(workspace: WorkspaceData): { amount: number; ruleId: st
 }
 
 
+function fareEvidenceIdentity(url: string): string {
+  return url.split("#", 1)[0].replace(/^https:\/\/[^/?#]+/i, (authority) => authority.toLowerCase());
+}
+
 export function ApprovalPacket({
   workspace,
   onPrint,
@@ -117,7 +121,8 @@ export function ApprovalPacket({
     ? flight.typical_amount
     : flight?.transport_category === "mixed" ? flight.flight_amount : null;
   const comparisonLink = flight?.lowest_evidence_url;
-  const comparisonFare = comparisonLink && comparisonLink.split("#", 1)[0] !== flight?.evidence_url?.split("#", 1)[0]
+  const comparisonFare = airfare != null && comparisonLink &&
+    fareEvidenceIdentity(comparisonLink) !== fareEvidenceIdentity(flight?.evidence_url ?? "")
     ? flight?.lowest_amount
     : null;
   const requester =
@@ -219,9 +224,12 @@ export function ApprovalPacket({
             </tfoot>
           </table>
         )}
-        {flight && airfare != null ? (
+        {flight && (flight.transport_category === "air" || flight.transport_category === "mixed") ? (
           <ul className="approval-packet-fare-detail" data-testid="approval-packet-fare-detail">
-            <li>Airfare: {formatMoney({ currency: flight.currency, typical_amount: airfare })}</li>
+            <li>
+              Airfare:{" "}
+              {airfare == null ? "not documented" : formatMoney({ currency: flight.currency, typical_amount: airfare })}
+            </li>
             <li>
               Lowest fare found for the same journey:{" "}
               {comparisonFare != null

@@ -15,7 +15,7 @@ from __future__ import annotations
 
 import math
 from typing import Any
-from urllib.parse import urldefrag, urlparse
+from urllib.parse import urlparse
 
 from sqlalchemy import delete, select
 from sqlalchemy.orm import Session
@@ -149,12 +149,19 @@ def airfare_amount(row: PersistedTripPrice) -> float | None:
     return None
 
 
+def _fare_evidence_identity(url: str) -> str:
+    parsed = urlparse(url)
+    return parsed._replace(netloc=parsed.netloc.lower(), fragment="").geturl()
+
+
 def comparison_evidence_url(row: PersistedTripPrice) -> str | None:
     """Identify the saved comparison quote by its own evidence."""
     url = row.lowest_evidence_url
     if airfare_amount(row) is None or row.lowest_amount is None or not url:
         return None
-    if row.evidence_url and urldefrag(url).url == urldefrag(row.evidence_url).url:
+    if row.evidence_url and _fare_evidence_identity(url) == _fare_evidence_identity(
+        row.evidence_url
+    ):
         return None
     return url
 
