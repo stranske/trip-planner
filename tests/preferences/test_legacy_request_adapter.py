@@ -808,7 +808,7 @@ def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_review
     coverage_before = coverage_path.read_text(encoding="utf-8")
     workflow_path = root / ".github/workflows/cross-repo-smoke.yml"
     consumer = "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c"
-    producer = "d74324624ca411369b277e48e0df30b952e0a206"
+    producer = "be22f7ea2ef7f1481e0fab3faff641959907cb9e"
 
     current = section15.weekly_review_report(
         repo_root=root,

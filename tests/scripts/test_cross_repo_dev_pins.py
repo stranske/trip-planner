@@ -357,6 +357,37 @@ def test_issue_2133_dev_pin_and_lock_constraints_reject_unpaired_tpp_and_stale_l
     test_planner_dev_pins_resolve_with_pinned_tpp_checkout()
 
 
+def test_issue_2165_ruff_0_17_7_sync_requires_paired_tpp_revision(tmp_path: Path) -> None:
+    """Reproduce #2165: sync PR #2164 moved ruff to 0.17.7 while the TPP pin carried 0.17.6."""
+    stale_tpp = (
+        REPO_ROOT
+        / "tests/fixtures/tpp_dev_pins/d74324624ca411369b277e48e0df30b952e0a206/pyproject.toml"
+    )
+    paired_ref = "be22f7ea2ef7f1481e0fab3faff641959907cb9e"
+    paired_tpp = REPO_ROOT / "tests/fixtures/tpp_dev_pins" / paired_ref / "pyproject.toml"
+    planner = tmp_path / "pyproject.toml"
+    planner.write_text(
+        "[project]\n"
+        "dependencies = []\n"
+        "[project.optional-dependencies]\n"
+        'dev = ["ruff==0.17.7", "black==26.12.0", "mypy==2.4.1", "pytest==9.2.0", '
+        '"pytest-cov==7.1.0"]\n',
+        encoding="utf-8",
+    )
+
+    assert find_pin_conflicts(planner, stale_tpp) == [
+        "ruff: trip-planner 'ruff==0.17.7' vs TPP 'ruff==0.17.6'"
+    ]
+    assert find_pin_conflicts(planner, paired_tpp) == []
+
+    workflow = yaml.safe_load(
+        (REPO_ROOT / ".github/workflows/cross-repo-smoke.yml").read_text(encoding="utf-8")
+    )
+    assert workflow["env"]["TPP_PINNED_REF"] == paired_ref
+    assert _exact_pin(_requirements(REPO_ROOT / "pyproject.toml")["ruff"][0]) == "0.17.7"
+    assert _exact_pin(_requirements(paired_tpp)["ruff"][0]) == "0.17.7"
+
+
 @pytest.mark.parametrize(
     ("locked_otel", "expect_success"),
     [
