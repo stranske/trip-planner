@@ -357,14 +357,23 @@ def test_issue_2133_dev_pin_and_lock_constraints_reject_unpaired_tpp_and_stale_l
     test_planner_dev_pins_resolve_with_pinned_tpp_checkout()
 
 
-def test_issue_2165_ruff_0_17_7_sync_requires_paired_tpp_revision(tmp_path: Path) -> None:
+def test_issue_2165_ruff_0_17_7_sync_requires_paired_tpp_revision(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     """Reproduce #2165: sync PR #2164 moved ruff to 0.17.7 while the TPP pin carried 0.17.6."""
+    test_repaired_workflow_pins_agree_across_repo()
+
     stale_tpp = (
         REPO_ROOT
         / "tests/fixtures/tpp_dev_pins/d74324624ca411369b277e48e0df30b952e0a206/pyproject.toml"
     )
-    paired_ref = "be22f7ea2ef7f1481e0fab3faff641959907cb9e"
-    paired_tpp = REPO_ROOT / "tests/fixtures/tpp_dev_pins" / paired_ref / "pyproject.toml"
+    paired_tpp = (
+        REPO_ROOT
+        / "tests/fixtures/tpp_dev_pins/be22f7ea2ef7f1481e0fab3faff641959907cb9e/pyproject.toml"
+    )
+    assert _exact_pin(_requirements(stale_tpp)["ruff"][0]) == "0.17.6"
+    assert _exact_pin(_requirements(paired_tpp)["ruff"][0]) == "0.17.7"
+
     planner = tmp_path / "pyproject.toml"
     planner.write_text(
         "[project]\n"
@@ -380,12 +389,17 @@ def test_issue_2165_ruff_0_17_7_sync_requires_paired_tpp_revision(tmp_path: Path
     ]
     assert find_pin_conflicts(planner, paired_tpp) == []
 
-    workflow = yaml.safe_load(
-        (REPO_ROOT / ".github/workflows/cross-repo-smoke.yml").read_text(encoding="utf-8")
-    )
-    assert workflow["env"]["TPP_PINNED_REF"] == paired_ref
-    assert _exact_pin(_requirements(REPO_ROOT / "pyproject.toml")["ruff"][0]) == "0.17.7"
-    assert _exact_pin(_requirements(paired_tpp)["ruff"][0]) == "0.17.7"
+    checkout = tmp_path / "tpp"
+    checkout.mkdir()
+    (checkout / "pyproject.toml").write_bytes(stale_tpp.read_bytes())
+    monkeypatch.setattr(f"{__name__}.REPO_ROOT", tmp_path)
+    monkeypatch.setenv("TPP_REPO_PATH", "tpp")
+    with pytest.raises(AssertionError, match="cannot be installed together") as failure:
+        test_planner_dev_pins_resolve_with_pinned_tpp_checkout()
+    assert "ruff: trip-planner 'ruff==0.17.7' vs TPP 'ruff==0.17.6'" in str(failure.value)
+
+    (checkout / "pyproject.toml").write_bytes(paired_tpp.read_bytes())
+    test_planner_dev_pins_resolve_with_pinned_tpp_checkout()
 
 
 @pytest.mark.parametrize(
@@ -678,6 +692,7 @@ def test_workflow_tpp_pin_resolves_with_planner_dev_pins(
         pytest.param({"pytest": "9.1.1"}, id="pytest"),
         pytest.param({"ruff": "0.17.4"}, id="issue-2038-stale-ruff"),
         pytest.param({"ruff": "0.17.5", "black": "26.10.1"}, id="issue-2133-stale-ruff-black"),
+        pytest.param({"ruff": "0.17.6"}, id="issue-2165-stale-ruff"),
     ],
 )
 def test_offline_workflow_guard_rejects_original_producer_pins(
