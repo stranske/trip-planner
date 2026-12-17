@@ -53,19 +53,19 @@ h11==0.16.0
     #   uvicorn
 httpcore==1.0.9
     # via httpx
-httpcore2==2.17.0 ; sys_platform != 'emscripten'
+httpcore2==2.18.1 ; sys_platform != 'emscripten'
     # via httpx2
 httpx==0.29.0
     # via
     #   trip-planner (pyproject.toml)
     #   langchain-core
-httpx2==2.17.0
+httpx2==2.18.1
     # via
     #   langsmith
     #   openai
 httpx2-jsfetch==1.0 ; sys_platform == 'emscripten'
     # via httpx2
-idna==3.20
+idna==3.22
     # via
     #   anyio
     #   httpx
@@ -75,9 +75,9 @@ iniconfig==2.3.1
     # via pytest
 jinja2==3.1.6
     # via trip-planner (pyproject.toml)
-jiter==0.19.0
+jiter==0.20.1
     # via openai
-jsonpatch==1.48
+jsonpatch==1.49
     # via langchain-core
 jsonpointer==3.12
     # via
@@ -95,7 +95,7 @@ langchain-openai==1.8.9
     # via trip-planner (pyproject.toml)
 langchain-protocol==0.0.22
     # via langchain-core
-langsmith==0.16.12
+langsmith==0.17.0
     # via langchain-core
 librt==0.17.0 ; platform_python_implementation != 'PyPy'
     # via mypy
@@ -119,7 +119,7 @@ numpy==2.5.5
     # via
     #   trip-planner (pyproject.toml)
     #   pandas
-openai==3.63.0
+openai==3.72.0
     # via langchain-openai
 opentelemetry-api==1.46.1
     # via fastapi
@@ -136,7 +136,7 @@ pathspec==1.1.1
     # via
     #   black
     #   mypy
-platformdirs==4.14.9
+platformdirs==4.15.1
     # via black
 pluggy==1.7.0
     # via
@@ -170,7 +170,7 @@ pytest-datadir==1.9.0
     # via pytest-regressions
 pytest-httpserver==1.2.1
     # via trip-planner (pyproject.toml)
-pytest-regressions==2.11.0
+pytest-regressions==3.0.0
     # via app-baseline-kit
 python-dateutil==4.0.0
     # via pandas
@@ -186,7 +186,7 @@ referencing==0.37.0
     # via
     #   jsonschema
     #   jsonschema-specifications
-regex==2026.12.2
+regex==2026.12.10
     # via tiktoken
 requests==2.34.2
     # via
@@ -226,7 +226,6 @@ types-pyyaml==6.0.12.20261206
 typing-extensions==4.16.0
     # via
     #   alembic
-    #   anyio
     #   fastapi
     #   geonamescache
     #   langchain-core
@@ -248,7 +247,7 @@ tzdata==2026.6
     #   pandas
     #   psycopg
     #   python-dateutil
-urllib3==2.8.0
+urllib3==2.8.1
     # via requests
 uuid-utils==0.20.0
     # via
@@ -262,7 +261,7 @@ werkzeug==3.1.9
     # via pytest-httpserver
 xxhash==4.1.0
     # via langsmith
-zstandard==0.25.0
+zstandard==0.26.0
     # via langsmith
 
 # The following packages were excluded from the output:
