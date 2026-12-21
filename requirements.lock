@@ -209,7 +209,7 @@ sqlalchemy==2.1.10
     # via
     #   trip-planner (pyproject.toml)
     #   alembic
-starlette==1.10.0
+starlette==1.11.0
     # via
     #   trip-planner (pyproject.toml)
     #   fastapi
