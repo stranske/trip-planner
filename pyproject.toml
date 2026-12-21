@@ -11,7 +11,7 @@ dependencies = [
     "langchain-core==1.9.5",
     "langchain-openai==1.8.11",
     "psycopg[binary]==3.3.10",
-    "starlette==1.10.0",
+    "starlette==1.11.0",
     "sqlalchemy==2.1.10",
     "uvicorn==0.58.0",
 ]
