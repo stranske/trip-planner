@@ -88,6 +88,8 @@ def synthetic_exact_pair_current_fixture(parent: Path) -> tuple[Path, dict[str, 
     run["receipts_dir"] = "receipts"
     run["evidence_dir"] = "evidence"
     return fixture_root, run
+
+
 GATE_WORKFLOW_PATH = (
     Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pr-00-gate.yml"
 )
