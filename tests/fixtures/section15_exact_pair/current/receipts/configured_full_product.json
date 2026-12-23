@@ -34,6 +34,6 @@
     "status": "PASS",
     "summary": "Required checks: frontend-runtime-smoke=PASS, local-leisure-journey=PASS, local-business-journey=PASS, live-tpp=PASS"
   },
-  "producer_sha": "be22f7ea2ef7f1481e0fab3faff641959907cb9e",
+  "producer_sha": "ef0243e6e4e9d3d37291edec1c5a55a350832317",
   "run": "https://github.com/stranske/trip-planner/actions/runs/49004625554"
 }

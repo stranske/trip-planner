@@ -13,7 +13,7 @@
       "producer_draft_id": "fixture-draft",
       "producer_execution_id": "fixture-execution",
       "producer_review_id": "fixture-review",
-      "producer_sha": "be22f7ea2ef7f1481e0fab3faff641959907cb9e",
+      "producer_sha": "ef0243e6e4e9d3d37291edec1c5a55a350832317",
       "producer_verdict": "compliant",
       "proposal_id": "proposal:fixture-trip",
       "proposal_state_id": "fixture-state",
@@ -34,6 +34,6 @@
     "summary": "3 passed, 0 failed, 0 errors, 0 skipped of 3 pinned two-app tests",
     "tests": 3
   },
-  "producer_sha": "be22f7ea2ef7f1481e0fab3faff641959907cb9e",
+  "producer_sha": "ef0243e6e4e9d3d37291edec1c5a55a350832317",
   "run": "https://github.com/stranske/trip-planner/actions/runs/49004625554"
 }
