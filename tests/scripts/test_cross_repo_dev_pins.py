@@ -414,7 +414,7 @@ def test_issue_2176_ruff_0_17_8_mypy_2_5_0_sync_requires_paired_tpp_revision(
     )
     paired_tpp = (
         REPO_ROOT
-        / "tests/fixtures/tpp_dev_pins/ef0243e6e4e9d3d37291edec1c5a55a350832317/pyproject.toml"
+        / "tests/fixtures/tpp_dev_pins/f037a3587b220f0d6a1001fcb6ad58d7f13edb36/pyproject.toml"
     )
     assert _exact_pin(_requirements(stale_tpp)["ruff"][0]) == "0.17.7"
     assert _exact_pin(_requirements(stale_tpp)["mypy"][0]) == "2.4.1"

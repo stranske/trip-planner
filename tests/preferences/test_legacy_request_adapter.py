@@ -808,7 +808,10 @@ def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_review
     coverage_before = coverage_path.read_text(encoding="utf-8")
     workflow_path = root / ".github/workflows/cross-repo-smoke.yml"
     consumer = "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c"
-    producer = "ef0243e6e4e9d3d37291edec1c5a55a350832317"
+    preview_producer = "ef0243e6e4e9d3d37291edec1c5a55a350832317"
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+    landed_producer = section15.parse_tpp_pinned_ref(workflow_text)
+    assert landed_producer is not None
 
     current = section15.weekly_review_report(
         repo_root=root,
@@ -820,19 +823,16 @@ def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_review
     assert coverage_path.read_text(encoding="utf-8") == coverage_before
     assert current["configured_pair"] == {
         "consumer_sha": consumer,
-        "producer_sha": producer,
-        "producer_pin": producer,
+        "producer_sha": landed_producer,
+        "producer_pin": landed_producer,
     }
-    assert current["selection_status"] == "current"
+    assert current["selection_status"] == "historical"
     assert current["selected_run"]["run_id"] == 49004625554
-    observed = current["observed_layers"]
-    assert observed is not None
-    for layer in section15.SMOKE_OBSERVED_LAYERS:
-        assert observed[layer]["passing"] is True
-        assert observed[layer]["observed_result"]["status"] == "PASS"
-        assert observed[layer]["observed_result"]["skipped"] == 0
-    outside = observed["configured_full_product"]["observations_outside_claim"]
-    assert {"name": "map-provider", "status": "SKIPPED"} in outside
+    assert current["pair_mismatch"] == {
+        "configured": {"consumer_sha": consumer, "producer_sha": landed_producer},
+        "run": {"consumer_sha": consumer, "producer_sha": preview_producer},
+    }
+    assert current["observed_layers"] is None
     reviewed = current["reviewed_execution_claims"]
     assert len(reviewed) == len(_PROOF_LAYERS)
     assert all(claim["status"] == "UNVERIFIED" for claim in reviewed)

@@ -1,5 +1,6 @@
 # Dependency metadata snapshot for the offline cross-repo pin regression.
 # Source: https://github.com/stranske/Travel-Plan-Permission/blob/ef0243e6e4e9d3d37291edec1c5a55a350832317/pyproject.toml
+# Unmerged producer preview for trip-planner #2176 before TPP #1845 landed at f037a358.
 # Preserve the producer requirements verbatim; refresh from the new commit
 # when TPP_PINNED_REF changes. The live checkout check remains authoritative.
 
