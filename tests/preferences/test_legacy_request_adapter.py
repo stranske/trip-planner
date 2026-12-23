@@ -860,12 +860,13 @@ def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_review
     outside = observed["configured_full_product"]["observations_outside_claim"]
     assert {"name": "map-provider", "status": "SKIPPED"} in outside
 
-    reviewed = current["reviewed_execution_claims"]
-    assert len(reviewed) == len(_PROOF_LAYERS)
-    assert all(claim["status"] == "UNVERIFIED" for claim in reviewed)
-    claim_by_layer = {claim["layer"]: claim for claim in reviewed}
-    for layer in section15.SMOKE_OBSERVED_LAYERS:
-        assert claim_by_layer[layer]["status"] == "UNVERIFIED"
+    for report in (current, aligned):
+        reviewed = report["reviewed_execution_claims"]
+        assert len(reviewed) == len(_PROOF_LAYERS)
+        assert all(claim["status"] == "UNVERIFIED" for claim in reviewed)
+        claim_by_layer = {claim["layer"]: claim for claim in reviewed}
+        for layer in section15.SMOKE_OBSERVED_LAYERS:
+            assert claim_by_layer[layer]["status"] == "UNVERIFIED"
 
     stale = section15.weekly_review_report(
         repo_root=root,
