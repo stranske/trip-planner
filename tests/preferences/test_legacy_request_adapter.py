@@ -806,7 +806,7 @@ def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_review
     from scripts import build_section15_receipt as section15
     from tests.scripts.test_cross_repo_smoke_workflow import (
         _SECTION15_EXACT_PAIR_CONSUMER_SHA,
-        _SECTION15_PREVIEW_PRODUCER_SHA,
+        _SECTION15_HISTORICAL_PRODUCER_SHA,
         synthetic_exact_pair_current_fixture,
     )
 
@@ -836,7 +836,7 @@ def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_review
     assert current["selected_run"]["run_id"] == 49004625554
     assert current["pair_mismatch"] == {
         "configured": {"consumer_sha": consumer, "producer_sha": landed_producer},
-        "run": {"consumer_sha": consumer, "producer_sha": _SECTION15_PREVIEW_PRODUCER_SHA},
+        "run": {"consumer_sha": consumer, "producer_sha": _SECTION15_HISTORICAL_PRODUCER_SHA},
     }
     assert current["observed_layers"] is None
 
