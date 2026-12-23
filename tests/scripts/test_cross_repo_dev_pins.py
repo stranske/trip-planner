@@ -444,6 +444,7 @@ def test_issue_2176_ruff_0_17_8_mypy_2_5_0_sync_requires_paired_tpp_revision(
     monkeypatch.setenv("TPP_REPO_PATH", "tpp")
     with pytest.raises(AssertionError, match="cannot be installed together") as failure:
         test_planner_dev_pins_resolve_with_pinned_tpp_checkout()
+    assert "mypy: trip-planner 'mypy==2.5.0' vs TPP 'mypy==2.4.1'" in str(failure.value)
     assert "ruff: trip-planner 'ruff==0.17.8' vs TPP 'ruff==0.17.7'" in str(failure.value)
 
     (checkout / "pyproject.toml").write_bytes(paired_tpp.read_bytes())
@@ -741,6 +742,7 @@ def test_workflow_tpp_pin_resolves_with_planner_dev_pins(
         pytest.param({"ruff": "0.17.4"}, id="issue-2038-stale-ruff"),
         pytest.param({"ruff": "0.17.5", "black": "26.10.1"}, id="issue-2133-stale-ruff-black"),
         pytest.param({"ruff": "0.17.6"}, id="issue-2165-stale-ruff"),
+        pytest.param({"ruff": "0.17.7", "mypy": "2.4.1"}, id="issue-2176-stale-ruff-mypy"),
     ],
 )
 def test_offline_workflow_guard_rejects_original_producer_pins(
