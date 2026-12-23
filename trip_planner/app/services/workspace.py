@@ -33,7 +33,10 @@ from trip_planner.app.services.inventory import (
 )
 from trip_planner.app.services.planner_memory import build_planner_memory_payload
 from trip_planner.app.services.planner_runtime_config import get_planner_runtime_config
-from trip_planner.app.services.policy import get_workspace_policy_payload
+from trip_planner.app.services.policy import (
+    get_workspace_policy_payload,
+    policy_ranking_constraint_set,
+)
 from trip_planner.app.services.proposal import get_workspace_proposal_payload
 from trip_planner.app.services.scenario_policy_preview import (
     attach_policy_preview_to_row,
@@ -48,6 +51,7 @@ from trip_planner.app.services.trip_prices import (
     build_trip_prices_payload,
     read_trip_prices_for_owner,
 )
+from trip_planner.business import PolicyConstraintSet
 from trip_planner.app.services.workspace_fixtures import (
     FIXTURES,
     load_fixture_policy_state,
@@ -240,6 +244,7 @@ def _build_scenario_search(
     duration_days: int | None = None,
     traveler_party_kind: str | None = None,
     organization_comparable_requirements: dict[str, int] | None = None,
+    constraint_set: PolicyConstraintSet | None = None,
     preference_evidence: list[dict[str, Any]] | None = None,
 ) -> ScenarioSearchResult:
     return build_workspace_scenario_search(
@@ -251,6 +256,7 @@ def _build_scenario_search(
         duration_days=duration_days,
         traveler_party_kind=traveler_party_kind,
         organization_comparable_requirements=organization_comparable_requirements,
+        constraint_set=constraint_set,
         preference_evidence=preference_evidence,
     )
 
@@ -262,6 +268,7 @@ def _build_runtime_scenario_search_for_trip(
     saved_scenarios: list[dict[str, Any]],
     inventory_status: str = "ready",
     organization_comparable_requirements: dict[str, int] | None = None,
+    constraint_set: PolicyConstraintSet | None = None,
     preference_evidence: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
     # No inventory, no scenario. A trip whose destination could not be located used to be
@@ -285,6 +292,7 @@ def _build_runtime_scenario_search_for_trip(
             duration_days=record.duration_days,
             traveler_party_kind=record.traveler_party_kind,
             organization_comparable_requirements=organization_comparable_requirements,
+            constraint_set=constraint_set,
             preference_evidence=preference_evidence,
         ).to_dict()
 
@@ -1562,6 +1570,7 @@ def _build_persisted_trip_workspace(
             organization_comparable_requirements=_policy_comparable_requirements(
                 context.policy_context
             ),
+            constraint_set=policy_ranking_constraint_set(context.policy_context),
         )
     )
     resolved_feasibility_summary = context.feasibility_summary or build_feasibility_summary_payload(
@@ -2011,6 +2020,7 @@ def _build_runtime_scenario_comparison_payload(
             saved_scenarios=persisted_saved_scenarios,
             inventory_status=inventory_status,
             organization_comparable_requirements=_policy_comparable_requirements(policy_context),
+            constraint_set=policy_ranking_constraint_set(policy_context),
             preference_evidence=session_record.preference_evidence,
         ),
         session=_serialize_session_record(session_record),
@@ -2722,6 +2732,7 @@ def _load_persisted_workspace_inputs(
         ],
         inventory_status=inventory_status,
         organization_comparable_requirements=_policy_comparable_requirements(policy_context),
+        constraint_set=policy_ranking_constraint_set(policy_context),
         preference_evidence=session_record.preference_evidence,
     )
     runtime_scenarios = runtime_search["scenarios"]

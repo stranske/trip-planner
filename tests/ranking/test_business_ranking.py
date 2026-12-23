@@ -900,6 +900,62 @@ def _cost_heavy_bundle() -> InventoryBundle:
     )
 
 
+def test_required_booking_channels_change_policy_compliance_notes() -> None:
+    profile, objectives, _ = _objectives_for_scenario("compliant_conference_trip.json")
+    bundle = _approved_bundle()
+    transport = bundle.transport_options[0]
+    transport.booking_terms.booking_channel = "Navan"
+    transport.booking_terms.approved_channels = ["Navan"]
+    transport.policy_summary.approved_booking_channel = False
+    engine = BusinessRankingEngine()
+    navan_policy = PolicyConstraintSet(
+        policy_id="policy-channels",
+        organization_id="org-test",
+        policy_version="2026.02",
+        required_booking_channels=["Navan"],
+    )
+    concur_policy = PolicyConstraintSet(
+        policy_id="policy-channels",
+        organization_id="org-test",
+        policy_version="2026.02",
+        required_booking_channels=["Concur"],
+    )
+
+    navan_result = engine.rank_bundles(
+        profile,
+        objectives,
+        [bundle],
+        trip_id="trip-channel-notes",
+        constraint_set=navan_policy,
+    ).results[0]
+    concur_result = engine.rank_bundles(
+        profile,
+        objectives,
+        [bundle],
+        trip_id="trip-channel-notes",
+        constraint_set=concur_policy,
+    ).results[0]
+    navan_policy_axis = next(
+        contribution
+        for contribution in navan_result.score_breakdown.component_contributions
+        if contribution.axis_key == "policy_compliance"
+    )
+    concur_policy_axis = next(
+        contribution
+        for contribution in concur_result.score_breakdown.component_contributions
+        if contribution.axis_key == "policy_compliance"
+    )
+    assert navan_policy_axis.normalized_signal > concur_policy_axis.normalized_signal
+    assert navan_policy_axis.notes != concur_policy_axis.notes
+    required_channel_notes = [
+        note
+        for note in navan_policy_axis.notes + concur_policy_axis.notes
+        if note.startswith("Required channels:")
+    ]
+    assert len(required_channel_notes) == 2
+    assert required_channel_notes[0] != required_channel_notes[1]
+
+
 def test_preference_signals_break_policy_tie() -> None:
     """When two bundles share equal policy compliance, preference signals determine rank."""
     # Use schedule-sensitive client trip — schedule_protection has highest weight after policy

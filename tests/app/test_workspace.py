@@ -1927,6 +1927,110 @@ def test_workspace_endpoint_surfaces_persisted_policy_readiness_for_business_tri
     )
 
 
+def test_business_ranking_receives_saved_policy_constraint_set(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundles = workspace_service.assemble_inventory_bundles_for_trip(
+        trip_id="trip-business-client-summit", trip_mode="business"
+    )
+    for bundle in bundles:
+        for transport in bundle.transport_options:
+            transport.booking_terms.comparable_reference_ids = [
+                f"cmp-{index}" for index in range(10)
+            ]
+    monkeypatch.setattr(
+        workspace_service,
+        "_build_workspace_inventory_inputs",
+        lambda record: (bundles, workspace_service.build_inventory_summary_payload(bundles)),
+    )
+    captured_derive: list[Any] = []
+    captured_rank: list[Any] = []
+    original_derive = scenarios_service.derive_business_planning_objectives
+    original_rank = scenarios_service.BusinessRankingEngine.rank_bundles
+
+    def capture_derive(*args: Any, **kwargs: Any) -> Any:
+        captured_derive.append(kwargs.get("constraint_set"))
+        return original_derive(*args, **kwargs)
+
+    def capture_rank(self: Any, *args: Any, **kwargs: Any) -> Any:
+        captured_rank.append(kwargs.get("constraint_set"))
+        return original_rank(self, *args, **kwargs)
+
+    monkeypatch.setattr(scenarios_service, "derive_business_planning_objectives", capture_derive)
+    monkeypatch.setattr(scenarios_service.BusinessRankingEngine, "rank_bundles", capture_rank)
+
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Constraint set wiring",
+            "summary": "Ranking must see saved policy constraints.",
+            "mode": "business",
+            "trip_frame": {
+                "start_date": "2026-05-04",
+                "end_date": "2026-05-06",
+                "duration_days": 3,
+                "primary_regions": ["Chicago"],
+            },
+        },
+    )
+    trip_id = created.json()["trip"]["trip_id"]
+    fixture = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "fixtures"
+            / "integrations"
+            / "tpp"
+            / "policy"
+            / "standard_policy_sync.json"
+        ).read_text(encoding="utf-8")
+    )
+    fixture["response"]["result_payload"]["organization_context"]["comparable_requirements"] = {
+        "airfare": 100,
+        "lodging": 100,
+    }
+    freshness = fixture["response"]["result_payload"]["freshness"]
+    freshness.update(
+        {
+            "captured_at": "2026-12-01T12:00:00Z",
+            "fresh_until": "2027-12-01T12:00:00Z",
+            "status": "current",
+            "invalidated_at": None,
+        }
+    )
+    imported = client.put(
+        f"/api/workspace/{trip_id}/policy",
+        json={
+            "request": fixture["request"],
+            "response": fixture["response"],
+            "notes": ["Constraint set wiring test import."],
+        },
+    )
+    assert imported.status_code == 200
+
+    captured_derive.clear()
+    captured_rank.clear()
+    workspace_response = client.get(f"/api/workspace/{trip_id}")
+    assert workspace_response.status_code == 200
+    assert captured_derive and captured_derive[-1] is not None
+    assert captured_rank and captured_rank[-1] is not None
+    assert captured_derive[-1].policy_id == "policy-standard-2026-02"
+    assert captured_rank[-1].required_booking_channels == ["Navan", "Concur"]
+
+    captured_derive.clear()
+    captured_rank.clear()
+    compare_response = client.get(f"/api/workspace/{trip_id}/scenarios/compare")
+    assert compare_response.status_code == 200
+    assert captured_derive and captured_derive[-1] is not None
+    assert captured_rank and captured_rank[-1] is not None
+    assert captured_derive[-1].policy_id == captured_rank[-1].policy_id == "policy-standard-2026-02"
+    workspace_scores = [
+        item["score"] for item in workspace_response.json()["scenario_search"]["scenarios"]
+    ]
+    compare_scores = [row["metrics"]["score"] for row in compare_response.json()["scenarios"]]
+    assert compare_scores == workspace_scores
+
+
 def test_workspace_endpoint_handles_null_constraint_set_for_business_policy_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
