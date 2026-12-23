@@ -322,14 +322,8 @@ def _estimated_total_delta(
 
 
 def _journey_stops(record: PersistedTrip) -> list[str]:
-    """Origin, then each destination, as the traveller entered them.
+    """Origin when present, then each destination, as the traveller entered them."""
 
-    Empty without an origin: the measured route then runs within the destination, and a
-    single place name would draw a route with one point.
-    """
-
-    if not record.origin:
-        return []
     return [stop for stop in [record.origin, *record.primary_regions] if stop]
 
 

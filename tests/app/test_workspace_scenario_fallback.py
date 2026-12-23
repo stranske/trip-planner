@@ -99,3 +99,36 @@ def test_a_trip_that_flies_then_drives_is_served(client: TestClient) -> None:
 
     (row,) = payload["runtime_scenario_comparison"]["scenarios"]
     assert row["metrics"]["travel_minutes"] > 0
+
+
+def test_multi_destination_trip_keeps_every_stop_with_and_without_origin(
+    client: TestClient,
+) -> None:
+    regions = ["Chicago, IL", "Denver, CO", "Seattle, WA"]
+    for origin in ("Boston", ""):
+        payload = _workspace(client, origin=origin, regions=regions)
+        trip_id = payload["trip_record"]["trip"]["trip_id"]
+        compare = client.get(f"/api/workspace/{trip_id}/scenarios/compare")
+        assert compare.status_code == 200, compare.text
+        workspace_row = payload["runtime_scenario_comparison"]["scenarios"][0]
+        compare_row = compare.json()["scenarios"][0]
+
+        assert workspace_row["route_sequence"] == compare_row["route_sequence"]
+        assert workspace_row["route_stops"] == compare_row["route_stops"]
+        joined = " ".join(workspace_row["route_sequence"]).lower()
+        assert "denver" in joined
+        assert "seattle" in joined
+
+        markers = workspace_row["map_view"]["place_markers"]
+        segments = workspace_row["map_view"]["rough_route_geometry"]
+        stops = workspace_row["route_stops"]
+        assert len(markers) == len(stops)
+        assert len(segments) == len(stops) - 1
+        assert markers[-1]["label"] == regions[-1]
+        assert markers[-2]["label"] == regions[-2]
+        if origin:
+            assert stops[0] == origin
+            assert markers[0]["label"] == origin
+        else:
+            assert stops == regions
+            assert "origin-" not in joined

@@ -292,6 +292,22 @@ def _runtime_business_profile(
     )
 
 
+def _composition_note_json(bundle: InventoryBundle, prefix: str) -> list[Any] | None:
+    for note in bundle.composition_summary.notes:
+        if note.startswith(f"{prefix}="):
+            parsed = json.loads(note.split("=", 1)[1])
+            if isinstance(parsed, list):
+                return parsed
+    return None
+
+
+def _measured_route_sequence(bundle: InventoryBundle) -> list[str] | None:
+    parsed = _composition_note_json(bundle, "measured_route_sequence")
+    if parsed is None:
+        return None
+    return [str(item) for item in parsed]
+
+
 def _bundle_ranked_results(
     ranked_results: RankedResultSet,
     bundles: list[InventoryBundle],
@@ -322,6 +338,15 @@ def _bundle_ranked_results(
                 supporting_destination_ids=list(result.supporting_destination_ids),
                 route_sequence=list(
                     result.route_sequence
+                    or _measured_route_sequence(
+                        bundle_map[
+                            (
+                                result.target_option.option_id
+                                if result.target_option is not None
+                                else result.explanation_records[0].target_id
+                            )
+                        ]
+                    )
                     or bundle_map[
                         (
                             result.target_option.option_id

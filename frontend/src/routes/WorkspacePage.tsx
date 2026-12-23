@@ -320,6 +320,15 @@ function timelineStopLabels(
   routeSequence: string[],
   routeStops: string[] | undefined
 ): string[] {
+  if (
+    routeStops != null &&
+    routeStops.length === routeSequence.length &&
+    !routeSequence.some((stop) => stop.includes("gateway"))
+  ) {
+    return routeSequence.map(
+      (stop, index) => routeStops[index] || readableInternalStop(stop, routeStops)
+    );
+  }
   const origin = namedRouteOrigin(routeStops, routeSequence);
   const destinationLabels = routeStops ? (origin ? routeStops.slice(1) : routeStops) : [];
   const labelsByRouteIndex = new Map<number, string>();

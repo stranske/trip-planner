@@ -41,17 +41,31 @@ def _build_runtime_map_place_markers(
     route_sequence: list[str],
     *,
     source_refs: list[str],
+    route_stop_labels: list[str] | None = None,
     labels_are_names: bool = False,
 ) -> list[dict[str, Any]]:
     stop_count = len([stop for stop in route_sequence if stop])
+    paired_labels = (
+        route_stop_labels
+        if route_stop_labels is not None and len(route_stop_labels) == len(route_sequence)
+        else None
+    )
     return [
         {
             "id": f"route-stop:{index + 1}",
             "source_id": stop,
             # Place names the traveller entered are shown as entered ("Chicago, IL"), not
             # title-cased slugs ("Gateway Chicago Il").
-            "label": stop if labels_are_names else _humanize_route_stop(stop),
-            "description": _stop_description(index, stop_count, labels_are_names=labels_are_names),
+            "label": (
+                paired_labels[index]
+                if paired_labels is not None
+                else (stop if labels_are_names else _humanize_route_stop(stop))
+            ),
+            "description": _stop_description(
+                index,
+                stop_count,
+                labels_are_names=labels_are_names or paired_labels is not None,
+            ),
             "source_refs": list(source_refs),
             "route_index": index,
             **_map_coordinate_for_route_index(index, len(route_sequence)),
@@ -134,10 +148,21 @@ def build_runtime_map_view_payload(
         ]
         if ref
     ]
+    aligned_route_labels = (
+        route_stops
+        if route_stops is not None and len(route_stops) == len(route_sequence)
+        else None
+    )
+    marker_sequence = (
+        route_sequence
+        if aligned_route_labels is not None
+        else (route_stops or route_sequence)
+    )
     place_markers = _build_runtime_map_place_markers(
-        route_stops or route_sequence,
+        marker_sequence,
         source_refs=source_refs,
-        labels_are_names=bool(route_stops),
+        route_stop_labels=aligned_route_labels,
+        labels_are_names=bool(route_stops) and aligned_route_labels is None,
     )
     rough_route_geometry = _build_runtime_map_route_geometry(
         place_markers,

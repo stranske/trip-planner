@@ -818,6 +818,124 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
         }
         return payload
 
+    def _measured_route_stops(
+        self,
+        *,
+        provenance_base: str,
+        source_id: str,
+        source_category: str,
+    ) -> tuple[list[str], list[list[int]], list[dict[str, Any]]]:
+        """Ordered internal stop ids, leg endpoint indices, and destination records."""
+
+        primary_region = self.primary_regions[0]
+        primary_slug = self._slug(primary_region)
+        gateway_id = f"dest-gateway-{primary_slug}"
+        primary_city_id = f"dest-city-{primary_slug}"
+
+        def _destination_source_ref(provenance_id: str, summary: str) -> dict[str, Any]:
+            return {
+                "provenance_id": provenance_id,
+                "role": "identity",
+                "source_id": source_id,
+                "source_category": source_category,
+                "contribution_kind": "inventory",
+                "summary": summary,
+            }
+
+        def _city_destination(region: str) -> dict[str, Any]:
+            slug = self._slug(region)
+            city_id = f"dest-city-{slug}"
+            return {
+                "destination_id": city_id,
+                "place_kind": "city",
+                "name": region,
+                "geo": self._geo_payload(region),
+                "source_refs": [
+                    _destination_source_ref(
+                        f"{provenance_base}:destination:city:{slug}",
+                        "City context derived from persisted trip region inputs.",
+                    )
+                ],
+            }
+
+        if len(self.primary_regions) == 1:
+            route_sequence = [gateway_id, primary_city_id]
+            destinations = [
+                {
+                    "destination_id": gateway_id,
+                    "place_kind": "site",
+                    "name": f"{primary_region} gateway",
+                    "geo": dict(self._geo_payload(primary_region)),
+                    "source_refs": [
+                        _destination_source_ref(
+                            f"{provenance_base}:destination:gateway",
+                            "Gateway context derived from persisted trip region inputs.",
+                        )
+                    ],
+                },
+                _city_destination(primary_region),
+            ]
+            leg_stop_indices = [[0, 1]] if route_sequence else []
+            return route_sequence, leg_stop_indices, destinations
+
+        route_sequence = []
+        destinations = []
+        represented: set[str] = set()
+
+        def _add_destination(entry: dict[str, Any]) -> None:
+            destination_id = entry["destination_id"]
+            if destination_id in represented:
+                return
+            destinations.append(entry)
+            represented.add(destination_id)
+
+        if self.origin:
+            origin_slug = self._slug(self.origin)
+            origin_id = f"origin-{origin_slug}"
+            route_sequence.append(origin_id)
+            _add_destination(
+                {
+                    "destination_id": origin_id,
+                    "place_kind": "city",
+                    "name": self.origin,
+                    "geo": self._geo_payload(self.origin),
+                    "source_refs": [
+                        _destination_source_ref(
+                            f"{provenance_base}:destination:origin:{origin_slug}",
+                            "Origin context derived from persisted trip frame inputs.",
+                        )
+                    ],
+                }
+            )
+
+        for region in self.primary_regions:
+            city = _city_destination(region)
+            route_sequence.append(city["destination_id"])
+            _add_destination(city)
+
+        if gateway_id not in represented:
+            _add_destination(
+                {
+                    "destination_id": gateway_id,
+                    "place_kind": "site",
+                    "name": f"{primary_region} gateway",
+                    "geo": dict(self._geo_payload(primary_region)),
+                    "source_refs": [
+                        _destination_source_ref(
+                            f"{provenance_base}:destination:gateway",
+                            "Gateway context derived from persisted trip region inputs.",
+                        )
+                    ],
+                }
+            )
+
+        leg_stop_indices = (
+            [[index, index + 1] for index in range(len(route_sequence) - 1)]
+            if len(route_sequence) > 1
+            else []
+        )
+        return route_sequence, leg_stop_indices, destinations
+
     def _build_runtime_bundle_payload(self) -> dict[str, Any]:
         source_id = self.stable_source_id
         source_category = self.source_record.category
@@ -853,8 +971,6 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
         lodging_total: float | None = None
         transport_total: float | None = None
         baseline_signal = 0.82 if self.trip_mode == "business" else 0.79
-        destination_geo = self._geo_payload(destination_name)
-        gateway_geo = dict(destination_geo)
         traveler_scope = (
             f"{self.traveler_party_kind}:{self.traveler_count}"
             if self.traveler_party_kind and self.traveler_count is not None
@@ -931,11 +1047,27 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
         lodging_option_id = f"lodging:{self.trip_id}:primary"
         transport_option_id = f"transport:{self.trip_id}:arrival"
         option_ids = [lodging_option_id, transport_option_id]
+        measured_route_sequence, measured_leg_stop_indices, measured_destinations = (
+            self._measured_route_stops(
+                provenance_base=provenance_base,
+                source_id=source_id,
+                source_category=source_category,
+            )
+        )
+        destination_provenance_ids = [
+            ref["provenance_id"]
+            for destination in measured_destinations
+            for ref in destination.get("source_refs", [])
+            if isinstance(ref, dict) and ref.get("provenance_id")
+        ]
         source_refs = [
-            f"{provenance_base}:destination:gateway",
-            f"{provenance_base}:destination:primary",
+            *destination_provenance_ids,
             f"{provenance_base}:lodging",
             f"{provenance_base}:transport",
+        ]
+        composition_notes = [
+            f"measured_route_sequence={json.dumps(measured_route_sequence)}",
+            f"measured_leg_stop_indices={json.dumps(measured_leg_stop_indices)}",
         ]
 
         return {
@@ -944,32 +1076,7 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
             # used to read "Chicago, IL runtime bundle".
             "title": journey_title,
             "bundle_context": "mixed",
-            "destinations": [
-                {
-                    "destination_id": gateway_id,
-                    "place_kind": "site",
-                    "name": f"{destination_name} gateway",
-                    "geo": gateway_geo,
-                    "source_refs": [
-                        _destination_source_ref(
-                            f"{provenance_base}:destination:gateway",
-                            "Gateway context derived from persisted trip region inputs.",
-                        )
-                    ],
-                },
-                {
-                    "destination_id": destination_id,
-                    "place_kind": "city",
-                    "name": destination_name,
-                    "geo": destination_geo,
-                    "source_refs": [
-                        _destination_source_ref(
-                            f"{provenance_base}:destination:primary",
-                            "Primary destination context derived from persisted trip records.",
-                        )
-                    ],
-                },
-            ],
+            "destinations": measured_destinations,
             "lodging_options": [
                 {
                     "option_id": lodging_option_id,
@@ -1045,6 +1152,7 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
                 "assembly_role": "persisted_trip_runtime",
                 "primary_destination_id": destination_id,
                 "component_option_ids": option_ids,
+                "notes": composition_notes,
             },
             "provenance_summary": {"source_refs": source_refs},
             "quality_value_fit": {

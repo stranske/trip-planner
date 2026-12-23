@@ -1095,6 +1095,189 @@ describe("WorkspacePage", () => {
     expect(stops[0]).toHaveTextContent("Seattle");
   });
 
+  it("highlights Denver and Seattle in the day plan when their inter-city segment is selected", async () => {
+    const scenarioId = "scenario:multi-midwest-west";
+    const measured = {
+      ...workspacePayload.runtime_scenario_comparison.scenarios[0]!,
+      scenario_id: scenarioId,
+      title: "Boston → Chicago, IL → Denver, CO → Seattle, WA",
+      route_sequence: [
+        "origin-boston",
+        "dest-city-chicago-il",
+        "dest-city-denver-co",
+        "dest-city-seattle-wa",
+      ],
+      route_stops: ["Boston", "Chicago, IL", "Denver, CO", "Seattle, WA"],
+      route_summary: "Boston → Chicago, IL → Denver, CO → Seattle, WA",
+      map_view: {
+        active_scope: "regional" as const,
+        active_route_option_id: scenarioId,
+        selected_segment_id: "route-segment:3",
+        place_markers: [
+          {
+            id: "route-stop:1",
+            source_id: "origin-boston",
+            label: "Boston",
+            description: "Where the journey starts.",
+            source_refs: [],
+            route_index: 0,
+            x: 0.12,
+            y: 0.34,
+          },
+          {
+            id: "route-stop:2",
+            source_id: "dest-city-chicago-il",
+            label: "Chicago, IL",
+            description: "Stop 2 of 4.",
+            source_refs: [],
+            route_index: 1,
+            x: 0.3733,
+            y: 0.7,
+          },
+          {
+            id: "route-stop:3",
+            source_id: "dest-city-denver-co",
+            label: "Denver, CO",
+            description: "Stop 3 of 4.",
+            source_refs: [],
+            route_index: 2,
+            x: 0.6267,
+            y: 0.34,
+          },
+          {
+            id: "route-stop:4",
+            source_id: "dest-city-seattle-wa",
+            label: "Seattle, WA",
+            description: "Final destination.",
+            source_refs: [],
+            route_index: 3,
+            x: 0.88,
+            y: 0.7,
+          },
+        ],
+        rough_route_geometry: [
+          {
+            id: "route-segment:1",
+            from_marker_id: "route-stop:1",
+            to_marker_id: "route-stop:2",
+            from_label: "Boston",
+            to_label: "Chicago, IL",
+            x1: 0.12,
+            y1: 0.34,
+            x2: 0.3733,
+            y2: 0.7,
+            warning: null,
+            duration_minutes: 600,
+            distance_km: 1400,
+            confidence: "medium" as const,
+            provider_distance_available: true,
+            distance_verification_state: "scenario_distance_available" as const,
+            distance_source: "scenario_summary",
+            source_refs: [],
+            unavailable_reason: null,
+          },
+          {
+            id: "route-segment:2",
+            from_marker_id: "route-stop:2",
+            to_marker_id: "route-stop:3",
+            from_label: "Chicago, IL",
+            to_label: "Denver, CO",
+            x1: 0.3733,
+            y1: 0.7,
+            x2: 0.6267,
+            y2: 0.34,
+            warning: null,
+            duration_minutes: 500,
+            distance_km: 1450,
+            confidence: "medium" as const,
+            provider_distance_available: true,
+            distance_verification_state: "scenario_distance_available" as const,
+            distance_source: "scenario_summary",
+            source_refs: [],
+            unavailable_reason: null,
+          },
+          {
+            id: "route-segment:3",
+            from_marker_id: "route-stop:3",
+            to_marker_id: "route-stop:4",
+            from_label: "Denver, CO",
+            to_label: "Seattle, WA",
+            x1: 0.6267,
+            y1: 0.34,
+            x2: 0.88,
+            y2: 0.7,
+            warning: null,
+            duration_minutes: 450,
+            distance_km: 1550,
+            confidence: "medium" as const,
+            provider_distance_available: true,
+            distance_verification_state: "scenario_distance_available" as const,
+            distance_source: "scenario_summary",
+            source_refs: [],
+            unavailable_reason: null,
+          },
+        ],
+        confidence: {
+          level: "high" as const,
+          summary: "This route outline is drawn from ranked scenario data.",
+        },
+      },
+    };
+    const comparison = {
+      ...workspacePayload.runtime_scenario_comparison,
+      lead_scenario_id: scenarioId,
+      scenarios: [measured],
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: {
+          ...workspacePayload.trip_record,
+          trip: {
+            ...workspacePayload.trip_record.trip,
+            trip_frame: {
+              ...workspacePayload.trip_record.trip.trip_frame,
+              origin: "Boston",
+              primary_regions: ["Chicago, IL", "Denver, CO", "Seattle, WA"],
+              duration_days: 8,
+            },
+          },
+        },
+        route_comparison: comparison,
+        runtime_scenario_comparison: comparison,
+        scenario_search: {
+          ...workspacePayload.scenario_search,
+          scenarios: workspacePayload.scenario_search.scenarios.map((scenario) => ({
+            ...scenario,
+            scenario_id: scenarioId,
+            scenario_summary: {
+              ...scenario.scenario_summary,
+              route_sequence: measured.route_sequence,
+            },
+          })),
+        },
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await selectWorkspaceTab("Map");
+
+    const scopeControls = screen.getByLabelText("Map view scope");
+    await userEvent.setup().click(within(scopeControls).getByRole("button", { name: "Segment" }));
+    await userEvent.setup().click(screen.getByRole("button", { name: /Denver, CO to Seattle, WA/ }));
+
+    const timeline = within(screen.getByRole("list", { name: "Trip timeline sequence" }));
+    expect(timeline.getByRole("heading", { name: "Denver, CO" }).closest(".timeline-stop")).toHaveClass(
+      "timeline-stop-focused"
+    );
+    expect(timeline.getByRole("heading", { name: "Seattle, WA" }).closest(".timeline-stop")).toHaveClass(
+      "timeline-stop-focused"
+    );
+    expect(timeline.getByRole("heading", { name: "Boston" }).closest(".timeline-stop")).not.toHaveClass(
+      "timeline-stop-focused"
+    );
+  });
+
   it("runs a flight search on request and shows what it found, with no fare", async () => {
     vi.mocked(searchTripFlights).mockResolvedValue({
       status: "test_mode",
