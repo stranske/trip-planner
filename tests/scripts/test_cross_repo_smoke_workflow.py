@@ -37,12 +37,12 @@ def _workflow_tpp_pin() -> str:
 
 _SECTION15_HISTORICAL_RUN_ID = 49004625554
 _SECTION15_SYNTHETIC_CURRENT_RUN_ID = 51234567890
-_SECTION15_PREVIEW_PRODUCER_SHA = "ef0243e6e4e9d3d37291edec1c5a55a350832317"
+_SECTION15_HISTORICAL_PRODUCER_SHA = "d74324624ca411369b277e48e0df30b952e0a206"
 _SECTION15_EXACT_PAIR_CONSUMER_SHA = "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c"
 
 
 def _align_retained_fixture_to_workflow_pin(fixture_root: Path) -> str:
-    """Retained fixtures may record preview-pin smoke; align copies to the workflow pin."""
+    """Retained fixtures record a historical run producer; align copies to the workflow pin."""
     run_path = fixture_root / "retained_runs.json"
     run = json.loads(run_path.read_text(encoding="utf-8"))["runs"][0]
     preview_producer = run["producer_sha"]
@@ -907,7 +907,7 @@ def test_weekly_review_report_offline_retained_runs(
             report["observed_layers"][layer]["passing"] for layer in receipts.SMOKE_OBSERVED_LAYERS
         )
     if fixture_name == "current" and expected_status == "historical":
-        assert report["pair_mismatch"]["run"]["producer_sha"] == _SECTION15_PREVIEW_PRODUCER_SHA
+        assert report["pair_mismatch"]["run"]["producer_sha"] == _SECTION15_HISTORICAL_PRODUCER_SHA
 
 
 def test_weekly_review_report_synthetic_exact_pair_current_selection(tmp_path: Path) -> None:
@@ -933,7 +933,7 @@ def test_weekly_review_report_synthetic_exact_pair_rejects_stale_producer_identi
 ) -> None:
     repo_root = WORKFLOW_PATH.resolve().parents[2]
     fixture_root, retained_run = synthetic_exact_pair_current_fixture(tmp_path)
-    retained_run["producer_sha"] = _SECTION15_PREVIEW_PRODUCER_SHA
+    retained_run["producer_sha"] = _SECTION15_HISTORICAL_PRODUCER_SHA
     report = receipts.weekly_review_report(
         repo_root=fixture_root,
         workflow_path=WORKFLOW_PATH,
