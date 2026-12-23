@@ -799,16 +799,25 @@ def test_emitted_section15_receipts_round_trip_through_claim_validator(
         assert "map-provider" not in receipt["observed_result"]["summary"]
 
 
-def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_reviewed_claims() -> None:
+def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_reviewed_claims(
+    tmp_path: Path,
+) -> None:
     """Current pair smoke receipts report observed layers separately from reviewed claims."""
     from scripts import build_section15_receipt as section15
+    from tests.scripts.test_cross_repo_smoke_workflow import (
+        _SECTION15_EXACT_PAIR_CONSUMER_SHA,
+        _SECTION15_PREVIEW_PRODUCER_SHA,
+        synthetic_exact_pair_current_fixture,
+    )
 
     root = Path(__file__).resolve().parents[2]
     coverage_path = root / "docs/design-coverage-map.md"
     coverage_before = coverage_path.read_text(encoding="utf-8")
     workflow_path = root / ".github/workflows/cross-repo-smoke.yml"
-    consumer = "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c"
-    producer = "be22f7ea2ef7f1481e0fab3faff641959907cb9e"
+    consumer = _SECTION15_EXACT_PAIR_CONSUMER_SHA
+    workflow_text = workflow_path.read_text(encoding="utf-8")
+    landed_producer = section15.parse_tpp_pinned_ref(workflow_text)
+    assert landed_producer is not None
 
     current = section15.weekly_review_report(
         repo_root=root,
@@ -820,12 +829,29 @@ def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_review
     assert coverage_path.read_text(encoding="utf-8") == coverage_before
     assert current["configured_pair"] == {
         "consumer_sha": consumer,
-        "producer_sha": producer,
-        "producer_pin": producer,
+        "producer_sha": landed_producer,
+        "producer_pin": landed_producer,
     }
-    assert current["selection_status"] == "current"
+    assert current["selection_status"] == "historical"
     assert current["selected_run"]["run_id"] == 49004625554
-    observed = current["observed_layers"]
+    assert current["pair_mismatch"] == {
+        "configured": {"consumer_sha": consumer, "producer_sha": landed_producer},
+        "run": {"consumer_sha": consumer, "producer_sha": _SECTION15_PREVIEW_PRODUCER_SHA},
+    }
+    assert current["observed_layers"] is None
+
+    synthetic_root, synthetic_run = synthetic_exact_pair_current_fixture(
+        tmp_path / "synthetic-current"
+    )
+    aligned = section15.weekly_review_report(
+        repo_root=synthetic_root,
+        workflow_path=workflow_path,
+        coverage_map_path=coverage_path,
+        retained_runs=[synthetic_run],
+        consumer_sha=consumer,
+    )
+    assert aligned["selection_status"] == "current"
+    observed = aligned["observed_layers"]
     assert observed is not None
     for layer in section15.SMOKE_OBSERVED_LAYERS:
         assert observed[layer]["passing"] is True
@@ -833,12 +859,14 @@ def test_weekly_review_report_exact_pair_section_smoke_evidence_alongside_review
         assert observed[layer]["observed_result"]["skipped"] == 0
     outside = observed["configured_full_product"]["observations_outside_claim"]
     assert {"name": "map-provider", "status": "SKIPPED"} in outside
-    reviewed = current["reviewed_execution_claims"]
-    assert len(reviewed) == len(_PROOF_LAYERS)
-    assert all(claim["status"] == "UNVERIFIED" for claim in reviewed)
-    claim_by_layer = {claim["layer"]: claim for claim in reviewed}
-    for layer in section15.SMOKE_OBSERVED_LAYERS:
-        assert claim_by_layer[layer]["status"] == "UNVERIFIED"
+
+    for report in (current, aligned):
+        reviewed = report["reviewed_execution_claims"]
+        assert len(reviewed) == len(_PROOF_LAYERS)
+        assert all(claim["status"] == "UNVERIFIED" for claim in reviewed)
+        claim_by_layer = {claim["layer"]: claim for claim in reviewed}
+        for layer in section15.SMOKE_OBSERVED_LAYERS:
+            assert claim_by_layer[layer]["status"] == "UNVERIFIED"
 
     stale = section15.weekly_review_report(
         repo_root=root,

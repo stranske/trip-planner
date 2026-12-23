@@ -28,6 +28,68 @@ from scripts import build_section15_receipt as receipts
 WORKFLOW_PATH = (
     Path(__file__).resolve().parents[2] / ".github" / "workflows" / "cross-repo-smoke.yml"
 )
+
+
+def _workflow_tpp_pin() -> str:
+    workflow = yaml.safe_load(WORKFLOW_PATH.read_text(encoding="utf-8"))
+    return workflow["env"]["TPP_PINNED_REF"]
+
+
+_SECTION15_HISTORICAL_RUN_ID = 49004625554
+_SECTION15_SYNTHETIC_CURRENT_RUN_ID = 51234567890
+_SECTION15_PREVIEW_PRODUCER_SHA = "ef0243e6e4e9d3d37291edec1c5a55a350832317"
+_SECTION15_EXACT_PAIR_CONSUMER_SHA = "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c"
+
+
+def _align_retained_fixture_to_workflow_pin(fixture_root: Path) -> str:
+    """Retained fixtures may record preview-pin smoke; align copies to the workflow pin."""
+    run_path = fixture_root / "retained_runs.json"
+    run = json.loads(run_path.read_text(encoding="utf-8"))["runs"][0]
+    preview_producer = run["producer_sha"]
+    landed_producer = _workflow_tpp_pin()
+    if preview_producer == landed_producer:
+        return landed_producer
+    run["producer_sha"] = landed_producer
+    run_path.write_text(json.dumps({"runs": [run]}, indent=2) + "\n", encoding="utf-8")
+    for path in fixture_root.rglob("*"):
+        if path.is_file() and path.suffix in {".json", ".xml"}:
+            text = path.read_text(encoding="utf-8")
+            if preview_producer in text:
+                path.write_text(text.replace(preview_producer, landed_producer), encoding="utf-8")
+    return landed_producer
+
+
+def _reidentify_retained_run_fixture(fixture_root: Path, *, run_id: int) -> None:
+    """Give an in-test retained copy its own run URL and artifact paths."""
+    old = str(_SECTION15_HISTORICAL_RUN_ID)
+    new = str(run_id)
+    if old == new:
+        return
+    run_path = fixture_root / "retained_runs.json"
+    run = json.loads(run_path.read_text(encoding="utf-8"))["runs"][0]
+    run["run_id"] = run_id
+    run["run_url"] = f"https://github.com/stranske/trip-planner/actions/runs/{run_id}"
+    run_path.write_text(json.dumps({"runs": [run]}, indent=2) + "\n", encoding="utf-8")
+    for path in fixture_root.rglob("*"):
+        if path.is_file() and path.suffix in {".json", ".xml"}:
+            text = path.read_text(encoding="utf-8")
+            if old in text:
+                path.write_text(text.replace(old, new), encoding="utf-8")
+
+
+def synthetic_exact_pair_current_fixture(parent: Path) -> tuple[Path, dict[str, Any]]:
+    """Synthetic exact-pair smoke aligned to the workflow pin (not committed production receipts)."""
+    fixture_dir = WORKFLOW_PATH.parents[2] / "tests/fixtures/section15_exact_pair/current"
+    fixture_root = parent / "exact-pair-current"
+    shutil.copytree(fixture_dir, fixture_root)
+    _align_retained_fixture_to_workflow_pin(fixture_root)
+    _reidentify_retained_run_fixture(fixture_root, run_id=_SECTION15_SYNTHETIC_CURRENT_RUN_ID)
+    run = json.loads((fixture_root / "retained_runs.json").read_text(encoding="utf-8"))["runs"][0]
+    run["receipts_dir"] = "receipts"
+    run["evidence_dir"] = "evidence"
+    return fixture_root, run
+
+
 GATE_WORKFLOW_PATH = (
     Path(__file__).resolve().parents[2] / ".github" / "workflows" / "pr-00-gate.yml"
 )
@@ -304,7 +366,7 @@ def test_workflow_passes_actionlint(actionlint: str) -> None:
 def test_actionlint_rejects_invalid_workflow(actionlint: str, tmp_path: Path) -> None:
     invalid = tmp_path / WORKFLOW_PATH.name
     invalid.write_bytes(WORKFLOW_PATH.read_bytes() + b"\nunexpected-root-key: true\n")
-    result = subprocess.run([actionlint, str(invalid)], capture_output=True, text=True)
+    result = subprocess.run([actionlint, str(invalid)], check=False, capture_output=True, text=True)
     assert result.returncode == 1, result
     assert 'unexpected key "unexpected-root-key"' in result.stdout, result
 
@@ -817,7 +879,7 @@ def test_configured_pair_uses_default_branch_without_consumer_sha(
 @pytest.mark.parametrize(
     "fixture_name, expected_status",
     [
-        ("current", "current"),
+        ("current", "historical"),
         ("stale", "historical"),
         ("missing", "unavailable"),
         ("empty", "unavailable"),
@@ -827,7 +889,7 @@ def test_weekly_review_report_offline_retained_runs(
     fixture_name: str, expected_status: str
 ) -> None:
     repo_root = WORKFLOW_PATH.resolve().parents[2]
-    consumer = "8db9cbdbbd703d38264b7b2c0ed1ac3e3f04e10c"
+    consumer = _SECTION15_EXACT_PAIR_CONSUMER_SHA
     manifest = (
         repo_root / "tests/fixtures/section15_exact_pair" / fixture_name / "retained_runs.json"
     )
@@ -840,15 +902,54 @@ def test_weekly_review_report_offline_retained_runs(
     )
     assert report["selection_status"] == expected_status
     if expected_status == "current":
+        assert report["observed_layers"] is not None
         assert all(
             report["observed_layers"][layer]["passing"] for layer in receipts.SMOKE_OBSERVED_LAYERS
         )
+    if fixture_name == "current" and expected_status == "historical":
+        assert report["pair_mismatch"]["run"]["producer_sha"] == _SECTION15_PREVIEW_PRODUCER_SHA
+
+
+def test_weekly_review_report_synthetic_exact_pair_current_selection(tmp_path: Path) -> None:
+    repo_root = WORKFLOW_PATH.resolve().parents[2]
+    fixture_root, retained_run = synthetic_exact_pair_current_fixture(tmp_path)
+    report = receipts.weekly_review_report(
+        repo_root=fixture_root,
+        workflow_path=WORKFLOW_PATH,
+        coverage_map_path=repo_root / "docs/design-coverage-map.md",
+        retained_runs=[retained_run],
+        consumer_sha=_SECTION15_EXACT_PAIR_CONSUMER_SHA,
+    )
+    assert report["selection_status"] == "current"
+    assert report["selected_run"]["run_id"] == _SECTION15_SYNTHETIC_CURRENT_RUN_ID
+    assert report["observed_layers"] is not None
+    assert all(
+        report["observed_layers"][layer]["passing"] for layer in receipts.SMOKE_OBSERVED_LAYERS
+    )
+
+
+def test_weekly_review_report_synthetic_exact_pair_rejects_stale_producer_identity(
+    tmp_path: Path,
+) -> None:
+    repo_root = WORKFLOW_PATH.resolve().parents[2]
+    fixture_root, retained_run = synthetic_exact_pair_current_fixture(tmp_path)
+    retained_run["producer_sha"] = _SECTION15_PREVIEW_PRODUCER_SHA
+    report = receipts.weekly_review_report(
+        repo_root=fixture_root,
+        workflow_path=WORKFLOW_PATH,
+        coverage_map_path=repo_root / "docs/design-coverage-map.md",
+        retained_runs=[retained_run],
+        consumer_sha=_SECTION15_EXACT_PAIR_CONSUMER_SHA,
+    )
+    assert report["selection_status"] == "historical"
+    assert report["observed_layers"] is None
 
 
 @pytest.fixture
 def retained_run(tmp_path: Path) -> dict[str, Any]:
     fixture_dir = WORKFLOW_PATH.parents[2] / "tests/fixtures/section15_exact_pair/current"
     shutil.copytree(fixture_dir, tmp_path, dirs_exist_ok=True)
+    _align_retained_fixture_to_workflow_pin(tmp_path)
     run = json.loads((tmp_path / "retained_runs.json").read_text())["runs"][0]
     run.update(receipts_dir="receipts", evidence_dir="evidence")
     return run
