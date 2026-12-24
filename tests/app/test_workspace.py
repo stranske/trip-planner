@@ -2015,6 +2015,7 @@ def test_business_ranking_receives_saved_policy_constraint_set(
     assert workspace_response.status_code == 200
     assert captured_derive and captured_derive[-1] is not None
     assert captured_rank and captured_rank[-1] is not None
+    assert captured_derive[-1] is captured_rank[-1]
     assert captured_derive[-1].policy_id == "policy-standard-2026-02"
     assert captured_rank[-1].required_booking_channels == ["Navan", "Concur"]
 
@@ -2024,6 +2025,7 @@ def test_business_ranking_receives_saved_policy_constraint_set(
     assert compare_response.status_code == 200
     assert captured_derive and captured_derive[-1] is not None
     assert captured_rank and captured_rank[-1] is not None
+    assert captured_derive[-1] is captured_rank[-1]
     assert captured_derive[-1].policy_id == captured_rank[-1].policy_id == "policy-standard-2026-02"
     workspace_scores = [
         item["score"] for item in workspace_response.json()["scenario_search"]["scenarios"]
