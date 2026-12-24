@@ -2268,6 +2268,22 @@ def _business_inventory_with_navan_channel() -> list[InventoryBundle]:
     return bundles
 
 
+def _aligned_workspace_compare_scores(
+    workspace_payload: dict[str, Any],
+    compare_payload: dict[str, Any],
+) -> dict[str, float]:
+    workspace_scores = {
+        item["scenario_id"]: item["score"]
+        for item in workspace_payload["scenario_search"]["scenarios"]
+    }
+    compare_scores = {
+        row["scenario_id"]: row["metrics"]["score"] for row in compare_payload["scenarios"]
+    }
+    assert workspace_scores.keys() == compare_scores.keys()
+    assert workspace_scores == compare_scores
+    return workspace_scores
+
+
 def test_required_booking_channel_change_updates_scores_on_both_surfaces(
     client: TestClient,
     monkeypatch: pytest.MonkeyPatch,
@@ -2308,8 +2324,7 @@ def test_required_booking_channel_change_updates_scores_on_both_surfaces(
     )
     workspace_navan = client.get(f"/api/workspace/{trip_id}").json()
     compare_navan = client.get(f"/api/workspace/{trip_id}/scenarios/compare").json()
-    navan_scores = [item["score"] for item in workspace_navan["scenario_search"]["scenarios"]]
-    assert navan_scores == [row["metrics"]["score"] for row in compare_navan["scenarios"]]
+    navan_by_scenario = _aligned_workspace_compare_scores(workspace_navan, compare_navan)
 
     assert (
         client.put(
@@ -2324,10 +2339,18 @@ def test_required_booking_channel_change_updates_scores_on_both_surfaces(
     )
     workspace_concur = client.get(f"/api/workspace/{trip_id}").json()
     compare_concur = client.get(f"/api/workspace/{trip_id}/scenarios/compare").json()
-    concur_scores = [item["score"] for item in workspace_concur["scenario_search"]["scenarios"]]
-    assert concur_scores == [row["metrics"]["score"] for row in compare_concur["scenarios"]]
-    assert navan_scores != concur_scores
-    assert max(navan_scores) > max(concur_scores)
+    concur_by_scenario = _aligned_workspace_compare_scores(workspace_concur, compare_concur)
+    assert navan_by_scenario != concur_by_scenario
+    changed_scenarios = [
+        scenario_id
+        for scenario_id in navan_by_scenario
+        if navan_by_scenario[scenario_id] != concur_by_scenario[scenario_id]
+    ]
+    assert changed_scenarios
+    assert all(
+        navan_by_scenario[scenario_id] > concur_by_scenario[scenario_id]
+        for scenario_id in changed_scenarios
+    )
 
 
 def test_workspace_endpoint_handles_null_constraint_set_for_business_policy_state(
