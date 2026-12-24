@@ -36,7 +36,7 @@ def test_product_contract_status_column_matches_offline_probe() -> None:
     probe_rows = verifier.run_contract_report()
     probe = {row["id"]: row["verdict"] for row in probe_rows}
     assert len(probe_rows) == len(probe), "Duplicate contract IDs in offline probe"
-    assert documented.keys() == probe.keys() == {f"TP{i}" for i in range(1, 8)}
+    assert documented.keys() == probe.keys() == {f"TP{i}" for i in range(1, 9)}
     mismatches = {
         tp: {"documented": documented[tp], "probe": probe[tp]}
         for tp in documented
@@ -54,7 +54,7 @@ def test_product_contract_status_column_matches_cli_report(
     documented = _contract_status_by_id(
         (verifier.REPO_ROOT / "docs" / "PRODUCT_CONTRACT.md").read_text(encoding="utf-8")
     )
-    assert len(report) == len(documented) == 7
+    assert len(report) == len(documented) == 8
     assert {row["id"]: row["verdict"] for row in report} == documented
 
     # Derive the expected headline from the document, independently of the report.

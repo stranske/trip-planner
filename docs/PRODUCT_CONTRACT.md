@@ -27,6 +27,7 @@ not a real print dialog.
 | TP5 | a traveller can check policy and sees a policy snapshot and posture for the trip | Backend fixture probe → `PUT /api/workspace/{id}/policy` | vary policy payload cabin and lodging limits; inspect resulting policy state | WORKS |
 | TP6 | a traveller can submit for approval and sees a TPP proposal execution | Backend fixture probe → `PUT /api/workspace/{id}/proposal` | vary proposal home_airport and policy context; inspect execution/error | WORKS |
 | TP7 | a traveller can print or export an approval packet and sees a printable approver document | Policy tab Print / Export (`ApprovalPacket`) | submit then open ApprovalPacket and print/export | PARTIAL |
+| TP8 | a traveller can choose which saved route idea is active and sees the workspace and proposal follow that idea | Plan tab saved ideas → `PUT /api/workspace/{id}/active-saved-scenario` | create trip with two saved ideas; switch active idea; submit proposal and read `source_version.saved_scenario_id` | WORKS |
 
 Baseline (hand-measured 2026-09-20, superseded by `product-probe.json`): TP1 WORKS, TP2 WORKS, TP3 FABRICATED, TP4 PARTIAL, TP5 BROKEN, TP6 BROKEN, TP7 BROKEN.
 

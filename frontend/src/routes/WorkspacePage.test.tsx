@@ -19,6 +19,7 @@ import {
   reoptimizeWorkspaceProposal,
   saveWorkspaceBudget,
   setNotebookFocus,
+  setWorkspaceActiveSavedScenario,
   submitPlannerTurn,
   submitPlannerOptionFeedback,
   submitRouteOptionAction,
@@ -52,6 +53,7 @@ vi.mock("../api/workspace", async () => {
     submitPlannerTurn: vi.fn(),
     updateWorkspacePlanningMode: vi.fn(),
     saveWorkspaceBudget: vi.fn(),
+    setWorkspaceActiveSavedScenario: vi.fn(),
     recordWorkspaceSpendEvent: vi.fn(),
     refreshWorkspaceProposalStatus: vi.fn(),
     reoptimizeWorkspaceProposal: vi.fn(),
@@ -84,6 +86,7 @@ const mockedSubmitRouteOptionAction = vi.mocked(submitRouteOptionAction);
 const mockedSubmitPlannerTurn = vi.mocked(submitPlannerTurn);
 const mockedUpdateWorkspacePlanningMode = vi.mocked(updateWorkspacePlanningMode);
 const mockedSaveWorkspaceBudget = vi.mocked(saveWorkspaceBudget);
+const mockedSetWorkspaceActiveSavedScenario = vi.mocked(setWorkspaceActiveSavedScenario);
 const mockedRecordWorkspaceSpendEvent = vi.mocked(recordWorkspaceSpendEvent);
 const mockedRefreshWorkspaceProposalStatus = vi.mocked(refreshWorkspaceProposalStatus);
 const mockedReoptimizeWorkspaceProposal = vi.mocked(reoptimizeWorkspaceProposal);
@@ -979,6 +982,38 @@ describe("WorkspacePage", () => {
     mockedUpdateNotebookItem.mockReset();
     mockedDeleteNotebookItem.mockReset();
     mockedSetNotebookFocus.mockReset();
+    mockedSetWorkspaceActiveSavedScenario.mockReset();
+  });
+
+  it("switches the active saved idea", async () => {
+    const switchedWorkspace = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        current_saved_scenario_id: "saved-scenario:osaka-fallback",
+      },
+    };
+    mockedSetWorkspaceActiveSavedScenario.mockResolvedValue(switchedWorkspace);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    await userEvent.setup().click(screen.getByText("Planning details"));
+    await userEvent.setup().click(
+      await screen.findByRole("button", { name: "Use this idea" })
+    );
+    await waitFor(() => {
+      expect(mockedSetWorkspaceActiveSavedScenario).toHaveBeenCalledWith(
+        "trip-leisure-kyoto-draft",
+        "saved-scenario:osaka-fallback"
+      );
+    });
+    const osakaCard = screen
+      .getByRole("heading", { name: "Osaka rainy-day fallback" })
+      .closest("article");
+    expect(osakaCard).toHaveClass("scenario-card-active");
   });
 
   it("states the offline limit beside the planner composer (issue 1845)", async () => {

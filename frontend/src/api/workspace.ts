@@ -1180,6 +1180,21 @@ export async function updateWorkspacePlanningMode(
   });
 }
 
+export async function setWorkspaceActiveSavedScenario(
+  tripId: string,
+  savedScenarioId: string
+): Promise<WorkspaceData> {
+  return fetchJson<WorkspaceData>({
+    path: `/api/workspace/${tripId}/active-saved-scenario`,
+    method: "PUT",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ saved_scenario_id: savedScenarioId }),
+  });
+}
+
 export async function createPlanningLedgerEntry(
   tripId: string,
   payload: {

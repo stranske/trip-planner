@@ -2584,6 +2584,50 @@ def _probe_packet(client: TestClient, evidence: dict[str, Any]) -> str:
     return "PARTIAL" if workspace.get("proposal_state") else "BROKEN"
 
 
+def _probe_active_saved_scenario(client: TestClient, evidence: dict[str, Any]) -> str:
+    trip_id = _create_trip(
+        client,
+        mode="business",
+        title="Contract active saved idea",
+        region="Chicago",
+    )
+    workspace = _observe(client, evidence, "GET", f"/api/workspace/{trip_id}")
+    saved_scenarios = workspace.get("saved_scenarios") or []
+    evidence["saved_scenario_count"] = len(saved_scenarios)
+    if len(saved_scenarios) < 2:
+        return "PARTIAL"
+    first_id = saved_scenarios[0]["saved_scenario_id"]
+    second_id = saved_scenarios[1]["saved_scenario_id"]
+    active_before = workspace["session"]["current_saved_scenario_id"]
+    switched = _observe(
+        client,
+        evidence,
+        "PUT",
+        f"/api/workspace/{trip_id}/active-saved-scenario",
+        json={"saved_scenario_id": second_id},
+    )
+    active_after = switched["session"]["current_saved_scenario_id"]
+    evidence["active_saved_scenario"] = {
+        "before": active_before,
+        "after": active_after,
+        "first_id": first_id,
+        "second_id": second_id,
+    }
+    restored = _observe(
+        client,
+        evidence,
+        "PUT",
+        f"/api/workspace/{trip_id}/active-saved-scenario",
+        json={"saved_scenario_id": first_id},
+    )
+    return (
+        "WORKS"
+        if active_after == second_id
+        and restored["session"]["current_saved_scenario_id"] == first_id
+        else "BROKEN"
+    )
+
+
 def run_contract_report() -> list[dict[str, Any]]:
     rows = []
     probes = (
@@ -2594,6 +2638,7 @@ def run_contract_report() -> list[dict[str, Any]]:
         _probe_policy,
         _probe_proposal,
         _probe_packet,
+        _probe_active_saved_scenario,
     )
     with (
         tempfile.TemporaryDirectory(prefix="trip-planner-contract.") as tmpdir,
