@@ -2031,6 +2031,113 @@ def test_business_ranking_receives_saved_policy_constraint_set(
     assert compare_scores == workspace_scores
 
 
+def _policy_import_fixture_with_channels(required_channels: list[str]) -> dict[str, Any]:
+    fixture = json.loads(
+        (
+            Path(__file__).resolve().parents[1]
+            / "fixtures"
+            / "integrations"
+            / "tpp"
+            / "policy"
+            / "standard_policy_sync.json"
+        ).read_text(encoding="utf-8")
+    )
+    fixture["response"]["result_payload"]["organization_context"]["comparable_requirements"] = {
+        "airfare": 100,
+        "lodging": 100,
+    }
+    fixture["response"]["result_payload"]["constraint_set"][
+        "required_booking_channels"
+    ] = required_channels
+    freshness = fixture["response"]["result_payload"]["freshness"]
+    freshness.update(
+        {
+            "captured_at": "2026-12-01T12:00:00Z",
+            "fresh_until": "2027-12-01T12:00:00Z",
+            "status": "current",
+            "invalidated_at": None,
+        }
+    )
+    return fixture
+
+
+def _business_inventory_with_navan_channel() -> list[InventoryBundle]:
+    bundles = workspace_service.assemble_inventory_bundles_for_trip(
+        trip_id="trip-business-client-summit", trip_mode="business"
+    )
+    for bundle in bundles:
+        for transport in bundle.transport_options:
+            transport.booking_terms.booking_channel = "Navan"
+            transport.booking_terms.approved_channels = ["Navan"]
+            transport.policy_summary.approved_booking_channel = False
+            transport.booking_terms.comparable_reference_ids = [
+                f"cmp-{index}" for index in range(10)
+            ]
+    return bundles
+
+
+def test_required_booking_channel_change_updates_scores_on_both_surfaces(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    bundles = _business_inventory_with_navan_channel()
+    monkeypatch.setattr(
+        workspace_service,
+        "_build_workspace_inventory_inputs",
+        lambda record: (bundles, workspace_service.build_inventory_summary_payload(bundles)),
+    )
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Channel-sensitive ranking",
+            "summary": "Required channels should move bundle scores.",
+            "mode": "business",
+            "trip_frame": {
+                "start_date": "2026-05-04",
+                "end_date": "2026-05-06",
+                "duration_days": 3,
+                "primary_regions": ["Chicago"],
+            },
+        },
+    )
+    trip_id = created.json()["trip"]["trip_id"]
+    navan_fixture = _policy_import_fixture_with_channels(["Navan"])
+    concur_fixture = _policy_import_fixture_with_channels(["Concur"])
+    assert (
+        client.put(
+            f"/api/workspace/{trip_id}/policy",
+            json={
+                "request": navan_fixture["request"],
+                "response": navan_fixture["response"],
+                "notes": ["Navan-only channel policy."],
+            },
+        ).status_code
+        == 200
+    )
+    workspace_navan = client.get(f"/api/workspace/{trip_id}").json()
+    compare_navan = client.get(f"/api/workspace/{trip_id}/scenarios/compare").json()
+    navan_scores = [item["score"] for item in workspace_navan["scenario_search"]["scenarios"]]
+    assert navan_scores == [row["metrics"]["score"] for row in compare_navan["scenarios"]]
+
+    assert (
+        client.put(
+            f"/api/workspace/{trip_id}/policy",
+            json={
+                "request": concur_fixture["request"],
+                "response": concur_fixture["response"],
+                "notes": ["Concur-only channel policy."],
+            },
+        ).status_code
+        == 200
+    )
+    workspace_concur = client.get(f"/api/workspace/{trip_id}").json()
+    compare_concur = client.get(f"/api/workspace/{trip_id}/scenarios/compare").json()
+    concur_scores = [item["score"] for item in workspace_concur["scenario_search"]["scenarios"]]
+    assert concur_scores == [row["metrics"]["score"] for row in compare_concur["scenarios"]]
+    assert navan_scores != concur_scores
+    assert max(navan_scores) > max(concur_scores)
+
+
 def test_workspace_endpoint_handles_null_constraint_set_for_business_policy_state(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
