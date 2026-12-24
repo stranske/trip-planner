@@ -2214,6 +2214,11 @@ def test_business_ranking_omits_constraint_set_for_rejected_policy_states(
     assert captured_derive and captured_derive[-1] is None
     assert captured_rank and captured_rank[-1] is None
 
+    if policy_rejection_case == "missing":
+        policy_detail = client.get(f"/api/workspace/{trip_id}/policy").json()
+        assert policy_detail["policy_evaluation"] is None
+        assert policy_detail["summary"]["status"] == "missing"
+
     if policy_rejection_case in {"invalid", "expired"}:
         panel = workspace_payload["planner_panel_state"]
         policy_evaluation = panel["policy_evaluation"]
