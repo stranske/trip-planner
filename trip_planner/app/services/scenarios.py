@@ -352,6 +352,7 @@ def build_workspace_scenario_search(
     duration_days: int | None = None,
     traveler_party_kind: str | None = None,
     organization_comparable_requirements: dict[str, int] | None = None,
+    constraint_set: PolicyConstraintSet | None = None,
     preference_evidence: list[dict[str, Any]] | None = None,
 ):
     fixture_seed = _SCENARIO_FIXTURE_SEEDS.get(trip_id)
@@ -423,7 +424,6 @@ def build_workspace_scenario_search(
                 primary_regions=primary_regions,
                 traveler_party_kind=traveler_party_kind,
             )
-            constraint_set = None
             ranking_title = title
         business_objectives = derive_business_planning_objectives(
             business_profile,

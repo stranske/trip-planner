@@ -866,3 +866,60 @@ def test_workspace_policy_import_uses_stored_policy_fallback_on_breaker_open(
     assert "circuit breaker is open" in payload["summary"]["transport_error"]["message"]
     assert payload["summary"]["transport_error"]["source"] == "workspace_policy_sync"
     assert "stored-policy posture" in payload["summary"]["fallback_reason"]
+
+
+def _current_policy_context_from_fixture() -> dict[str, Any]:
+    fixture = _load_fixture("standard_policy_sync.json")
+    result = fixture["response"]["result_payload"]
+    freshness = dict(result["freshness"])
+    freshness.update(
+        {
+            "captured_at": "2026-12-01T12:00:00Z",
+            "fresh_until": "2027-12-01T12:00:00Z",
+            "status": "current",
+            "invalidated_at": None,
+        }
+    )
+    return {
+        "summary": {"status": "ready", "is_stale": False},
+        "policy_state": {
+            "sync_status": "current",
+            "freshness": freshness,
+            "constraint_set": result["constraint_set"],
+        },
+    }
+
+
+def test_policy_ranking_constraint_set_returns_channels_for_current_policy() -> None:
+    constraint = policy_service.policy_ranking_constraint_set(
+        _current_policy_context_from_fixture()
+    )
+    assert constraint is not None
+    assert constraint.policy_id == "policy-standard-2026-02"
+    assert constraint.required_booking_channels == ["Navan", "Concur"]
+
+
+def test_policy_ranking_constraint_set_returns_none_for_invalid_summary() -> None:
+    context = _current_policy_context_from_fixture()
+    context["summary"] = {"status": "policy_state_invalid"}
+    assert policy_service.policy_ranking_constraint_set(context) is None
+
+
+def test_policy_ranking_constraint_set_returns_none_for_stale_summary() -> None:
+    context = _current_policy_context_from_fixture()
+    context["summary"] = {"is_stale": True}
+    assert policy_service.policy_ranking_constraint_set(context) is None
+
+
+def test_policy_ranking_constraint_set_returns_none_for_expired_freshness() -> None:
+    context = _current_policy_context_from_fixture()
+    context["policy_state"]["freshness"] = {
+        **context["policy_state"]["freshness"],
+        "status": "expired",
+    }
+    assert policy_service.policy_ranking_constraint_set(context) is None
+
+
+def test_policy_ranking_constraint_set_returns_none_without_policy_state() -> None:
+    assert policy_service.policy_ranking_constraint_set(None) is None
+    assert policy_service.policy_ranking_constraint_set({}) is None
