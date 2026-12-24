@@ -234,6 +234,13 @@ def _policy_comparable_requirements(policy_context: dict[str, Any] | None) -> di
     )
 
 
+def _policy_ranking_constraint_set(
+    policy_context: dict[str, Any] | None,
+) -> PolicyConstraintSet | None:
+    """Booking-channel rules for ranking when stored policy is current and valid."""
+    return policy_ranking_constraint_set(policy_context)
+
+
 def _build_scenario_search(
     *,
     trip_id: str,
@@ -1570,7 +1577,7 @@ def _build_persisted_trip_workspace(
             organization_comparable_requirements=_policy_comparable_requirements(
                 context.policy_context
             ),
-            constraint_set=policy_ranking_constraint_set(context.policy_context),
+            constraint_set=_policy_ranking_constraint_set(context.policy_context),
         )
     )
     resolved_feasibility_summary = context.feasibility_summary or build_feasibility_summary_payload(
@@ -2020,7 +2027,7 @@ def _build_runtime_scenario_comparison_payload(
             saved_scenarios=persisted_saved_scenarios,
             inventory_status=inventory_status,
             organization_comparable_requirements=_policy_comparable_requirements(policy_context),
-            constraint_set=policy_ranking_constraint_set(policy_context),
+            constraint_set=_policy_ranking_constraint_set(policy_context),
             preference_evidence=session_record.preference_evidence,
         ),
         session=_serialize_session_record(session_record),
@@ -2732,7 +2739,7 @@ def _load_persisted_workspace_inputs(
         ],
         inventory_status=inventory_status,
         organization_comparable_requirements=_policy_comparable_requirements(policy_context),
-        constraint_set=policy_ranking_constraint_set(policy_context),
+        constraint_set=_policy_ranking_constraint_set(policy_context),
         preference_evidence=session_record.preference_evidence,
     )
     runtime_scenarios = runtime_search["scenarios"]
