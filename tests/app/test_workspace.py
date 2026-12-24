@@ -12,6 +12,7 @@ from sqlalchemy import event, select
 from trip_planner.app.main import create_app
 from trip_planner.app.services import planner as planner_service
 from trip_planner.app.services import planner_tools as planner_tools_service
+from trip_planner.app.services import policy as policy_service
 from trip_planner.app.services import proposal as proposal_service
 from trip_planner.app.services import scenarios as scenarios_service
 from trip_planner.app.services import workspace as workspace_service
@@ -2029,6 +2030,194 @@ def test_business_ranking_receives_saved_policy_constraint_set(
     ]
     compare_scores = [row["metrics"]["score"] for row in compare_response.json()["scenarios"]]
     assert compare_scores == workspace_scores
+
+
+@pytest.mark.parametrize(
+    "policy_rejection_case",
+    ["missing", "invalid", "expired", "invalidated"],
+)
+def test_business_ranking_omits_constraint_set_for_rejected_policy_states(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+    policy_rejection_case: str,
+) -> None:
+    bundles = workspace_service.assemble_inventory_bundles_for_trip(
+        trip_id="trip-business-client-summit", trip_mode="business"
+    )
+    for bundle in bundles:
+        for transport in bundle.transport_options:
+            transport.booking_terms.comparable_reference_ids = [
+                f"cmp-{index}" for index in range(10)
+            ]
+    monkeypatch.setattr(
+        workspace_service,
+        "_build_workspace_inventory_inputs",
+        lambda record: (bundles, workspace_service.build_inventory_summary_payload(bundles)),
+    )
+    captured_derive: list[Any] = []
+    captured_rank: list[Any] = []
+    original_derive = scenarios_service.derive_business_planning_objectives
+    original_rank = scenarios_service.BusinessRankingEngine.rank_bundles
+
+    def capture_derive(*args: Any, **kwargs: Any) -> Any:
+        captured_derive.append(kwargs.get("constraint_set"))
+        return original_derive(*args, **kwargs)
+
+    def capture_rank(self: Any, *args: Any, **kwargs: Any) -> Any:
+        captured_rank.append(kwargs.get("constraint_set"))
+        return original_rank(self, *args, **kwargs)
+
+    monkeypatch.setattr(scenarios_service, "derive_business_planning_objectives", capture_derive)
+    monkeypatch.setattr(scenarios_service.BusinessRankingEngine, "rank_bundles", capture_rank)
+
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Rejected policy constraint wiring",
+            "summary": "Ranking must not see constraints for rejected policy states.",
+            "mode": "business",
+            "trip_frame": {
+                "start_date": "2026-05-04",
+                "end_date": "2026-05-06",
+                "duration_days": 3,
+                "primary_regions": ["Chicago"],
+            },
+        },
+    )
+    trip_id = created.json()["trip"]["trip_id"]
+
+    if policy_rejection_case == "missing":
+        pass
+    elif policy_rejection_case == "invalid":
+        fixture = json.loads(
+            (
+                Path(__file__).resolve().parents[1]
+                / "fixtures"
+                / "integrations"
+                / "tpp"
+                / "policy"
+                / "standard_policy_sync.json"
+            ).read_text(encoding="utf-8")
+        )
+        fixture["response"]["result_payload"]["organization_context"]["comparable_requirements"] = {
+            "airfare": 100,
+            "lodging": 100,
+        }
+        assert (
+            client.put(
+                f"/api/workspace/{trip_id}/policy",
+                json={
+                    "request": fixture["request"],
+                    "response": fixture["response"],
+                    "notes": ["Invalid policy constraint regression."],
+                },
+            ).status_code
+            == 200
+        )
+        with get_session_factory()() as db_session:
+            state = db_session.get(PersistedPolicyState, f"policy-state:{trip_id}")
+            assert state is not None
+            state.organization_context = {
+                **state.organization_context,
+                "comparable_requirements": {"airfare": True},
+            }
+            db_session.commit()
+        policy_read = client.get(f"/api/workspace/{trip_id}/policy")
+        assert policy_read.status_code == 200
+        assert policy_read.json()["summary"]["status"] == "policy_state_invalid"
+    elif policy_rejection_case == "expired":
+        clock = [datetime(2026, 12, 1, 12, 0, 0, tzinfo=UTC)]
+        monkeypatch.setattr(policy_service, "_current_utc_time", lambda: clock[0])
+        fixture = json.loads(
+            (
+                Path(__file__).resolve().parents[1]
+                / "fixtures"
+                / "integrations"
+                / "tpp"
+                / "policy"
+                / "standard_policy_sync.json"
+            ).read_text(encoding="utf-8")
+        )
+        fixture["response"]["result_payload"]["organization_context"]["comparable_requirements"] = {
+            "airfare": 100,
+            "lodging": 100,
+        }
+        freshness = fixture["response"]["result_payload"]["freshness"]
+        freshness.update(
+            {
+                "captured_at": "2026-12-01T12:00:00Z",
+                "fresh_until": "2026-12-02T12:00:00Z",
+                "status": "current",
+                "invalidated_at": None,
+            }
+        )
+        assert (
+            client.put(
+                f"/api/workspace/{trip_id}/policy",
+                json={
+                    "request": fixture["request"],
+                    "response": fixture["response"],
+                    "notes": ["Expired policy constraint regression."],
+                },
+            ).status_code
+            == 200
+        )
+        clock[0] = datetime(2026, 12, 3, 12, 0, 0, tzinfo=UTC)
+        policy_read = client.get(f"/api/workspace/{trip_id}/policy")
+        assert policy_read.status_code == 200
+        assert policy_read.json()["summary"]["is_stale"] is True
+    else:
+        fixture = json.loads(
+            (
+                Path(__file__).resolve().parents[1]
+                / "fixtures"
+                / "integrations"
+                / "tpp"
+                / "policy"
+                / "invalidated_policy_sync.json"
+            ).read_text(encoding="utf-8")
+        )
+        fixture["response"]["result_payload"]["organization_context"]["comparable_requirements"] = {
+            "airfare": 100,
+            "lodging": 100,
+        }
+        assert (
+            client.put(
+                f"/api/workspace/{trip_id}/policy",
+                json={
+                    "request": fixture["request"],
+                    "response": fixture["response"],
+                    "notes": ["Invalidated policy constraint regression."],
+                },
+            ).status_code
+            == 200
+        )
+        policy_read = client.get(f"/api/workspace/{trip_id}/policy")
+        assert policy_read.status_code == 200
+        assert policy_read.json()["policy_state"]["freshness"]["status"] == "invalidated"
+
+    captured_derive.clear()
+    captured_rank.clear()
+    workspace_response = client.get(f"/api/workspace/{trip_id}")
+    assert workspace_response.status_code == 200
+    workspace_payload = workspace_response.json()
+    assert captured_derive and captured_derive[-1] is None
+    assert captured_rank and captured_rank[-1] is None
+
+    captured_derive.clear()
+    captured_rank.clear()
+    compare_response = client.get(f"/api/workspace/{trip_id}/scenarios/compare")
+    assert compare_response.status_code == 200
+    assert captured_derive and captured_derive[-1] is None
+    assert captured_rank and captured_rank[-1] is None
+
+    if policy_rejection_case in {"invalid", "expired"}:
+        panel = workspace_payload["planner_panel_state"]
+        policy_evaluation = panel["policy_evaluation"]
+        assert policy_evaluation is not None
+        assert policy_evaluation["notes"]
+        policy_detail = client.get(f"/api/workspace/{trip_id}/policy").json()
+        assert policy_detail["policy_evaluation"]["status"] != "compliant"
 
 
 def _policy_import_fixture_with_channels(required_channels: list[str]) -> dict[str, Any]:
