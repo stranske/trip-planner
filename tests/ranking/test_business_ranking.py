@@ -945,6 +945,8 @@ def test_required_booking_channels_change_policy_compliance_notes() -> None:
         for contribution in concur_result.score_breakdown.component_contributions
         if contribution.axis_key == "policy_compliance"
     )
+    assert navan_policy_axis.normalized_signal is not None
+    assert concur_policy_axis.normalized_signal is not None
     assert navan_policy_axis.normalized_signal > concur_policy_axis.normalized_signal
     assert navan_policy_axis.notes != concur_policy_axis.notes
     required_channel_notes = [
