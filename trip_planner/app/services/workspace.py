@@ -51,7 +51,6 @@ from trip_planner.app.services.trip_prices import (
     build_trip_prices_payload,
     read_trip_prices_for_owner,
 )
-from trip_planner.business import PolicyConstraintSet
 from trip_planner.app.services.workspace_fixtures import (
     FIXTURES,
     load_fixture_policy_state,
@@ -85,6 +84,7 @@ from trip_planner.app.services.workspace_route_feedback import (
     _workspace_option_is_rejected,
 )
 from trip_planner.app.services.workspace_view_model import build_workspace_view_model
+from trip_planner.business import PolicyConstraintSet
 from trip_planner.contracts.trip import Trip
 from trip_planner.itinerary import (
     ScenarioSearchResult,
