@@ -167,6 +167,7 @@ export type TripMapSurfaceModel = {
 
 export function humanizeStop(stop: string): string {
   return stop
+    .replace(/^dest-origin-/, "")
     .replace(/^dest-city-/, "")
     .replace(/^dest-/, "")
     .replace(/^city-/, "")

@@ -99,3 +99,122 @@ def test_a_trip_that_flies_then_drives_is_served(client: TestClient) -> None:
 
     (row,) = payload["runtime_scenario_comparison"]["scenarios"]
     assert row["metrics"]["travel_minutes"] > 0
+
+
+@pytest.mark.parametrize(
+    ("origin", "expected_stops", "expected_stop_ids"),
+    [
+        (
+            "Boston",
+            ["Boston", "Chicago", "Denver", "Seattle"],
+            [
+                "dest-origin-boston",
+                "dest-city-chicago",
+                "dest-city-denver",
+                "dest-city-seattle",
+            ],
+        ),
+        (
+            "",
+            ["Chicago", "Denver", "Seattle"],
+            [
+                "dest-city-chicago",
+                "dest-city-denver",
+                "dest-city-seattle",
+            ],
+        ),
+    ],
+)
+def test_multi_destination_trip_keeps_every_stop_with_and_without_origin(
+    client: TestClient,
+    origin: str,
+    expected_stops: list[str],
+    expected_stop_ids: list[str],
+) -> None:
+    trip_frame: dict[str, Any] = {
+        "start_date": "2026-10-05",
+        "end_date": "2026-10-12",
+        "duration_days": 8,
+        "primary_regions": ["Chicago", "Denver", "Seattle"],
+    }
+    if origin:
+        trip_frame["origin"] = origin
+
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Chicago / Denver / Seattle",
+            "summary": "Eight-day multi-city trip.",
+            "mode": "business",
+            "trip_frame": trip_frame,
+        },
+    )
+    assert created.status_code == 201, created.text
+    trip_id = created.json()["trip"]["trip_id"]
+
+    workspace_response = client.get(f"/api/workspace/{trip_id}")
+    assert workspace_response.status_code == 200, workspace_response.text
+    workspace_payload = workspace_response.json()
+
+    compare_response = client.get(f"/api/workspace/{trip_id}/scenarios/compare")
+    assert compare_response.status_code == 200, compare_response.text
+    compare_payload = compare_response.json()
+
+    (search_scenario,) = workspace_payload["scenario_search"]["scenarios"]
+    assert search_scenario["scenario_summary"]["route_sequence"] == expected_stop_ids
+
+    (workspace_row,) = workspace_payload["route_comparison"]["scenarios"]
+    (runtime_row,) = workspace_payload["runtime_scenario_comparison"]["scenarios"]
+    (compare_row,) = compare_payload["scenarios"]
+
+    expected_legs = [
+        (
+            index,
+            index + 1,
+            expected_stop_ids[index],
+            expected_stop_ids[index + 1],
+            expected_stops[index],
+            expected_stops[index + 1],
+        )
+        for index in range(len(expected_stops) - 1)
+    ]
+
+    for label, row in (
+        ("workspace.route_comparison", workspace_row),
+        ("workspace.runtime_scenario_comparison", runtime_row),
+        ("/scenarios/compare", compare_row),
+    ):
+        missing_stops = [stop for stop in expected_stops if stop not in row["route_stops"]]
+        assert not missing_stops, f"{label} missing stops in route_stops: {missing_stops}"
+        assert row["route_stops"] == expected_stops, label
+        assert row["route_sequence"] == expected_stop_ids, label
+
+        markers = row["map_view"]["place_markers"]
+        assert [(m["route_index"], m["source_id"], m["label"]) for m in markers] == [
+            (index, stop_id, stop_name)
+            for index, (stop_id, stop_name) in enumerate(
+                zip(expected_stop_ids, expected_stops, strict=True)
+            )
+        ], label
+
+        segments = row["map_view"]["rough_route_geometry"]
+        assert [
+            (
+                seg["from_route_index"],
+                seg["to_route_index"],
+                seg["from_stop_id"],
+                seg["to_stop_id"],
+                seg["from_label"],
+                seg["to_label"],
+            )
+            for seg in segments
+        ] == expected_legs, label
+        assert [(seg["from_marker_id"], seg["to_marker_id"]) for seg in segments] == [
+            (markers[index]["id"], markers[index + 1]["id"]) for index in range(len(markers) - 1)
+        ], label
+
+    assert workspace_row["map_view"]["place_markers"] == compare_row["map_view"]["place_markers"]
+    assert (
+        workspace_row["map_view"]["rough_route_geometry"]
+        == compare_row["map_view"]["rough_route_geometry"]
+    )

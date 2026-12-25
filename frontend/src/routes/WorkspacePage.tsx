@@ -101,11 +101,17 @@ type WorkspaceTestWindow = Window & {
 
 type TimelineStop = {
   key: string;
+  stopId: string;
+  markerId: string | null;
   label: string;
   routeIndex: number;
   startDay: number;
   endDay: number;
 };
+
+type MapPlaceMarker = NonNullable<
+  RuntimeScenarioComparison["scenarios"][number]["map_view"]
+>["place_markers"][number];
 
 type RouteGeometrySegment = NonNullable<
   RuntimeScenarioComparison["scenarios"][number]["map_view"]
@@ -113,6 +119,10 @@ type RouteGeometrySegment = NonNullable<
 
 type RouteSegmentFocus = {
   id: string;
+  fromStopId: string | null;
+  toStopId: string | null;
+  fromMarkerId: string | null;
+  toMarkerId: string | null;
   fromLabel: string;
   toLabel: string;
   fromIndex: number;
@@ -289,7 +299,7 @@ function namedRouteOrigin(routeStops: string[] | undefined, routeSequence: strin
 }
 
 const INTERNAL_STOP_PREFIXES = new Set(["dest"]);
-const INTERNAL_STOP_ROLES = new Set(["airport", "city", "gateway", "station", "terminal"]);
+const INTERNAL_STOP_ROLES = new Set(["airport", "city", "gateway", "origin", "station", "terminal"]);
 
 function stopTokens(value: string): string[] {
   return value.toLocaleLowerCase().split(/[^a-z0-9]+/g).filter(Boolean);
@@ -310,9 +320,14 @@ function readableInternalStop(stop: string, destinationLabels: string[]): string
   const matchingDestination = destinationLabels.find((label) => placeLabelMatchesStop(label, stop));
   const role = stopTokens(stop).find((token) => INTERNAL_STOP_ROLES.has(token));
   if (matchingDestination) {
-    return role && role !== "city" ? `${matchingDestination} ${role}` : matchingDestination;
+    return role && role !== "city" && role !== "origin"
+      ? `${matchingDestination} ${role}`
+      : matchingDestination;
   }
-  const readableTokens = stopTokens(stop).filter((token) => !INTERNAL_STOP_PREFIXES.has(token));
+  const readableTokens = stopTokens(stop).filter(
+    (token) =>
+      !INTERNAL_STOP_PREFIXES.has(token) && token !== "city" && token !== "origin"
+  );
   return titleCaseStop(readableTokens.join("-"));
 }
 
@@ -461,32 +476,93 @@ function buildTimelineStops(
   routeSequence: string[],
   tripDuration: number | null,
   routeSegments?: RouteGeometrySegment[] | null,
-  stopLabels?: string[]
+  stopLabels?: string[],
+  placeMarkers?: MapPlaceMarker[] | null
 ): TimelineStop[] {
-  if (tripDuration == null || tripDuration <= 0 || routeSequence.length === 0) {
+  if (tripDuration == null || tripDuration <= 0) {
     return [];
   }
+  const orderedMarkers = [...(placeMarkers ?? [])].sort(
+    (left, right) => left.route_index - right.route_index
+  );
+  const markerByRouteIndex = new Map(
+    orderedMarkers.map((marker) => [marker.route_index, marker])
+  );
+  const markerBySourceId = new Map(
+    orderedMarkers.map((marker) => [marker.source_id, marker])
+  );
+
+  const checkpoints =
+    orderedMarkers.length > routeSequence.length
+      ? orderedMarkers.map((marker) => ({
+          stopId: routeSequence[marker.route_index] ?? marker.source_id,
+          markerId: marker.id,
+          label: marker.label,
+          routeIndex: marker.route_index,
+        }))
+      : routeSequence.map((stop, index) => {
+          const matchedMarker =
+            markerByRouteIndex.get(index) ?? markerBySourceId.get(stop) ?? null;
+          return {
+            stopId: stop,
+            markerId: matchedMarker?.id ?? null,
+            label: stopLabels?.[index] ?? matchedMarker?.label ?? titleCaseStop(stop),
+            routeIndex: matchedMarker?.route_index ?? index,
+          };
+        });
+
+  if (checkpoints.length === 0) {
+    return [];
+  }
+
   const duration = tripDuration;
-  const weights = timelineWeightsFromSegments(routeSequence, routeSegments) ?? routeSequence.map(() => 1);
+  const stopIds = checkpoints.map((checkpoint) => checkpoint.stopId);
+  const weights =
+    timelineWeightsFromSegments(stopIds, routeSegments) ?? checkpoints.map(() => 1);
   const spans = allocateDaySpans(duration, weights);
   let nextDay = 1;
 
-  return routeSequence.map((stop, index) => {
+  return checkpoints.map((checkpoint, index) => {
     const span = spans[index] ?? 0;
     const startDay = Math.min(duration, nextDay);
-    const endDay = index === routeSequence.length - 1
-      ? duration
-      : Math.min(duration, startDay + Math.max(1, span) - 1);
+    const endDay =
+      index === checkpoints.length - 1
+        ? duration
+        : Math.min(duration, startDay + Math.max(1, span) - 1);
     nextDay = endDay + 1;
 
     return {
-      key: `${stop}-${index}`,
-      label: stopLabels?.[index] ?? titleCaseStop(stop),
-      routeIndex: index,
+      key: `${checkpoint.stopId}-${checkpoint.routeIndex}`,
+      stopId: checkpoint.stopId,
+      markerId: checkpoint.markerId,
+      label: checkpoint.label,
+      routeIndex: checkpoint.routeIndex,
       startDay,
       endDay,
     };
   });
+}
+
+function isTimelineStopFocused(
+  stop: TimelineStop,
+  segment: RouteSegmentFocus | null
+): boolean {
+  if (segment == null) {
+    return false;
+  }
+  if (
+    stop.markerId != null &&
+    (segment.fromMarkerId != null || segment.toMarkerId != null)
+  ) {
+    return stop.markerId === segment.fromMarkerId || stop.markerId === segment.toMarkerId;
+  }
+  if (segment.fromStopId != null || segment.toStopId != null) {
+    return (
+      (stop.stopId === segment.fromStopId && stop.routeIndex === segment.fromIndex) ||
+      (stop.stopId === segment.toStopId && stop.routeIndex === segment.toIndex)
+    );
+  }
+  return stop.routeIndex === segment.fromIndex || stop.routeIndex === segment.toIndex;
 }
 
 function fallbackSegmentId(scenarioId: string, routeSequence: string[], index: number): string {
@@ -515,10 +591,14 @@ function routeSegmentFocusesFor(
       return [
         {
           id: segment.id,
+          fromStopId: segment.from_stop_id ?? fromMarker.source_id,
+          toStopId: segment.to_stop_id ?? toMarker.source_id,
+          fromMarkerId: segment.from_marker_id,
+          toMarkerId: segment.to_marker_id,
           fromLabel: segment.from_label,
           toLabel: segment.to_label,
-          fromIndex: fromMarker.route_index,
-          toIndex: toMarker.route_index,
+          fromIndex: segment.from_route_index ?? fromMarker.route_index,
+          toIndex: segment.to_route_index ?? toMarker.route_index,
           durationMinutes: segment.duration_minutes ?? null,
           confidence: segment.confidence ?? scenario.map_view?.confidence.level ?? "medium",
           unavailableReason: segment.unavailable_reason ?? null,
@@ -528,15 +608,23 @@ function routeSegmentFocusesFor(
   }
 
   const stops = displayStops(scenario);
+  const rawStops =
+    scenario.route_stops && scenario.route_stops.length > 0
+      ? scenario.route_stops
+      : scenario.route_sequence;
   return stops.slice(0, -1).map((fromStop, index) => ({
-    id: fallbackSegmentId(scenario.scenario_id, scenario.route_sequence, index),
+    id: fallbackSegmentId(scenario.scenario_id, rawStops, index),
+    fromStopId: scenario.route_sequence[index] ?? rawStops[index] ?? null,
+    toStopId: scenario.route_sequence[index + 1] ?? rawStops[index + 1] ?? null,
+    fromMarkerId: null,
+    toMarkerId: null,
     fromLabel: fromStop,
     toLabel: stops[index + 1],
     fromIndex: index,
     toIndex: index + 1,
     durationMinutes:
-      scenario.route_sequence.length > 1
-        ? Math.max(0, Math.round(scenario.metrics.travel_minutes / (scenario.route_sequence.length - 1)))
+      stops.length > 1
+        ? Math.max(0, Math.round(scenario.metrics.travel_minutes / (stops.length - 1)))
         : null,
     confidence: scenario.feasible ? "medium" : "low",
     unavailableReason:
@@ -1840,7 +1928,8 @@ function WorkspacePageContent({
     timelineRouteSequence,
     trip.trip_frame.duration_days,
     selectedRuntimeScenario?.map_view?.rough_route_geometry,
-    timelineStopLabels(timelineRouteSequence, selectedRuntimeScenario?.route_stops)
+    timelineStopLabels(timelineRouteSequence, selectedRuntimeScenario?.route_stops),
+    selectedRuntimeScenario?.map_view?.place_markers
   );
   const selectedRouteSegment = resolveRouteSegmentFocus(selectedRuntimeScenario, selectedSegmentId);
   const selectedTimelineNotes = timelineFocusNotes(
@@ -3705,13 +3794,11 @@ function WorkspacePageContent({
                   ) : null}
                   <ol className="timeline-list" aria-label="Trip timeline sequence">
                     {timelineStops.map((stop) => {
-                      const isSegmentFocus =
-                        selectedRouteSegment != null &&
-                        (stop.routeIndex === selectedRouteSegment.fromIndex ||
-                          stop.routeIndex === selectedRouteSegment.toIndex);
+                      const isSegmentFocus = isTimelineStopFocused(stop, selectedRouteSegment);
                       return (
                       <li
                         key={stop.key}
+                        data-stop-id={stop.stopId}
                         className={`timeline-stop${isSegmentFocus ? " timeline-stop-focused" : ""}`}
                       >
                         <div className="timeline-dayband">
