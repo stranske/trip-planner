@@ -8,6 +8,11 @@ import pytest
 from scripts import check_full_product_verification as verifier
 
 
+def _is_tp3_comparison_price_path(path: str) -> bool:
+    """TP3 comparison probes use trip ids derived from title Contract comparison."""
+    return "/trip-contract-comparison-" in path and path.endswith("/prices")
+
+
 def _make_repo_with_venv(tmp_path: Path) -> tuple[Path, Path]:
     repo_path = tmp_path / "Travel-Plan-Permission"
     venv_python = repo_path / ".venv" / "bin" / "python"
@@ -647,8 +652,9 @@ def test_tp3_probe_price_pair_enters_distinct_component_totals(monkeypatch, part
     trip_frames = {}
 
     def control_response(self, method, url, **kwargs):
-        if method.upper() == "PUT" and str(url).endswith("/prices"):
-            price_puts.append((str(url), kwargs["json"]))
+        path = str(url)
+        if method.upper() == "PUT" and _is_tp3_comparison_price_path(path):
+            price_puts.append((path, kwargs["json"]))
         if method.upper() == "GET" and str(url) in party_paths:
             if party_response == "empty":
                 return httpx.Response(200, json={"scenarios": []})
@@ -767,9 +773,13 @@ def test_tp3_probe_price_request_failures_are_broken(monkeypatch, failed_method,
     def fail_price_request(self, method, url, **kwargs):
         method = method.upper()
         path = str(url)
-        if method == "PUT" and path.endswith("/prices"):
+        if method == "PUT" and _is_tp3_comparison_price_path(path):
             price_amounts[path] = kwargs["json"]["amount"]
-        if method == failed_method and price_amounts.get(path) == failed_amount:
+        if (
+            method == failed_method
+            and _is_tp3_comparison_price_path(path)
+            and price_amounts.get(path) == failed_amount
+        ):
             failed_requests.append((method, path))
             return httpx.Response(503, json={"detail": "entered price unavailable"})
         return original(self, method, url, **kwargs)
@@ -848,7 +858,8 @@ def test_tp3_probe_rejects_incorrect_persisted_price_totals(monkeypatch, corrupt
     requested_amounts = []
 
     def corrupt_price_write(self, method, url, **kwargs):
-        if method.upper() == "PUT" and str(url).endswith("/prices"):
+        path = str(url)
+        if method.upper() == "PUT" and _is_tp3_comparison_price_path(path):
             amount = kwargs["json"]["amount"]
             requested_amounts.append((str(url), amount))
             if amount in corrupt_amounts:
