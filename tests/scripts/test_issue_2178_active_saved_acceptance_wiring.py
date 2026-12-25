@@ -77,6 +77,10 @@ def test_product_contract_registers_tp8() -> None:
     assert "active-saved-scenario" in contract
 
 
+def _frontend_vitest_available() -> bool:
+    return (Path("frontend/node_modules/.bin/vitest")).is_file()
+
+
 @pytest.mark.parametrize(
     "command",
     [
@@ -99,6 +103,10 @@ def test_named_acceptance_pytest_commands_pass(command: str) -> None:
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
+@pytest.mark.skipif(
+    not _frontend_vitest_available(),
+    reason="Python CI installs backend only; frontend Vitest runs under Runtime CI",
+)
 def test_frontend_named_acceptance_command_passes() -> None:
     import subprocess
 
