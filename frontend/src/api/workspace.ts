@@ -51,6 +51,7 @@ export type RouteOptionAction = {
 
 export type SessionState = {
   current_saved_scenario_id: string | null;
+  updated_at?: string;
   active_budget_plan_id: string | null;
   selected_planning_mode: PlanningMode;
   pending_decisions: Array<{

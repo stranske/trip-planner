@@ -216,3 +216,31 @@ def test_unknown_trip_active_saved_scenario_returns_404(tpp_client: TestClient) 
         json={"saved_scenario_id": first_id},
     )
     assert response.status_code == 404, response.text
+
+
+@pytest.mark.parametrize("saved_scenario_id", ["", "x" * 97])
+def test_invalid_saved_scenario_id_payload_is_rejected(
+    tpp_client: TestClient, saved_scenario_id: str
+) -> None:
+    trip_id, active_first_id, _ = _prepare_trip_with_saved_ideas(tpp_client)
+    _set_active_saved_scenario(tpp_client, trip_id, active_first_id)
+
+    response = tpp_client.put(
+        f"/api/workspace/{trip_id}/active-saved-scenario",
+        json={"saved_scenario_id": saved_scenario_id},
+    )
+    assert response.status_code == 422, response.text
+
+    after = tpp_client.get(f"/api/workspace/{trip_id}").json()
+    assert after["session"]["current_saved_scenario_id"] == active_first_id
+
+
+def test_switch_keeps_session_and_advances_updated_at(tpp_client: TestClient) -> None:
+    trip_id, first_id, second_id = _prepare_trip_with_saved_ideas(tpp_client)
+    before = _set_active_saved_scenario(tpp_client, trip_id, first_id)["session"]
+
+    after = _set_active_saved_scenario(tpp_client, trip_id, second_id)["session"]
+
+    assert after["current_saved_scenario_id"] == second_id
+    assert after["session_state_id"] == before["session_state_id"]
+    assert after["updated_at"] > before["updated_at"]

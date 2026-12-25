@@ -1178,6 +1178,52 @@ def test_tp8_probe_broken_when_active_switch_not_persisted(monkeypatch):
     assert active_saved["verdict"] == "BROKEN", active_saved
 
 
+def test_tp8_probe_broken_when_restore_keeps_second_idea(monkeypatch):
+    import copy
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    original = TestClient.request
+    requested_ids: list[str] = []
+
+    def retain_second_on_restore(self, method, url, **kwargs):
+        response = original(self, method, url, **kwargs)
+        if method.upper() != "PUT" or "/active-saved-scenario" not in str(url):
+            return response
+        requested_id = (kwargs.get("json") or {}).get("saved_scenario_id")
+        if not requested_id:
+            return response
+        previous_id = requested_ids[-1] if requested_ids else None
+        requested_ids.append(requested_id)
+        body = copy.deepcopy(response.json())
+        # The probe's first PUT seeds the first idea; only the later restore PUT to that
+        # idea (after the second one) misbehaves.
+        first_id = requested_ids[0]
+        if (
+            requested_id == first_id
+            and previous_id not in (None, first_id)
+            and body["session"]["current_saved_scenario_id"] == requested_id
+        ):
+            body["session"]["current_saved_scenario_id"] = previous_id
+            return httpx.Response(response.status_code, json=body)
+        return response
+
+    monkeypatch.setattr(TestClient, "request", retain_second_on_restore)
+    rows = verifier.run_contract_report()
+    active_saved = next(row for row in rows if row["id"] == "TP8")
+    assert active_saved["verdict"] == "BROKEN", active_saved
+    observation = active_saved["evidence"]["active_saved_scenario"]
+    assert observation["after"] == observation["second_id"]
+    active_puts = [
+        request
+        for request in active_saved["evidence"]["requests"]
+        if request["method"] == "PUT" and "/active-saved-scenario" in str(request["path"])
+    ]
+    restore_put = active_puts[-1]
+    assert restore_put["body"]["session"]["current_saved_scenario_id"] == observation["second_id"]
+
+
 def test_tp8_probe_broken_when_proposal_source_mismatch(monkeypatch):
     import copy
 

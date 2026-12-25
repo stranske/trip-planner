@@ -1182,6 +1182,20 @@ function mergePlannerSessionState(
   };
 }
 
+function mergeActiveSavedScenarioSwitch(
+  current: WorkspaceData,
+  switched: WorkspaceData
+): WorkspaceData {
+  return {
+    ...current,
+    session: {
+      ...current.session,
+      current_saved_scenario_id: switched.session.current_saved_scenario_id,
+      updated_at: switched.session.updated_at,
+    },
+  };
+}
+
 function mergeStalePlannerRefresh(
   current: WorkspaceData,
   refreshed: WorkspaceData,
@@ -1608,6 +1622,7 @@ function WorkspacePageContent({
   const planningModeBusyOwner = useRef(0);
   const decisionAnswerRequestVersionRef = useRef(0);
   const activeSavedScenarioRequestVersionRef = useRef(0);
+  const activeSavedScenarioAppliedVersionRef = useRef(0);
   const workspaceEpochRef = useRef(0);
   const rejectedPresentationIdsRef = useRef<Set<string>>(new Set());
   const answeredDecisionIdsDuringRecoveryRef = useRef<Set<string>>(new Set());
@@ -1778,6 +1793,8 @@ function WorkspacePageContent({
     let isCancelled = false;
     plannerSessionLoadVersion.current += 1;
     const loadVersion = plannerSessionLoadVersion.current;
+    const activeSavedScenarioAppliedVersionAtStart =
+      activeSavedScenarioAppliedVersionRef.current;
     setPlannerSession(null);
     setPlannerConversationError(null);
     setPlannerConversationBusyLabel("Loading planner conversation...");
@@ -1813,11 +1830,26 @@ function WorkspacePageContent({
             ) {
               return current;
             }
-            const merged = mergePlannerSessionState(
+            let merged = mergePlannerSessionState(
               current,
               nextPlannerSession,
               rejectedPresentationIdsRef.current
             );
+            if (
+              merged !== current &&
+              activeSavedScenarioAppliedVersionRef.current !==
+                activeSavedScenarioAppliedVersionAtStart
+            ) {
+              // A saved-idea switch landed while this fetch was in flight, so the
+              // fetched session still names the previous idea. Keep the new choice.
+              merged = {
+                ...merged,
+                session: {
+                  ...merged.session,
+                  current_saved_scenario_id: current.session.current_saved_scenario_id,
+                },
+              };
+            }
             currentWorkspaceRef.current = merged;
             return merged;
           });
@@ -1986,9 +2018,17 @@ function WorkspacePageContent({
       ) {
         return;
       }
-      currentWorkspaceRef.current = nextWorkspace;
-      setCurrentWorkspace(nextWorkspace);
-      setSelectedScenarioId(resolveMapScenarioId(nextWorkspace));
+      activeSavedScenarioAppliedVersionRef.current += 1;
+      currentWorkspaceRef.current = mergeActiveSavedScenarioSwitch(
+        currentWorkspaceRef.current,
+        nextWorkspace
+      );
+      setCurrentWorkspace((current) => {
+        const merged = mergeActiveSavedScenarioSwitch(current, nextWorkspace);
+        currentWorkspaceRef.current = merged;
+        return merged;
+      });
+      setSelectedScenarioId(resolveMapScenarioId(currentWorkspaceRef.current));
     } catch (error) {
       if (
         isMountedRef.current &&
