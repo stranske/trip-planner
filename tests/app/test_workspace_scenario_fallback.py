@@ -134,6 +134,12 @@ def test_multi_destination_trip_keeps_every_stop_with_and_without_origin(
         markers = workspace_row["map_view"]["place_markers"]
         segments = workspace_row["map_view"]["rough_route_geometry"]
         stops = workspace_row["route_stops"]
+        if not origin:
+            missing = [region for region in regions if region not in stops]
+            assert not missing, (
+                "no-origin multi-destination trip must expose every destination in route_stops "
+                f"(workspace and compare); missing {missing!r}, got route_stops={stops!r}"
+            )
         assert len(markers) == len(stops)
         assert len(segments) == len(stops) - 1
         assert [marker["source_id"] for marker in markers] == expected_sequence
