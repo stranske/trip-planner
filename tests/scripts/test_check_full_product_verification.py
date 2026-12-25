@@ -786,7 +786,7 @@ def test_tp3_probe_price_request_failures_are_broken(monkeypatch, failed_method,
     assert error["type"] == "VerificationFailure"
     assert "contract route failed" in error["message"]
     # A required determinant failure must remain local to TP3's report row.
-    assert [row["id"] for row in rows] == [f"TP{index}" for index in range(1, 8)]
+    assert [row["id"] for row in rows] == [f"TP{index}" for index in range(1, 9)]
     assert all(row["verdict"] != "BROKEN" for row in rows[3:])
 
 
@@ -1094,7 +1094,7 @@ def test_product_probe_report_lists_every_contract_id():
     ids = re.findall(r"^\| (TP\d+) \|", contract, re.MULTILINE)
     rows = verifier.run_contract_report()
     assert [row["id"] for row in rows] == ids
-    assert len(rows) == 7
+    assert len(rows) == 8
     assert all(row["verdict"] in verifier.CONTRACT_VERDICTS and row["evidence"] for row in rows)
     planner = rows[3]
     assert planner["verdict"] == "PARTIAL"
@@ -1202,7 +1202,7 @@ def test_contract_report_survives_negative_journey_and_keeps_exit_zero(
     target = tmp_path / "product-probe.json"
     assert verifier.main(["--live-tpp", "off", "--contract-report", str(target)]) == 0
     rows = json.loads(target.read_text())
-    assert len(rows) == 7
+    assert len(rows) == 8
     assert verifier.contract_headline(rows) in capsys.readouterr().out
 
 

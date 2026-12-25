@@ -98,9 +98,7 @@ def test_pre_1962_tp3_fabricated_fails_against_works_probe(
     contract_path.parent.mkdir()
     contract_path.write_text(broken_text, encoding="utf-8")
     monkeypatch.setattr(verifier, "REPO_ROOT", tmp_path)
-    probe = {
-        f"TP{i}": "WORKS" if i in {1, 2, 3, 5, 6, 8} else "PARTIAL" for i in range(1, 9)
-    }
+    probe = {f"TP{i}": "WORKS" if i in {1, 2, 3, 5, 6, 8} else "PARTIAL" for i in range(1, 9)}
     monkeypatch.setattr(
         verifier,
         "run_contract_report",
@@ -132,9 +130,7 @@ def test_drift_guard_rejects_changed_verdicts(
     changed_verdicts: dict[str, str],
     changed_source: str,
 ) -> None:
-    documented = {
-        f"TP{i}": "WORKS" if i in {1, 2, 5, 6, 8} else "PARTIAL" for i in range(1, 9)
-    }
+    documented = {f"TP{i}": "WORKS" if i in {1, 2, 5, 6, 8} else "PARTIAL" for i in range(1, 9)}
     probe = documented.copy()
     if changed_source == "document":
         documented.update(changed_verdicts)
