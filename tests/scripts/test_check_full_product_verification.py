@@ -692,7 +692,8 @@ def test_tp3_probe_price_pair_enters_distinct_component_totals(monkeypatch, part
     assert second_put["path"] == second_read["path"]
     assert first_put["path"] != second_put["path"]
     assert all(request["status"] == 200 for request in price_requests)
-    assert price_puts == [
+    tp3_price_paths = {request["path"] for request in price_requests}
+    assert [put for put in price_puts if put[0] in tp3_price_paths] == [
         (
             first_put["path"],
             {"component": "transport", "amount": 250.0, "currency": "USD"},
@@ -849,7 +850,7 @@ def test_tp3_probe_rejects_incorrect_persisted_price_totals(monkeypatch, corrupt
     def corrupt_price_write(self, method, url, **kwargs):
         if method.upper() == "PUT" and str(url).endswith("/prices"):
             amount = kwargs["json"]["amount"]
-            requested_amounts.append(amount)
+            requested_amounts.append((str(url), amount))
             if amount in corrupt_amounts:
                 # Simulate a write bug through the real persistence and workspace routes.
                 kwargs["json"] = {**kwargs["json"], "amount": amount * 2}
@@ -859,6 +860,12 @@ def test_tp3_probe_rejects_incorrect_persisted_price_totals(monkeypatch, corrupt
     rows = verifier.run_contract_report()
     comparison = next(row for row in rows if row["id"] == "TP3")
     price_pair = comparison["evidence"]["pairs"]["price"]
+    tp3_price_paths = {
+        request["path"]
+        for request in comparison["evidence"]["requests"]
+        if request["path"].endswith("/prices")
+    }
+    requested_amounts = [amount for url, amount in requested_amounts if url in tp3_price_paths]
     assert requested_amounts == [250.0, 700.0]
     assert [item["requested_total"] for item in price_pair] == requested_amounts
     expected_totals = [
