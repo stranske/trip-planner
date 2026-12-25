@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import hashlib
 import itertools
 import json
 import re
@@ -601,7 +602,10 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
     @staticmethod
     def _slug(value: str) -> str:
         slug = re.sub(r"[^a-z0-9]+", "-", value.lower()).strip("-")
-        return slug or "destination"
+        if slug:
+            return slug
+        digest = hashlib.sha256(value.encode("utf-8")).hexdigest()[:12]
+        return f"region-{digest}"
 
     def _geo_lookup_keys(self, region: str) -> tuple[str, ...]:
         keys = [self._slug(region)]

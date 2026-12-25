@@ -82,6 +82,25 @@ def test_any_unsupported_primary_region_blocks_bundle_assembly() -> None:
     assert runtime["issues"][0]["details"]["region"] == "Zzqxwv Nonexistent Place"
 
 
+def test_non_latin_primary_regions_receive_distinct_destination_ids() -> None:
+    adapter = PersistedTripSourceInventoryAdapter(
+        trip_id="trip-non-latin",
+        trip_mode="business",
+        primary_regions=["東京", "大阪"],
+        duration_days=4,
+    )
+    route_sequence, _, destinations = adapter._measured_route_stops(
+        provenance_base="prov",
+        source_id="source",
+        source_category="inventory",
+    )
+
+    assert len(route_sequence) == 2
+    assert route_sequence[0] != route_sequence[1]
+    city_names = {entry["name"] for entry in destinations if entry["place_kind"] == "city"}
+    assert city_names == {"東京", "大阪"}
+
+
 def test_geo_payload_raises_rather_than_returning_null_island() -> None:
     adapter = PersistedTripSourceInventoryAdapter(
         trip_id="trip-null-island",

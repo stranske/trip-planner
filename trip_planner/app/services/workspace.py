@@ -26,7 +26,6 @@ from trip_planner.app.services.feasibility import (
 from trip_planner.app.services.inventory import (
     _build_inventory_assembly_input,
     assemble_inventory_bundles_for_trip,
-    availability_checked_with_provider,
     build_inventory_summary_payload,
     is_runtime_measured_bundle,
     is_trip_measured_bundle,
@@ -35,9 +34,6 @@ from trip_planner.app.services.planner_memory import build_planner_memory_payloa
 from trip_planner.app.services.planner_runtime_config import get_planner_runtime_config
 from trip_planner.app.services.policy import get_workspace_policy_payload
 from trip_planner.app.services.proposal import get_workspace_proposal_payload
-from trip_planner.app.services.scenario_policy_preview import (
-    attach_policy_preview_to_row,
-)
 from trip_planner.app.services.scenarios import (
     _runtime_leisure_profile,
     build_scenario_ranking_outputs,
@@ -54,10 +50,6 @@ from trip_planner.app.services.workspace_fixtures import (
     load_saved_scenarios,
     load_session,
     load_trip_record,
-)
-from trip_planner.app.services.workspace_map_payloads import (
-    build_runtime_map_diagnostics_payload,
-    build_runtime_map_view_payload,
 )
 from trip_planner.app.services.workspace_planner_policy import (
     build_planner_policy_proposal_block,
@@ -79,6 +71,9 @@ from trip_planner.app.services.workspace_route_feedback import (
     _stored_scenario_bundle_ids,
     _unbound_rejected_option_ids,
     _workspace_option_is_rejected,
+)
+from trip_planner.app.services.workspace_scenario_comparison_rows import (
+    build_runtime_comparison_scenario_row as _build_runtime_comparison_scenario_row,
 )
 from trip_planner.app.services.workspace_view_model import build_workspace_view_model
 from trip_planner.contracts.trip import Trip
@@ -769,130 +764,23 @@ def _build_runtime_scenario_comparison(
         scenarios, rejected_option_ids, selected_option_id
     )
     lead_id = lead["scenario_id"] if lead is not None else None
-    rows = []
-    for scenario in scenarios:
-        summary = scenario["scenario_summary"]
-        # No source priced this scenario unless the traveller did. A human override is an
-        # approved source and always wins, so it is applied here rather than being shown
-        # beside a figure the planner could not produce.
-        estimated_total = _apply_entered_total(summary.get("estimated_total"), entered_total)
-        rejected = scenario["scenario_id"] in rejected_option_ids
-        status = "rejected" if rejected else _comparison_status_label(scenario)
-        state = _route_option_state(
-            scenario_id=scenario["scenario_id"],
-            status=status,
-            lead_scenario_id=lead_id,
+    rows = [
+        _build_runtime_comparison_scenario_row(
+            scenario=scenario,
+            lead=lead,
+            lead_id=lead_id,
             rejected_option_ids=rejected_option_ids,
             selected_option_id=selected_option_id,
             fallback_option_ids=fallback_option_ids,
             needs_research_option_ids=needs_research_option_ids,
-        )
-        unresolved_questions = _route_option_unresolved_questions(
-            scenario=scenario,
-            state=state,
-        )
-        available_actions = _route_option_available_actions(state)
-        row = {
-            "scenario_id": scenario["scenario_id"],
-            "route_option_id": scenario["scenario_id"],
-            "bundle_id": scenario.get("bundle_id"),
-            "title": scenario["title"],
-            "rank": scenario["rank"],
-            "status": status,
-            "state": state,
-            "purpose": _route_option_purpose(
-                state=state,
-                status=status,
-                scenario=scenario,
-            ),
-            "confidence": _route_option_confidence(scenario=scenario, state=state),
-            "unresolved_questions": unresolved_questions,
-            "available_actions": available_actions,
-            "open_question": unresolved_questions[0] if unresolved_questions else None,
-            "available_action": available_actions[0] if available_actions else None,
-            "summary": summary["headline"],
-            "comparison_note": (
-                "Lead route for the current workspace comparison set."
-                if scenario["scenario_id"] == lead_id
-                else (
-                    "Rejected route kept in comparison history."
-                    if rejected
-                    else "Alternative route preserved for direct scenario comparison."
-                )
-            ),
-            "option_count": max(
-                1,
-                len(scenario.get("supporting_option_ids") or []),
-            ),
-            "checkpoint_id": None,
-            "budget_variant_id": None,
-            "route_sequence": list(summary.get("route_sequence") or []),
-            # A measured route is shown as the traveller's journey, origin first; the route
-            # sequence holds internal stop ids ("dest-gateway-chicago-il") that the page
-            # used to title-case and print (issue 1844).
-            "route_stops": _display_route_stops(
-                scenario, route_stops, list(summary.get("route_sequence") or [])
-            ),
-            "route_summary": (
-                " → ".join(
-                    _display_route_stops(
-                        scenario, route_stops, list(summary.get("route_sequence") or [])
-                    )
-                )
-                or " -> ".join(summary.get("route_sequence") or [])
-                or "route pending"
-            ),
-            "recommended_for_selection": not rejected and summary["recommended_for_selection"],
-            "feasible": summary["feasible"],
-            "metrics": {
-                "score": scenario["score"],
-                "travel_minutes": summary["total_travel_minutes"],
-                "transfers": _measured_transfers(scenario),
-                "estimated_total": estimated_total,
-            },
-            # No provider has been asked whether seats or rooms exist. Say so rather than
-            # labelling every option "Ready to review" (issue 1839).
-            "availability_checked": availability_checked_with_provider(scenario.get("bundle_id")),
-            "delta": (
-                {
-                    "score_delta": round(float(scenario["score"]) - float(lead["score"]), 2),
-                    "travel_minutes_delta": (
-                        summary["total_travel_minutes"]
-                        - lead["scenario_summary"]["total_travel_minutes"]
-                    ),
-                    "transfers_delta": _transfers_delta(scenario, lead),
-                    "estimated_total_delta": _estimated_total_delta(scenario, lead),
-                }
-                if lead is not None
-                else None
-            ),
-            "highlights": _comparison_highlights(
-                scenario=scenario, lead=lead, route_stops=route_stops
-            ),
-            "source_result_id": scenario["source_result_id"],
-            "objective_refs": list(scenario.get("objective_refs") or []),
-            "map_view": build_runtime_map_view_payload(
-                scenario=scenario,
-                summary=summary,
-                route_sequence=list(summary.get("route_sequence") or []),
-                route_stops=route_stops,
-                departure_origin_label=trip_origin,
-            ),
-            "map_diagnostics": build_runtime_map_diagnostics_payload(
-                scenario=scenario,
-                summary=summary,
-                route_sequence=list(summary.get("route_sequence") or []),
-            ),
-        }
-        attach_policy_preview_to_row(
-            row,
+            entered_total=entered_total,
+            route_stops=route_stops,
+            trip_origin=trip_origin,
             policy_state=policy_state,
             trip_mode=trip_mode,
-            estimated_total=estimated_total,
-            unresolved_tradeoffs=list(scenario.get("unresolved_tradeoffs") or []),
-            scenario_label=scenario.get("label"),
         )
-        rows.append(row)
+        for scenario in scenarios
+    ]
 
     return {
         "trip_id": trip_id,
