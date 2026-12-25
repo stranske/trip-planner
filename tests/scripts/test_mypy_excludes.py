@@ -8,6 +8,12 @@ made ``Python CI / typecheck-mypy`` fail with::
 
     Module "scripts" has no attribute "autopilot_step_timer"  [attr-defined]
 
+Stranske/trip-planner#2187 is the same failure class: the sync prunes
+``tools/verifier_capture_obligation_manifest.py`` as a receiver-only duplicate
+but keeps ``tools/verifier_gzip_assets.py``, whose lazy import of it then fails
+with ``[import-not-found]``. ``test_pruned_import_is_not_type_checked`` reproduces
+that in a sandbox that lacks the pruned module.
+
 Guard: every concrete file path named in the mypy ``exclude`` regex must
 exist, so stale excludes for removed modules fail loudly here instead of
 surfacing as a typecheck error on a regenerated sync PR.
@@ -16,8 +22,13 @@ surfacing as a typecheck error on a regenerated sync PR.
 from __future__ import annotations
 
 import re
+import shutil
+import subprocess
+import sys
 import tomllib
 from pathlib import Path
+
+import pytest
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
 
@@ -78,3 +89,54 @@ def test_retired_autopilot_modules_not_referenced() -> None:
     for retired in ("autopilot_step_timer", "autopilot_metrics_collector"):
         assert retired not in exclude
         assert not (REPO_ROOT / "scripts" / f"{retired}.py").exists()
+
+
+def _run_mypy_without_pruned_module(
+    tmp_path: Path, pyproject_text: str
+) -> subprocess.CompletedProcess[str]:
+    """Run CI's mypy invocation where the sync-pruned capture module is absent."""
+    pytest.importorskip("mypy")
+    (tmp_path / "pyproject.toml").write_text(pyproject_text, encoding="utf-8")
+    tools = tmp_path / "tools"
+    tools.mkdir()
+    (tools / "__init__.py").write_text("", encoding="utf-8")
+    (tools / "ok.py").write_text("VALUE: int = 1\n", encoding="utf-8")
+    shutil.copy(
+        REPO_ROOT / "tools" / "verifier_gzip_assets.py",
+        tools / "verifier_gzip_assets.py",
+    )
+    assert not (tools / "verifier_capture_obligation_manifest.py").exists()
+    return subprocess.run(
+        [
+            sys.executable,
+            "-m",
+            "mypy",
+            "--config-file",
+            "pyproject.toml",
+            "--exclude",
+            ".workflows-lib",
+            ".",
+        ],
+        cwd=tmp_path,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+
+
+def test_pruned_import_is_not_type_checked(tmp_path: Path) -> None:
+    """Issue #2187: ``tools/verifier_gzip_assets.py`` must not break typecheck-mypy."""
+    pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    result = _run_mypy_without_pruned_module(tmp_path, pyproject_text)
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
+def test_unexcluded_pruned_import_reproduces_import_not_found(tmp_path: Path) -> None:
+    """Without the exclude, the same sandbox reproduces the reported mypy error."""
+    pyproject_text = (REPO_ROOT / "pyproject.toml").read_text(encoding="utf-8")
+    stripped = pyproject_text.replace(r"|^tools/verifier_gzip_assets\\.py", "")
+    assert stripped != pyproject_text
+    result = _run_mypy_without_pruned_module(tmp_path, stripped)
+    assert result.returncode != 0
+    assert "tools.verifier_capture_obligation_manifest" in result.stdout
+    assert "import-not-found" in result.stdout
