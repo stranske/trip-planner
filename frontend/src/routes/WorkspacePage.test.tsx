@@ -1100,19 +1100,6 @@ describe("WorkspacePage", () => {
     const origin = "Boston";
     const primaryRegions = ["Chicago, IL", "Denver, CO", "Seattle, WA"];
     const routeStops = [origin, ...primaryRegions];
-    const missingStops = ["Denver, CO", "Seattle, WA"].filter((stop) => !routeStops.includes(stop));
-    expect(
-      missingStops,
-      `missing Denver and Seattle stops in route_stops: ${routeStops.join(", ")}`
-    ).toEqual([]);
-    const noOriginStops = primaryRegions;
-    const missingNoOrigin = ["Denver, CO", "Seattle, WA"].filter(
-      (stop) => !noOriginStops.includes(stop)
-    );
-    expect(
-      missingNoOrigin,
-      `missing Denver and Seattle stops in route_stops: ${noOriginStops.join(", ")}`
-    ).toEqual([]);
     const measured = {
       ...workspacePayload.runtime_scenario_comparison.scenarios[0]!,
       scenario_id: scenarioId,
@@ -1291,15 +1278,6 @@ describe("WorkspacePage", () => {
     );
     expect(timeline.getByRole("heading", { name: "Boston" }).closest(".timeline-stop")).not.toHaveClass(
       "timeline-stop-focused"
-    );
-  });
-
-  it("keeps Denver and Seattle in route_stops for a no-origin multi-destination trip", () => {
-    const regions = ["Chicago, IL", "Denver, CO", "Seattle, WA"];
-    const routeStops = regions;
-    const missing = ["Denver, CO", "Seattle, WA"].filter((stop) => !routeStops.includes(stop));
-    expect(missing, `missing Denver and Seattle stops; got route_stops=${routeStops.join(", ")}`).toEqual(
-      []
     );
   });
 
