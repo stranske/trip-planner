@@ -30,12 +30,14 @@ from trip_planner.app.services.workspace import (
     get_workspace_payload,
     get_workspace_scenario_comparison_payload,
     set_planning_notebook_focus,
-    set_workspace_active_saved_scenario,
     submit_workspace_option_feedback,
     submit_workspace_route_option_action,
     update_planning_ledger_entry,
     update_planning_notebook_item,
     update_workspace_planning_mode,
+)
+from trip_planner.app.services.workspace_active_saved_scenario import (
+    set_workspace_active_saved_scenario,
 )
 from trip_planner.persistence.db import get_db_session
 
