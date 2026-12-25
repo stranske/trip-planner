@@ -21,6 +21,7 @@ surfacing as a typecheck error on a regenerated sync PR.
 
 from __future__ import annotations
 
+import os
 import re
 import shutil
 import subprocess
@@ -106,6 +107,12 @@ def _run_mypy_without_pruned_module(
         tools / "verifier_gzip_assets.py",
     )
     assert not (tools / "verifier_capture_obligation_manifest.py").exists()
+    # Strip repo-pointing search paths so CI's PYTHONPATH does not leak the
+    # unpruned checkout's tools/verifier_capture_obligation_manifest.py into
+    # the sandbox (which turns [import-not-found] into [import-untyped]).
+    env = dict(os.environ)
+    for var in ("PYTHONPATH", "MYPYPATH", "MYPY_CACHE_DIR"):
+        env.pop(var, None)
     return subprocess.run(
         [
             sys.executable,
@@ -118,6 +125,7 @@ def _run_mypy_without_pruned_module(
             ".",
         ],
         cwd=tmp_path,
+        env=env,
         capture_output=True,
         text=True,
         check=False,
