@@ -212,6 +212,11 @@ def test_multi_destination_trip_keeps_every_stop_with_and_without_origin(
         assert [(seg["from_marker_id"], seg["to_marker_id"]) for seg in segments] == [
             (markers[index]["id"], markers[index + 1]["id"]) for index in range(len(markers) - 1)
         ], label
+        assert all(seg["duration_minutes"] > 0 for seg in segments), label
+        expected_first_description = (
+            "Where the journey starts." if origin else "First stop on this route."
+        )
+        assert markers[0]["description"] == expected_first_description, label
 
     assert workspace_row["map_view"]["place_markers"] == compare_row["map_view"]["place_markers"]
     assert (

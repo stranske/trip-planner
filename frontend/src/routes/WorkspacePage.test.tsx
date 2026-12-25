@@ -1388,6 +1388,165 @@ describe("WorkspacePage", () => {
       .filter((item) => item.classList.contains("timeline-stop-focused"))
       .map((item) => within(item).getByRole("heading").textContent);
     expect(fallbackFocused).toEqual(["Denver", "Seattle"]);
+
+    // Verify a multi-destination trip without an origin keeps Chicago, Denver, and Seattle
+    // and highlights Denver and Seattle when Denver to Seattle is selected in fallback mode.
+    cleanup();
+    const noOriginRouteSequence = [
+      "dest-city-chicago",
+      "dest-city-denver",
+      "dest-city-seattle",
+    ];
+    const noOriginNames = ["Chicago", "Denver", "Seattle"];
+    const noOriginScenario = {
+      ...first,
+      title: "Chicago → Denver → Seattle",
+      route_sequence: noOriginRouteSequence,
+      route_stops: noOriginNames,
+      route_summary: "Chicago → Denver → Seattle",
+      map_view: undefined,
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: {
+          ...workspacePayload.trip_record,
+          trip: {
+            ...workspacePayload.trip_record.trip,
+            title: "Chicago / Denver / Seattle",
+            trip_frame: {
+              ...workspacePayload.trip_record.trip.trip_frame,
+              start_date: "2026-10-05",
+              end_date: "2026-10-12",
+              duration_days: 8,
+              primary_regions: ["Chicago", "Denver", "Seattle"],
+            },
+          },
+        },
+        scenario_search: {
+          ...workspacePayload.scenario_search,
+          scenarios: [
+            {
+              ...workspacePayload.scenario_search.scenarios[0],
+              scenario_id: noOriginScenario.scenario_id,
+              title: noOriginScenario.title,
+              scenario_summary: {
+                ...workspacePayload.scenario_search.scenarios[0].scenario_summary,
+                route_sequence: noOriginRouteSequence,
+              },
+            },
+          ],
+        },
+        route_comparison: {
+          ...workspacePayload.route_comparison,
+          lead_scenario_id: noOriginScenario.scenario_id,
+          scenarios: [noOriginScenario],
+        },
+        runtime_scenario_comparison: {
+          ...workspacePayload.runtime_scenario_comparison,
+          lead_scenario_id: noOriginScenario.scenario_id,
+          scenarios: [noOriginScenario],
+        },
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+    await selectWorkspaceTab("Map");
+    expect(await screen.findByText("Route sketch mode")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Segment" }));
+    const noOriginSegmentSelector = screen.getByLabelText("Local segment selector");
+    await user.click(
+      within(noOriginSegmentSelector).getByRole("button", { name: /Denver to Seattle/i })
+    );
+
+    const noOriginTimeline = screen.getByRole("list", { name: "Trip timeline sequence" });
+    const noOriginItems = within(noOriginTimeline).getAllByRole("listitem");
+    expect(
+      noOriginItems.map((item) => within(item).getByRole("heading").textContent)
+    ).toEqual(["Chicago", "Denver", "Seattle"]);
+    expect(
+      noOriginItems
+        .filter((item) => item.classList.contains("timeline-stop-focused"))
+        .map((item) => within(item).getByRole("heading").textContent)
+    ).toEqual(["Denver", "Seattle"]);
+
+    // Verify stop-identity join when a legacy route_sequence is truncated to two stops while
+    // map_view.place_markers supplies all four stops: Denver and Seattle still render and focus.
+    cleanup();
+    const truncatedSequenceScenario = {
+      ...multiStopScenario,
+      route_sequence: ["dest-gateway-chicago", "dest-city-chicago"],
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: {
+          ...workspacePayload.trip_record,
+          trip: {
+            ...workspacePayload.trip_record.trip,
+            title: "Chicago / Denver / Seattle",
+            trip_frame: {
+              ...workspacePayload.trip_record.trip.trip_frame,
+              start_date: "2026-10-05",
+              end_date: "2026-10-12",
+              duration_days: 8,
+              primary_regions: ["Chicago", "Denver", "Seattle"],
+            },
+          },
+        },
+        scenario_search: {
+          ...workspacePayload.scenario_search,
+          scenarios: [
+            {
+              ...workspacePayload.scenario_search.scenarios[0],
+              scenario_id: truncatedSequenceScenario.scenario_id,
+              title: truncatedSequenceScenario.title,
+              scenario_summary: {
+                ...workspacePayload.scenario_search.scenarios[0].scenario_summary,
+                route_sequence: truncatedSequenceScenario.route_sequence,
+              },
+            },
+          ],
+        },
+        route_comparison: {
+          ...workspacePayload.route_comparison,
+          lead_scenario_id: truncatedSequenceScenario.scenario_id,
+          scenarios: [truncatedSequenceScenario],
+        },
+        runtime_scenario_comparison: {
+          ...workspacePayload.runtime_scenario_comparison,
+          lead_scenario_id: truncatedSequenceScenario.scenario_id,
+          scenarios: [truncatedSequenceScenario],
+        },
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+    await selectWorkspaceTab("Map");
+    expect(await screen.findByText("Route sketch mode")).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Segment" }));
+    const joinedSegmentSelector = screen.getByLabelText("Local segment selector");
+    await user.click(
+      within(joinedSegmentSelector).getByRole("button", { name: /Denver to Seattle/i })
+    );
+
+    const joinedTimeline = screen.getByRole("list", { name: "Trip timeline sequence" });
+    const joinedItems = within(joinedTimeline).getAllByRole("listitem");
+    expect(joinedItems.map((item) => item.getAttribute("data-stop-id"))).toEqual([
+      "dest-origin-boston",
+      "dest-city-chicago",
+      "dest-city-denver",
+      "dest-city-seattle",
+    ]);
+    expect(
+      joinedItems
+        .filter((item) => item.classList.contains("timeline-stop-focused"))
+        .map((item) => within(item).getByRole("heading").textContent)
+    ).toEqual(["Denver", "Seattle"]);
   });
 
   it("runs a flight search on request and shows what it found, with no fare", async () => {

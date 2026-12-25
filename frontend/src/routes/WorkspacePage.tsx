@@ -276,7 +276,7 @@ function formatDateRange(startDate: string | null, endDate: string | null): stri
 function displayStops(scenario: { route_sequence: string[]; route_stops?: string[] }): string[] {
   return scenario.route_stops && scenario.route_stops.length > 0
     ? scenario.route_stops
-    : scenario.route_sequence.map(titleCaseStop);
+    : scenario.route_sequence.map((stop) => readableInternalStop(stop, []));
 }
 
 function namedRouteOrigin(routeStops: string[] | undefined, routeSequence: string[]): string | null {
@@ -495,18 +495,21 @@ function buildTimelineStops(
   const checkpoints =
     orderedMarkers.length > routeSequence.length
       ? orderedMarkers.map((marker) => ({
-          stopId: routeSequence[marker.route_index] ?? marker.source_id,
+          stopId: marker.source_id || routeSequence[marker.route_index] || marker.id,
           markerId: marker.id,
           label: marker.label,
           routeIndex: marker.route_index,
         }))
       : routeSequence.map((stop, index) => {
+          const indexMarker = markerByRouteIndex.get(index) ?? null;
           const matchedMarker =
-            markerByRouteIndex.get(index) ?? markerBySourceId.get(stop) ?? null;
+            (indexMarker?.source_id === stop ? indexMarker : null) ??
+            markerBySourceId.get(stop) ??
+            indexMarker;
           return {
             stopId: stop,
             markerId: matchedMarker?.id ?? null,
-            label: stopLabels?.[index] ?? matchedMarker?.label ?? titleCaseStop(stop),
+            label: stopLabels?.[index] ?? matchedMarker?.label ?? readableInternalStop(stop, []),
             routeIndex: matchedMarker?.route_index ?? index,
           };
         });
@@ -545,7 +548,8 @@ function buildTimelineStops(
 
 function isTimelineStopFocused(
   stop: TimelineStop,
-  segment: RouteSegmentFocus | null
+  segment: RouteSegmentFocus | null,
+  duplicateStopIds?: ReadonlySet<string>
 ): boolean {
   if (segment == null) {
     return false;
@@ -557,9 +561,10 @@ function isTimelineStopFocused(
     return stop.markerId === segment.fromMarkerId || stop.markerId === segment.toMarkerId;
   }
   if (segment.fromStopId != null || segment.toStopId != null) {
+    const needsIndexMatch = duplicateStopIds?.has(stop.stopId) ?? false;
     return (
-      (stop.stopId === segment.fromStopId && stop.routeIndex === segment.fromIndex) ||
-      (stop.stopId === segment.toStopId && stop.routeIndex === segment.toIndex)
+      (stop.stopId === segment.fromStopId && (!needsIndexMatch || stop.routeIndex === segment.fromIndex)) ||
+      (stop.stopId === segment.toStopId && (!needsIndexMatch || stop.routeIndex === segment.toIndex))
     );
   }
   return stop.routeIndex === segment.fromIndex || stop.routeIndex === segment.toIndex;
@@ -3793,8 +3798,22 @@ function WorkspacePageContent({
                     </p>
                   ) : null}
                   <ol className="timeline-list" aria-label="Trip timeline sequence">
-                    {timelineStops.map((stop) => {
-                      const isSegmentFocus = isTimelineStopFocused(stop, selectedRouteSegment);
+                    {(() => {
+                      const stopIdCounts = new Map<string, number>();
+                      for (const item of timelineStops) {
+                        stopIdCounts.set(item.stopId, (stopIdCounts.get(item.stopId) ?? 0) + 1);
+                      }
+                      const duplicateStopIds = new Set(
+                        Array.from(stopIdCounts.entries())
+                          .filter(([, count]) => count > 1)
+                          .map(([id]) => id)
+                      );
+                      return timelineStops.map((stop) => {
+                      const isSegmentFocus = isTimelineStopFocused(
+                        stop,
+                        selectedRouteSegment,
+                        duplicateStopIds
+                      );
                       return (
                       <li
                         key={stop.key}
@@ -3819,7 +3838,8 @@ function WorkspacePageContent({
                         </div>
                       </li>
                       );
-                    })}
+                      });
+                    })()}
                   </ol>
                 </>
               )}

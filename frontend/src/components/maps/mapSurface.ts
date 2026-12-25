@@ -308,15 +308,18 @@ function buildRouteStops(activeScenario: TripMapScenario): RouteStop[] {
   }
 
   // Place names the traveller entered, origin first, when the route was measured (issue 1844).
-  const named = activeScenario.route_stops && activeScenario.route_stops.length > 0;
+  const named = Boolean(activeScenario.route_stops && activeScenario.route_stops.length > 0);
   const stops = named ? activeScenario.route_stops ?? [] : activeScenario.route_sequence;
+  const alignedSequence = activeScenario.route_sequence.length === stops.length;
+  const startsAtOrigin =
+    named && !activeScenario.route_sequence[0]?.startsWith("dest-city-");
   return stops.map((stop, index) => {
     const coordinate = coordinateForRouteIndex(index, stops.length);
     return {
       id: `${activeScenario.scenario_id}-${stop}-${index}`,
-      sourceId: stop,
+      sourceId: alignedSequence ? activeScenario.route_sequence[index] : stop,
       label: named ? stop : humanizeStop(stop),
-      description: describeStop(index, stops.length, named),
+      description: describeStop(index, stops.length, startsAtOrigin),
       sourceRefs: [],
       x: coordinate.x,
       y: coordinate.y,
