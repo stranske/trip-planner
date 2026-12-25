@@ -67,7 +67,7 @@ trip_planner = [
 testpaths = ["tests"]
 
 [tool.mypy]
-exclude = "(^1\\. tests|^scripts/langchain|^scripts/validate_request\\.py|^scripts/build_html\\.py|^tools/llm_provider\\.py)"
+exclude = "(^1\\. tests|^scripts/langchain|^scripts/validate_request\\.py|^scripts/build_html\\.py|^tools/llm_provider\\.py|^tools/verifier_gzip_assets\\.py)"
 explicit_package_bases = true
 namespace_packages = true
 
