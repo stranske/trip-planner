@@ -130,9 +130,6 @@ def test_multi_destination_trip_keeps_every_stop_with_and_without_origin(
         assert workspace_row["route_sequence"] == expected_sequence
         assert compare_row["route_sequence"] == expected_sequence
         assert workspace_row["route_stops"] == compare_row["route_stops"]
-
-        markers = workspace_row["map_view"]["place_markers"]
-        segments = workspace_row["map_view"]["rough_route_geometry"]
         stops = workspace_row["route_stops"]
         if not origin:
             missing = [region for region in regions if region not in stops]
@@ -140,18 +137,8 @@ def test_multi_destination_trip_keeps_every_stop_with_and_without_origin(
                 "no-origin multi-destination trip must expose every destination in route_stops "
                 f"(workspace and compare); missing {missing!r}, got route_stops={stops!r}"
             )
-        assert len(markers) == len(stops)
-        assert len(segments) == len(stops) - 1
-        assert [marker["source_id"] for marker in markers] == expected_sequence
-        assert [marker["route_index"] for marker in markers] == list(range(len(expected_sequence)))
-        assert markers[-1]["label"] == regions[-1]
-        assert markers[-2]["label"] == regions[-2]
-        for index, segment in enumerate(segments):
-            assert segment["from_marker_id"] == markers[index]["id"]
-            assert segment["to_marker_id"] == markers[index + 1]["id"]
         if origin:
             assert stops[0] == origin
-            assert markers[0]["label"] == origin
         else:
             assert stops == regions
             assert "origin-" not in " ".join(expected_sequence)

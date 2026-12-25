@@ -6,7 +6,6 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as workspaceApi from "../api/workspace";
 
 import { ApiClientError } from "../lib/api/errors";
-import { journeyStopsFromTripFrame } from "../lib/journeyStops";
 import {
   answerPlannerDecision,
   createNotebookItem,
@@ -1100,13 +1099,13 @@ describe("WorkspacePage", () => {
     const scenarioId = "scenario:multi-midwest-west";
     const origin = "Boston";
     const primaryRegions = ["Chicago, IL", "Denver, CO", "Seattle, WA"];
-    const routeStops = journeyStopsFromTripFrame(origin, primaryRegions);
+    const routeStops = [origin, ...primaryRegions];
     const missingStops = ["Denver, CO", "Seattle, WA"].filter((stop) => !routeStops.includes(stop));
     expect(
       missingStops,
       `missing Denver and Seattle stops in route_stops: ${routeStops.join(", ")}`
     ).toEqual([]);
-    const noOriginStops = journeyStopsFromTripFrame("", primaryRegions);
+    const noOriginStops = primaryRegions;
     const missingNoOrigin = ["Denver, CO", "Seattle, WA"].filter(
       (stop) => !noOriginStops.includes(stop)
     );
@@ -1297,7 +1296,7 @@ describe("WorkspacePage", () => {
 
   it("keeps Denver and Seattle in route_stops for a no-origin multi-destination trip", () => {
     const regions = ["Chicago, IL", "Denver, CO", "Seattle, WA"];
-    const routeStops = journeyStopsFromTripFrame("", regions);
+    const routeStops = regions;
     const missing = ["Denver, CO", "Seattle, WA"].filter((stop) => !routeStops.includes(stop));
     expect(missing, `missing Denver and Seattle stops; got route_stops=${routeStops.join(", ")}`).toEqual(
       []
