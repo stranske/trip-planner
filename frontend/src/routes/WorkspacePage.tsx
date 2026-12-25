@@ -1582,7 +1582,10 @@ function WorkspacePageContent({
   const [routeOptionBusyLabel, setRouteOptionBusyLabel] = useState<string | null>(null);
   const [routeOptionSuccess, setRouteOptionSuccess] = useState<string | null>(null);
   const [activeSavedScenarioBusyId, setActiveSavedScenarioBusyId] = useState<string | null>(null);
-  const [activeSavedScenarioError, setActiveSavedScenarioError] = useState<string | null>(null);
+  const [activeSavedScenarioError, setActiveSavedScenarioError] = useState<{
+    savedScenarioId: string;
+    message: string;
+  } | null>(null);
   const [activeTab, setActiveTab] = useState<WorkspaceTab>("plan");
   const [showApprovalPacket, setShowApprovalPacket] = useState(false);
   const workspaceTabRefs = useRef<Record<WorkspaceTab, HTMLButtonElement | null>>({
@@ -1604,6 +1607,7 @@ function WorkspacePageContent({
   const planningModeRequestVersionRef = useRef(0);
   const planningModeBusyOwner = useRef(0);
   const decisionAnswerRequestVersionRef = useRef(0);
+  const activeSavedScenarioRequestVersionRef = useRef(0);
   const workspaceEpochRef = useRef(0);
   const rejectedPresentationIdsRef = useRef<Set<string>>(new Set());
   const answeredDecisionIdsDuringRecoveryRef = useRef<Set<string>>(new Set());
@@ -1668,6 +1672,7 @@ function WorkspacePageContent({
       invalidatePendingFeedbackResponses();
       planningModeRequestVersionRef.current += 1;
       decisionAnswerRequestVersionRef.current += 1;
+      activeSavedScenarioRequestVersionRef.current += 1;
       staleFeedbackConflictVersionRef.current += 1;
       rejectedPresentationIdsRef.current.clear();
       answeredDecisionIdsDuringRecoveryRef.current.clear();
@@ -1675,6 +1680,8 @@ function WorkspacePageContent({
       invalidateStaleFeedbackRecovery(true);
       setPlannerError(null);
       setPlannerBusyLabel(null);
+      setActiveSavedScenarioBusyId(null);
+      setActiveSavedScenarioError(null);
     }
     currentWorkspaceRef.current = workspace;
     setCurrentWorkspace(workspace);
@@ -1963,6 +1970,8 @@ function WorkspacePageContent({
     if (savedScenarioId === currentWorkspace.session.current_saved_scenario_id) {
       return;
     }
+    const requestVersion = ++activeSavedScenarioRequestVersionRef.current;
+    const startWorkspaceEpoch = workspaceEpochRef.current;
     setActiveSavedScenarioError(null);
     setActiveSavedScenarioBusyId(savedScenarioId);
     try {
@@ -1970,19 +1979,34 @@ function WorkspacePageContent({
         trip.trip_id,
         savedScenarioId
       );
-      if (!isMountedRef.current) {
+      if (
+        !isMountedRef.current ||
+        activeSavedScenarioRequestVersionRef.current !== requestVersion ||
+        workspaceEpochRef.current !== startWorkspaceEpoch
+      ) {
         return;
       }
       currentWorkspaceRef.current = nextWorkspace;
       setCurrentWorkspace(nextWorkspace);
+      setSelectedScenarioId(resolveMapScenarioId(nextWorkspace));
     } catch (error) {
-      if (isMountedRef.current) {
-        setActiveSavedScenarioError(
-          error instanceof Error ? error.message : "Could not save that choice."
-        );
+      if (
+        isMountedRef.current &&
+        activeSavedScenarioRequestVersionRef.current === requestVersion &&
+        workspaceEpochRef.current === startWorkspaceEpoch
+      ) {
+        setActiveSavedScenarioError({
+          savedScenarioId,
+          message:
+            error instanceof Error ? error.message : "Could not save that choice.",
+        });
       }
     } finally {
-      if (isMountedRef.current) {
+      if (
+        isMountedRef.current &&
+        activeSavedScenarioRequestVersionRef.current === requestVersion &&
+        workspaceEpochRef.current === startWorkspaceEpoch
+      ) {
         setActiveSavedScenarioBusyId(null);
       }
     }
@@ -3433,7 +3457,14 @@ function WorkspacePageContent({
                   activeVersion={activeVersion}
                   isActive={isActive}
                   useBusy={useBusy}
-                  useError={useBusy || isActive ? null : activeSavedScenarioError}
+                  useError={
+                    useBusy || isActive
+                      ? null
+                      : activeSavedScenarioError?.savedScenarioId ===
+                          savedScenario.saved_scenario_id
+                        ? activeSavedScenarioError.message
+                        : null
+                  }
                   onUse={() => {
                     void handleUseSavedScenario(savedScenario.saved_scenario_id);
                   }}

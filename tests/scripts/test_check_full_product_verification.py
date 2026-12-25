@@ -1116,11 +1116,75 @@ def test_contract_report_tp8_switches_active_saved_scenarios():
         for request in active_saved["evidence"]["requests"]
         if request["method"] == "PUT" and "/active-saved-scenario" in str(request["path"])
     ]
-    assert len(active_puts) == 2, active_puts
+    assert len(active_puts) >= 2, active_puts
     assert (
-        active_puts[0]["body"]["session"]["current_saved_scenario_id"] == observation["second_id"]
+        active_puts[-2]["body"]["session"]["current_saved_scenario_id"] == observation["second_id"]
     )
-    assert active_puts[1]["body"]["session"]["current_saved_scenario_id"] == observation["first_id"]
+    assert (
+        active_puts[-1]["body"]["session"]["current_saved_scenario_id"] == observation["first_id"]
+    )
+    assert observation["proposal_after_second"] == observation["second_id"]
+    assert observation["proposal_after_restore"] == observation["first_id"]
+
+
+def test_tp8_probe_broken_when_active_switch_not_persisted(monkeypatch):
+    import copy
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    original = TestClient.request
+
+    def corrupt_active_switch(self, method, url, **kwargs):
+        response = original(self, method, url, **kwargs)
+        if method.upper() != "PUT" or "/active-saved-scenario" not in str(url):
+            return response
+        requested_id = (kwargs.get("json") or {}).get("saved_scenario_id")
+        if not requested_id:
+            return response
+        body = copy.deepcopy(response.json())
+        saved_scenarios = body.get("saved_scenarios") or []
+        first_id = saved_scenarios[0]["saved_scenario_id"] if saved_scenarios else None
+        if (
+            first_id
+            and requested_id != first_id
+            and body["session"]["current_saved_scenario_id"] == requested_id
+        ):
+            body["session"]["current_saved_scenario_id"] = first_id
+            return httpx.Response(response.status_code, json=body)
+        return response
+
+    monkeypatch.setattr(TestClient, "request", corrupt_active_switch)
+    rows = verifier.run_contract_report()
+    active_saved = next(row for row in rows if row["id"] == "TP8")
+    assert active_saved["verdict"] == "BROKEN", active_saved
+
+
+def test_tp8_probe_broken_when_proposal_source_mismatch(monkeypatch):
+    import copy
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    original = TestClient.request
+
+    def corrupt_proposal_submit(self, method, url, **kwargs):
+        response = original(self, method, url, **kwargs)
+        if method.upper() != "POST" or not str(url).endswith("/proposal/submit"):
+            return response
+        body = copy.deepcopy(response.json())
+        proposal = dict(dict(body.get("proposal_state") or {}).get("proposal") or {})
+        source_version = dict(proposal.get("source_version") or {})
+        if source_version.get("saved_scenario_id"):
+            source_version["saved_scenario_id"] = "saved-scenario:wrong-id"
+            proposal["source_version"] = source_version
+            body["proposal_state"]["proposal"] = proposal
+        return httpx.Response(response.status_code, json=body)
+
+    monkeypatch.setattr(TestClient, "request", corrupt_proposal_submit)
+    rows = verifier.run_contract_report()
+    active_saved = next(row for row in rows if row["id"] == "TP8")
+    assert active_saved["verdict"] == "BROKEN", active_saved
 
 
 def test_contract_report_tp8_partial_without_two_saved_scenarios(monkeypatch):

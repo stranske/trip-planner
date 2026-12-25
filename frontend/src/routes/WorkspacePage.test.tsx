@@ -1069,6 +1069,163 @@ describe("WorkspacePage", () => {
     expect(osakaCard).not.toHaveClass("scenario-card-active");
   });
 
+  const thirdSavedScenario = {
+    saved_scenario_id: "saved-scenario:nara-alt",
+    current_version_id: "saved-scenario:nara-alt-v1",
+    versions: [
+      {
+        version_id: "saved-scenario:nara-alt-v1",
+        title: "Nara day-trip variant",
+        label: "alternate",
+        summary: "A lighter cultural day-trip variant retained for comparison.",
+        snapshot_refs: {
+          itinerary_scenario_id: "scenario:trip-leisure-kyoto-draft:3",
+        },
+      },
+    ],
+  };
+
+  function workspaceWithThirdSavedIdea() {
+    return {
+      ...workspacePayload,
+      saved_scenarios: [...workspacePayload.saved_scenarios, thirdSavedScenario],
+    };
+  }
+
+  it("submits the proposal using the itinerary scenario for the active saved idea", async () => {
+    const businessWorkspace = {
+      ...workspacePayload,
+      trip_record: {
+        ...workspacePayload.trip_record,
+        trip: { ...workspacePayload.trip_record.trip, mode: "business" },
+      },
+      proposal_state: null,
+    };
+    const switchedWorkspace = {
+      ...businessWorkspace,
+      session: {
+        ...businessWorkspace.session,
+        current_saved_scenario_id: "saved-scenario:osaka-fallback",
+      },
+    };
+    mockedSetWorkspaceActiveSavedScenario.mockResolvedValue(switchedWorkspace);
+    mockedSubmitTripForApproval.mockResolvedValue(workspacePayload.proposal_state);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(businessWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    await user.click(await screen.findByRole("button", { name: "Use this idea" }));
+    await waitFor(() => {
+      expect(mockedSetWorkspaceActiveSavedScenario).toHaveBeenCalled();
+    });
+    await selectWorkspaceTab("Policy");
+    await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
+    await waitFor(() => {
+      expect(mockedSubmitTripForApproval).toHaveBeenCalledWith(
+        expect.objectContaining({
+          session: expect.objectContaining({
+            current_saved_scenario_id: "saved-scenario:osaka-fallback",
+          }),
+        }),
+        "scenario:trip-leisure-kyoto-draft:2"
+      );
+    });
+  });
+
+  it("ignores a slower active-saved switch when a newer choice already succeeded", async () => {
+    let resolveOsaka!: (workspace: WorkspaceData) => void;
+    const osakaPromise = new Promise<WorkspaceData>((resolve) => {
+      resolveOsaka = resolve;
+    });
+    let resolveNara!: (workspace: WorkspaceData) => void;
+    const naraPromise = new Promise<WorkspaceData>((resolve) => {
+      resolveNara = resolve;
+    });
+    mockedSetWorkspaceActiveSavedScenario
+      .mockReturnValueOnce(osakaPromise)
+      .mockReturnValueOnce(naraPromise);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspaceWithThirdSavedIdea()),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    const useButtons = await screen.findAllByRole("button", { name: "Use this idea" });
+    await user.click(useButtons[0]);
+    await user.click(useButtons[1]);
+    resolveNara({
+      ...workspaceWithThirdSavedIdea(),
+      session: {
+        ...workspaceWithThirdSavedIdea().session,
+        current_saved_scenario_id: "saved-scenario:nara-alt",
+      },
+    });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("heading", { name: "Nara day-trip variant" })
+          .closest("article")
+      ).toHaveClass("scenario-card-active");
+    });
+    resolveOsaka({
+      ...workspaceWithThirdSavedIdea(),
+      session: {
+        ...workspaceWithThirdSavedIdea().session,
+        current_saved_scenario_id: "saved-scenario:osaka-fallback",
+      },
+    });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("heading", { name: "Nara day-trip variant" })
+          .closest("article")
+      ).toHaveClass("scenario-card-active");
+    });
+    expect(
+      screen
+        .getByRole("heading", { name: "Osaka rainy-day fallback" })
+        .closest("article")
+    ).not.toHaveClass("scenario-card-active");
+  });
+
+  it("shows an active-saved error only on the card that failed when multiple exist", async () => {
+    mockedSetWorkspaceActiveSavedScenario.mockImplementation((_, savedScenarioId) => {
+      if (savedScenarioId === "saved-scenario:osaka-fallback") {
+        return Promise.reject(new Error("Could not switch to Osaka."));
+      }
+      return Promise.resolve({
+        ...workspaceWithThirdSavedIdea(),
+        session: {
+          ...workspaceWithThirdSavedIdea().session,
+          current_saved_scenario_id: savedScenarioId,
+        },
+      });
+    });
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspaceWithThirdSavedIdea()),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    const useButtons = await screen.findAllByRole("button", { name: "Use this idea" });
+    await user.click(useButtons[0]);
+    expect(await screen.findByText("Could not switch to Osaka.")).toBeInTheDocument();
+    const osakaCard = screen
+      .getByRole("heading", { name: "Osaka rainy-day fallback" })
+      .closest("article");
+    const naraCard = screen.getByRole("heading", { name: "Nara day-trip variant" }).closest("article");
+    expect(osakaCard?.querySelector(".form-error")).toHaveTextContent("Could not switch to Osaka.");
+    expect(naraCard?.querySelector(".form-error")).toBeNull();
+  });
+
   it("states the offline limit beside the planner composer (issue 1845)", async () => {
     const workspace = deferred<WorkspaceData>();
     const trips = deferred<TripRecord[]>();
