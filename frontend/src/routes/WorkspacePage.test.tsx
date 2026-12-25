@@ -1016,6 +1016,28 @@ describe("WorkspacePage", () => {
     expect(osakaCard).toHaveClass("scenario-card-active");
   });
 
+  it("shows an error when switching the active saved idea fails", async () => {
+    mockedSetWorkspaceActiveSavedScenario.mockRejectedValueOnce(
+      new Error("That saved idea is not available for this trip.")
+    );
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    await user.click(await screen.findByRole("button", { name: "Use this idea" }));
+    expect(
+      await screen.findByText("That saved idea is not available for this trip.")
+    ).toBeInTheDocument();
+    const osakaCard = screen
+      .getByRole("heading", { name: "Osaka rainy-day fallback" })
+      .closest("article");
+    expect(osakaCard).not.toHaveClass("scenario-card-active");
+  });
+
   it("states the offline limit beside the planner composer (issue 1845)", async () => {
     const workspace = deferred<WorkspaceData>();
     const trips = deferred<TripRecord[]>();
