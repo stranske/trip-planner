@@ -137,6 +137,31 @@ def test_multi_destination_trip_keeps_every_stop_with_and_without_origin(
                 "no-origin multi-destination trip must expose every destination in route_stops "
                 f"(workspace and compare); missing {missing!r}, got route_stops={stops!r}"
             )
+
+        for row in (workspace_row, compare_row):
+            markers = row["map_view"]["place_markers"]
+            segments = row["map_view"]["rough_route_geometry"]
+            assert [marker["source_id"] for marker in markers] == expected_sequence
+            assert [marker["label"] for marker in markers] == stops
+            assert [marker["route_index"] for marker in markers] == list(range(len(stops)))
+            assert len(segments) == len(stops) - 1
+            for index, segment in enumerate(segments):
+                assert segment["from_marker_id"] == markers[index]["id"]
+                assert segment["to_marker_id"] == markers[index + 1]["id"]
+                assert (segment["from_label"], segment["to_label"]) == (
+                    stops[index],
+                    stops[index + 1],
+                )
+        assert (
+            workspace_row["map_view"]["place_markers"] == compare_row["map_view"]["place_markers"]
+        )
+        assert [
+            (segment["from_marker_id"], segment["to_marker_id"])
+            for segment in workspace_row["map_view"]["rough_route_geometry"]
+        ] == [
+            (segment["from_marker_id"], segment["to_marker_id"])
+            for segment in compare_row["map_view"]["rough_route_geometry"]
+        ]
         if origin:
             assert stops[0] == origin
         else:
