@@ -25,9 +25,9 @@ from trip_planner.integrations.tpp import (
     OrganizationContextSnapshot,
     PolicyConstraintImport,
     PolicyFreshness,
+    TPPCorrelationId,
     TPPPolicyRequirement,
     TPPPolicySyncService,
-    TPPCorrelationId,
     TPPRequestEnvelope,
     TPPResponseEnvelope,
     TPPTransportError,
@@ -700,6 +700,32 @@ def _build_stored_policy_fallback_payload(
     )
     payload["summary"] = summary
     return payload
+
+
+def policy_ranking_constraint_set(
+    policy_context: dict[str, Any] | None,
+) -> PolicyConstraintSet | None:
+    """Supply booking-channel rules to ranking only when stored policy is current and valid."""
+    if not policy_context:
+        return None
+    summary = policy_context.get("summary") or {}
+    if summary.get("status") == "policy_state_invalid" or summary.get("is_stale") is True:
+        return None
+    policy_state = policy_context.get("policy_state")
+    if not isinstance(policy_state, dict):
+        return None
+    if policy_state.get("sync_status") != "current":
+        return None
+    freshness = policy_state.get("freshness")
+    if not isinstance(freshness, dict) or freshness.get("status") != "current":
+        return None
+    constraint_payload = policy_state.get("constraint_set")
+    if not isinstance(constraint_payload, dict):
+        return None
+    try:
+        return PolicyConstraintSet(**constraint_payload)
+    except ValueError:
+        return None
 
 
 def get_workspace_policy_payload(
