@@ -44,9 +44,7 @@ def build_runtime_comparison_scenario_row(
     )
 
     summary = scenario["scenario_summary"]
-    estimated_total = _apply_entered_total(
-        summary.get("estimated_total"), entered_total
-    )
+    estimated_total = _apply_entered_total(summary.get("estimated_total"), entered_total)
     rejected = scenario["scenario_id"] in rejected_option_ids
     status = "rejected" if rejected else _comparison_status_label(scenario)
     state = _route_option_state(
@@ -104,8 +102,7 @@ def build_runtime_comparison_scenario_row(
         "route_summary": (
             " → ".join(display_stops) or " -> ".join(route_sequence) or "route pending"
         ),
-        "recommended_for_selection": not rejected
-        and summary["recommended_for_selection"],
+        "recommended_for_selection": not rejected and summary["recommended_for_selection"],
         "feasible": summary["feasible"],
         "metrics": {
             "score": scenario["score"],
@@ -113,14 +110,10 @@ def build_runtime_comparison_scenario_row(
             "transfers": _measured_transfers(scenario),
             "estimated_total": estimated_total,
         },
-        "availability_checked": availability_checked_with_provider(
-            scenario.get("bundle_id")
-        ),
+        "availability_checked": availability_checked_with_provider(scenario.get("bundle_id")),
         "delta": (
             {
-                "score_delta": round(
-                    float(scenario["score"]) - float(lead["score"]), 2
-                ),
+                "score_delta": round(float(scenario["score"]) - float(lead["score"]), 2),
                 "travel_minutes_delta": (
                     summary["total_travel_minutes"]
                     - lead["scenario_summary"]["total_travel_minutes"]
@@ -131,9 +124,7 @@ def build_runtime_comparison_scenario_row(
             if lead is not None
             else None
         ),
-        "highlights": _comparison_highlights(
-            scenario=scenario, lead=lead, route_stops=route_stops
-        ),
+        "highlights": _comparison_highlights(scenario=scenario, lead=lead, route_stops=route_stops),
         "source_result_id": scenario["source_result_id"],
         "objective_refs": list(scenario.get("objective_refs") or []),
         "map_view": build_runtime_map_view_payload(
