@@ -6,6 +6,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import * as workspaceApi from "../api/workspace";
 
 import { ApiClientError } from "../lib/api/errors";
+import { journeyStopsFromTripFrame } from "../lib/journeyStops";
 import {
   answerPlannerDecision,
   createNotebookItem,
@@ -1097,6 +1098,14 @@ describe("WorkspacePage", () => {
 
   it("highlights Denver and Seattle in the day plan when their inter-city segment is selected", async () => {
     const scenarioId = "scenario:multi-midwest-west";
+    const origin = "Boston";
+    const primaryRegions = ["Chicago, IL", "Denver, CO", "Seattle, WA"];
+    const routeStops = journeyStopsFromTripFrame(origin, primaryRegions);
+    const missingStops = ["Denver, CO", "Seattle, WA"].filter((stop) => !routeStops.includes(stop));
+    expect(
+      missingStops,
+      `missing Denver and Seattle stops in route_stops: ${routeStops.join(", ")}`
+    ).toEqual([]);
     const measured = {
       ...workspacePayload.runtime_scenario_comparison.scenarios[0]!,
       scenario_id: scenarioId,
@@ -1107,7 +1116,7 @@ describe("WorkspacePage", () => {
         "dest-city-denver-co",
         "dest-city-seattle-wa",
       ],
-      route_stops: ["Boston", "Chicago, IL", "Denver, CO", "Seattle, WA"],
+      route_stops: routeStops,
       route_summary: "Boston → Chicago, IL → Denver, CO → Seattle, WA",
       map_view: {
         active_scope: "regional" as const,
@@ -1237,8 +1246,8 @@ describe("WorkspacePage", () => {
             ...workspacePayload.trip_record.trip,
             trip_frame: {
               ...workspacePayload.trip_record.trip.trip_frame,
-              origin: "Boston",
-              primary_regions: ["Chicago, IL", "Denver, CO", "Seattle, WA"],
+              origin,
+              primary_regions: primaryRegions,
               duration_days: 8,
             },
           },
@@ -1275,6 +1284,15 @@ describe("WorkspacePage", () => {
     );
     expect(timeline.getByRole("heading", { name: "Boston" }).closest(".timeline-stop")).not.toHaveClass(
       "timeline-stop-focused"
+    );
+  });
+
+  it("keeps Denver and Seattle in route_stops for a no-origin multi-destination trip", () => {
+    const regions = ["Chicago, IL", "Denver, CO", "Seattle, WA"];
+    const routeStops = journeyStopsFromTripFrame("", regions);
+    const missing = ["Denver, CO", "Seattle, WA"].filter((stop) => !routeStops.includes(stop));
+    expect(missing, `missing Denver and Seattle stops; got route_stops=${routeStops.join(", ")}`).toEqual(
+      []
     );
   });
 
