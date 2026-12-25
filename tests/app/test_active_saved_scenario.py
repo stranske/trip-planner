@@ -2,10 +2,19 @@
 
 from __future__ import annotations
 
+from typing import Any
+
 import pytest
 from fastapi.testclient import TestClient
+from sqlalchemy import select
+from sqlalchemy.orm import Session
 
 from tests.app.tpp_intercept import seed_policy
+from trip_planner.app.routes import workspace as workspace_routes
+from trip_planner.app.services import (
+    workspace_active_saved_scenario as active_saved_service,
+)
+from trip_planner.persistence.models.scenario import PersistedSavedScenario
 
 
 def _prepare_trip_with_saved_ideas(
@@ -108,6 +117,65 @@ def test_idea_from_another_trip_is_refused(tpp_client: TestClient) -> None:
 
     after = tpp_client.get(f"/api/workspace/{trip_a}").json()
     assert after["session"]["current_saved_scenario_id"] == active_first_id
+
+
+def _set_active_without_persisting_choice(
+    db_session: Session,
+    *,
+    user: Any,
+    trip_id: str,
+    saved_scenario_id: str,
+    include_debug: bool = True,
+) -> dict[str, Any]:
+    """Deliberate-break helper: validate the idea but skip persisting the session choice."""
+    record = active_saved_service._get_owned_trip_record(db_session, user=user, trip_id=trip_id)
+    scenario_record = db_session.scalar(
+        select(PersistedSavedScenario).where(
+            PersistedSavedScenario.saved_scenario_id == saved_scenario_id
+        )
+    )
+    if scenario_record is None or scenario_record.trip_id != trip_id:
+        raise ValueError(
+            f"Saved scenario '{saved_scenario_id}' is not available for trip '{trip_id}'."
+        )
+    active_saved_service._get_or_create_workspace_session_record(db_session, record=record)
+    payload = active_saved_service.get_workspace_payload(
+        db_session,
+        user=user,
+        trip_id=trip_id,
+        include_debug=include_debug,
+    )
+    if payload is None:
+        raise active_saved_service.WorkspaceTripNotFoundError(f"Trip '{trip_id}' was not found.")
+    return payload
+
+
+def test_proposal_ignores_unpersisted_active_switch(
+    tpp_client: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Issue #2178 deliberate-break gate: proposal must follow a persisted active idea."""
+    monkeypatch.setenv("TRIP_PLANNER_ALLOW_FIXTURE_TPP_RESPONSES", "true")
+    trip_id, first_id, second_id = _prepare_trip_with_saved_ideas(tpp_client)
+    _set_active_saved_scenario(tpp_client, trip_id, first_id)
+    monkeypatch.setattr(
+        workspace_routes,
+        "set_workspace_active_saved_scenario",
+        _set_active_without_persisting_choice,
+    )
+
+    broken_switch = tpp_client.put(
+        f"/api/workspace/{trip_id}/active-saved-scenario",
+        json={"saved_scenario_id": second_id},
+    )
+    assert broken_switch.status_code == 200, broken_switch.text
+    after = tpp_client.get(f"/api/workspace/{trip_id}").json()
+    assert after["session"]["current_saved_scenario_id"] == first_id
+
+    submitted = tpp_client.post(f"/api/workspace/{trip_id}/proposal/submit", json={})
+    assert submitted.status_code == 200, submitted.text
+    source = submitted.json()["proposal_state"]["proposal"]["source_version"]
+    assert source["saved_scenario_id"] == first_id
+    assert source["saved_scenario_id"] != second_id
 
 
 def test_unknown_saved_scenario_is_refused(tpp_client: TestClient) -> None:
