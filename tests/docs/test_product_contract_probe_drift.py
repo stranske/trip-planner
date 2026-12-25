@@ -98,7 +98,9 @@ def test_pre_1962_tp3_fabricated_fails_against_works_probe(
     contract_path.parent.mkdir()
     contract_path.write_text(broken_text, encoding="utf-8")
     monkeypatch.setattr(verifier, "REPO_ROOT", tmp_path)
-    probe = {f"TP{i}": "WORKS" if i in {1, 2, 3, 5, 6} else "PARTIAL" for i in range(1, 8)}
+    probe = {
+        f"TP{i}": "WORKS" if i in {1, 2, 3, 5, 6, 8} else "PARTIAL" for i in range(1, 9)
+    }
     monkeypatch.setattr(
         verifier,
         "run_contract_report",
@@ -130,7 +132,9 @@ def test_drift_guard_rejects_changed_verdicts(
     changed_verdicts: dict[str, str],
     changed_source: str,
 ) -> None:
-    documented = {f"TP{i}": "WORKS" if i in {1, 2, 5, 6} else "PARTIAL" for i in range(1, 8)}
+    documented = {
+        f"TP{i}": "WORKS" if i in {1, 2, 5, 6, 8} else "PARTIAL" for i in range(1, 9)
+    }
     probe = documented.copy()
     if changed_source == "document":
         documented.update(changed_verdicts)
@@ -166,12 +170,12 @@ def test_drift_guard_rejects_duplicate_probe_ids(
     contract_path = tmp_path / "docs" / "PRODUCT_CONTRACT.md"
     contract_path.parent.mkdir()
     contract_path.write_text(
-        "\n".join(f"| TP{i} | journey | route | probe | WORKS |" for i in range(1, 8)),
+        "\n".join(f"| TP{i} | journey | route | probe | WORKS |" for i in range(1, 9)),
         encoding="utf-8",
     )
     # A later matching verdict must not hide an earlier conflicting observation.
     probe_rows = [{"id": "TP1", "verdict": duplicate_verdict}] + [
-        {"id": f"TP{i}", "verdict": "WORKS"} for i in range(1, 8)
+        {"id": f"TP{i}", "verdict": "WORKS"} for i in range(1, 9)
     ]
     monkeypatch.setattr(verifier, "REPO_ROOT", tmp_path)
     monkeypatch.setattr(verifier, "run_contract_report", lambda: probe_rows)
