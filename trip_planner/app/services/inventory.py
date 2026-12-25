@@ -877,10 +877,34 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
     def _measured_route_stops(self, *, provenance_base: str) -> list[dict[str, Any]]:
         """Ordered stop identities for the measured journey.
 
-        - With an origin: origin first, then every primary destination.
-        - Without an origin and with multiple destinations: every primary destination.
-        - Without an origin and with one destination: local gateway -> destination city.
+        - Single destination (with or without origin): local gateway -> destination city,
+          preserving single-destination departure and gateway behavior.
+        - Multiple destinations with an origin: origin first, then every primary destination.
+        - Multiple destinations without an origin: every primary destination.
         """
+        if len(self.primary_regions) == 1:
+            primary_region = self.primary_regions[0]
+            primary_slug = self._slug(primary_region)
+            destination_geo = self._geo_payload(primary_region)
+            return [
+                {
+                    "destination_id": f"dest-gateway-{primary_slug}",
+                    "place_kind": "site",
+                    "name": f"{primary_region} gateway",
+                    "geo": dict(destination_geo),
+                    "provenance_id": f"{provenance_base}:destination:gateway",
+                    "provenance_summary": "Gateway context derived from persisted trip region inputs.",
+                },
+                {
+                    "destination_id": f"dest-city-{primary_slug}",
+                    "place_kind": "city",
+                    "name": primary_region,
+                    "geo": destination_geo,
+                    "provenance_id": f"{provenance_base}:destination:primary",
+                    "provenance_summary": "Primary destination context derived from persisted trip records.",
+                },
+            ]
+
         stops: list[dict[str, Any]] = []
         seen_ids: dict[str, int] = {}
 
@@ -901,66 +925,25 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
                     "provenance_summary": "Origin context derived from persisted trip inputs.",
                 }
             )
-            for index, region in enumerate(self.primary_regions):
-                region_slug = self._slug(region)
-                prov_suffix = "primary" if index == 0 else f"stop-{index + 1}"
-                stops.append(
-                    {
-                        "destination_id": _unique_stop_id(f"dest-city-{region_slug}"),
-                        "place_kind": "city",
-                        "name": region,
-                        "geo": self._geo_payload(region),
-                        "provenance_id": f"{provenance_base}:destination:{prov_suffix}",
-                        "provenance_summary": (
-                            "Primary destination context derived from persisted trip records."
-                            if index == 0
-                            else "Destination stop derived from persisted trip records."
-                        ),
-                    }
-                )
-            return stops
 
-        if len(self.primary_regions) > 1:
-            for index, region in enumerate(self.primary_regions):
-                region_slug = self._slug(region)
-                prov_suffix = "primary" if index == 0 else f"stop-{index + 1}"
-                stops.append(
-                    {
-                        "destination_id": _unique_stop_id(f"dest-city-{region_slug}"),
-                        "place_kind": "city",
-                        "name": region,
-                        "geo": self._geo_payload(region),
-                        "provenance_id": f"{provenance_base}:destination:{prov_suffix}",
-                        "provenance_summary": (
-                            "Primary destination context derived from persisted trip records."
-                            if index == 0
-                            else "Destination stop derived from persisted trip records."
-                        ),
-                    }
-                )
-            return stops
-
-        primary_region = self.primary_regions[0]
-        primary_slug = self._slug(primary_region)
-        destination_geo = self._geo_payload(primary_region)
-        return [
-            {
-                "destination_id": f"dest-gateway-{primary_slug}",
-                "place_kind": "site",
-                "name": f"{primary_region} gateway",
-                "geo": dict(destination_geo),
-                "provenance_id": f"{provenance_base}:destination:gateway",
-                "provenance_summary": "Gateway context derived from persisted trip region inputs.",
-            },
-            {
-                "destination_id": f"dest-city-{primary_slug}",
-                "place_kind": "city",
-                "name": primary_region,
-                "geo": destination_geo,
-                "provenance_id": f"{provenance_base}:destination:primary",
-                "provenance_summary": "Primary destination context derived from persisted trip records.",
-            },
-        ]
+        for index, region in enumerate(self.primary_regions):
+            region_slug = self._slug(region)
+            prov_suffix = "primary" if index == 0 else f"stop-{index + 1}"
+            stops.append(
+                {
+                    "destination_id": _unique_stop_id(f"dest-city-{region_slug}"),
+                    "place_kind": "city",
+                    "name": region,
+                    "geo": self._geo_payload(region),
+                    "provenance_id": f"{provenance_base}:destination:{prov_suffix}",
+                    "provenance_summary": (
+                        "Primary destination context derived from persisted trip records."
+                        if index == 0
+                        else "Destination stop derived from persisted trip records."
+                    ),
+                }
+            )
+        return stops
 
     def _measured_transport_segments(
         self,

@@ -6,16 +6,12 @@ from typing import Any
 
 
 def _humanize_route_stop(stop: str) -> str:
-    return (
-        stop.replace("dest-origin-", "")
-        .replace("dest-city-", "")
-        .replace("dest-", "")
-        .replace("city-", "")
-        .replace("_", " ")
-        .replace("-", " ")
-        .strip()
-        .title()
-    )
+    cleaned = stop
+    for prefix in ("dest-origin-", "dest-city-", "dest-", "city-"):
+        if cleaned.startswith(prefix):
+            cleaned = cleaned.removeprefix(prefix)
+            break
+    return cleaned.replace("_", " ").replace("-", " ").strip().title()
 
 
 def _map_coordinate_for_route_index(index: int, route_length: int) -> dict[str, float]:
@@ -45,7 +41,7 @@ def _resolve_map_stops(
     clean_sequence = [stop for stop in route_sequence if stop]
     clean_stops = [stop for stop in (route_stops or []) if stop]
     if clean_stops and len(clean_stops) == len(clean_sequence):
-        starts_at_origin = clean_sequence[0].startswith("dest-origin-")
+        starts_at_origin = not clean_sequence[0].startswith("dest-city-")
         return list(zip(clean_sequence, clean_stops, strict=True)), starts_at_origin
     if clean_stops:
         resolved = [

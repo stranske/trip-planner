@@ -305,30 +305,48 @@ function stopTokens(value: string): string[] {
   return value.toLocaleLowerCase().split(/[^a-z0-9]+/g).filter(Boolean);
 }
 
+function parseInternalStop(stop: string): {
+  leadingRoles: string[];
+  locationTokens: string[];
+} {
+  const tokens = stopTokens(stop);
+  let cursor = 0;
+  if (cursor < tokens.length && INTERNAL_STOP_PREFIXES.has(tokens[cursor])) {
+    cursor += 1;
+  }
+  const leadingRoles: string[] = [];
+  while (cursor < tokens.length - 1 && INTERNAL_STOP_ROLES.has(tokens[cursor])) {
+    leadingRoles.push(tokens[cursor]);
+    cursor += 1;
+  }
+  return {
+    leadingRoles,
+    locationTokens: tokens.slice(cursor),
+  };
+}
+
 function placeLabelMatchesStop(label: string, stop: string | undefined): boolean {
   if (!stop) {
     return false;
   }
   const labelTokens = stopTokens(label);
-  const locationTokens = stopTokens(stop).filter(
-    (token) => !INTERNAL_STOP_PREFIXES.has(token) && !INTERNAL_STOP_ROLES.has(token)
-  );
+  const { locationTokens } = parseInternalStop(stop);
   return labelTokens.length > 0 && labelTokens.every((token) => locationTokens.includes(token));
 }
 
 function readableInternalStop(stop: string, destinationLabels: string[]): string {
+  const { leadingRoles, locationTokens } = parseInternalStop(stop);
   const matchingDestination = destinationLabels.find((label) => placeLabelMatchesStop(label, stop));
-  const role = stopTokens(stop).find((token) => INTERNAL_STOP_ROLES.has(token));
+  const visibleRole =
+    leadingRoles.find((role) => role !== "city" && role !== "origin") ??
+    locationTokens.find(
+      (token) => INTERNAL_STOP_ROLES.has(token) && token !== "city" && token !== "origin"
+    );
   if (matchingDestination) {
-    return role && role !== "city" && role !== "origin"
-      ? `${matchingDestination} ${role}`
-      : matchingDestination;
+    return visibleRole ? `${matchingDestination} ${visibleRole}` : matchingDestination;
   }
-  const readableTokens = stopTokens(stop).filter(
-    (token) =>
-      !INTERNAL_STOP_PREFIXES.has(token) && token !== "city" && token !== "origin"
-  );
-  return titleCaseStop(readableTokens.join("-"));
+  const visibleLeadingRoles = leadingRoles.filter((role) => role !== "city" && role !== "origin");
+  return titleCaseStop([...visibleLeadingRoles, ...locationTokens].join("-"));
 }
 
 function timelineStopLabels(

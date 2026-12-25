@@ -1549,6 +1549,67 @@ describe("WorkspacePage", () => {
     ).toEqual(["Denver", "Seattle"]);
   });
 
+  it("preserves trailing city words when route_stops is absent", async () => {
+    const [first] = workspacePayload.route_comparison.scenarios;
+    const cityWordRouteSequence = ["mexico-city", "dest-city-salt-lake-city"];
+    const cityWordScenario = {
+      ...first,
+      title: "Mexico City → Salt Lake City",
+      route_sequence: cityWordRouteSequence,
+      route_stops: undefined,
+      route_summary: "Mexico City → Salt Lake City",
+      map_view: undefined,
+    };
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        scenario_search: {
+          ...workspacePayload.scenario_search,
+          scenarios: [
+            {
+              ...workspacePayload.scenario_search.scenarios[0],
+              scenario_id: cityWordScenario.scenario_id,
+              title: cityWordScenario.title,
+              scenario_summary: {
+                ...workspacePayload.scenario_search.scenarios[0].scenario_summary,
+                route_sequence: cityWordRouteSequence,
+              },
+            },
+          ],
+        },
+        route_comparison: {
+          ...workspacePayload.route_comparison,
+          lead_scenario_id: cityWordScenario.scenario_id,
+          scenarios: [cityWordScenario],
+        },
+        runtime_scenario_comparison: {
+          ...workspacePayload.runtime_scenario_comparison,
+          lead_scenario_id: cityWordScenario.scenario_id,
+          scenarios: [cityWordScenario],
+        },
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+    await selectWorkspaceTab("Map");
+
+    const user = userEvent.setup();
+    await user.click(screen.getByRole("button", { name: "Segment" }));
+    const segmentSelector = screen.getByLabelText("Local segment selector");
+    expect(
+      within(segmentSelector).getByRole("button", { name: /Mexico City to Salt Lake City/i })
+    ).toBeInTheDocument();
+
+    const timeline = screen.getByRole("list", { name: "Trip timeline sequence" });
+    const items = within(timeline).getAllByRole("listitem");
+    expect(items.map((item) => within(item).getByRole("heading").textContent)).toEqual([
+      "Mexico City",
+      "Salt Lake City",
+    ]);
+  });
+
   it("runs a flight search on request and shows what it found, with no fare", async () => {
     vi.mocked(searchTripFlights).mockResolvedValue({
       status: "test_mode",

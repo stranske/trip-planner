@@ -81,6 +81,12 @@ def test_covered_destination_keeps_its_measured_route(client: TestClient) -> Non
     (from_seattle,) = seattle["runtime_scenario_comparison"]["scenarios"]
     (from_boston,) = boston["runtime_scenario_comparison"]["scenarios"]
     assert from_seattle["metrics"]["travel_minutes"] != from_boston["metrics"]["travel_minutes"]
+    # Single-destination trips keep their gateway + destination stop identities and origin label.
+    assert from_seattle["route_sequence"] == ["dest-gateway-chicago-il", "dest-city-chicago-il"]
+    assert from_seattle["route_stops"] == ["Seattle", "Chicago, IL"]
+    assert from_seattle["map_view"]["place_markers"][0]["description"] == (
+        "Where the journey starts."
+    )
 
 
 def test_an_unmeasured_connection_count_is_not_reported_as_zero(client: TestClient) -> None:
