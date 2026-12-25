@@ -1016,6 +1016,37 @@ describe("WorkspacePage", () => {
     expect(osakaCard).toHaveClass("scenario-card-active");
   });
 
+  it("disables Use this idea while the active saved idea is saving", async () => {
+    let resolveSwitch!: (workspace: WorkspaceData) => void;
+    const switchPromise = new Promise<WorkspaceData>((resolve) => {
+      resolveSwitch = resolve;
+    });
+    mockedSetWorkspaceActiveSavedScenario.mockReturnValue(switchPromise);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    const useButton = await screen.findByRole("button", { name: "Use this idea" });
+    await user.click(useButton);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    });
+    resolveSwitch({
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        current_saved_scenario_id: "saved-scenario:osaka-fallback",
+      },
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Saving…" })).not.toBeInTheDocument();
+    });
+  });
+
   it("shows an error when switching the active saved idea fails", async () => {
     mockedSetWorkspaceActiveSavedScenario.mockRejectedValueOnce(
       new Error("That saved idea is not available for this trip.")
