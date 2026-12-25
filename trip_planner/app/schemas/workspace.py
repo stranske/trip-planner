@@ -418,6 +418,10 @@ class PlanningModeUpdateRequest(BaseModel):
     planning_mode: str = Field(min_length=1, max_length=32)
 
 
+class ActiveSavedScenarioUpdateRequest(BaseModel):
+    saved_scenario_id: str = Field(min_length=1, max_length=96)
+
+
 class PlanningLedgerEntryCreateRequest(BaseModel):
     item_type: Literal[
         "option_considered",

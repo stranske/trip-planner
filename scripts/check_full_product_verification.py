@@ -2584,6 +2584,188 @@ def _probe_packet(client: TestClient, evidence: dict[str, Any]) -> str:
     return "PARTIAL" if workspace.get("proposal_state") else "BROKEN"
 
 
+@contextmanager
+def _offline_tpp_proposal_submit() -> Iterator[None]:
+    """Let contract probes call POST proposal/submit without a live TPP process."""
+
+    from trip_planner.integrations.tpp.client import HTTPTPPIntegrationClient
+    from trip_planner.integrations.tpp.contracts import TPPResponseEnvelope
+
+    tpp_keys = ("TPP_BASE_URL", "TPP_ACCESS_TOKEN", "TPP_ORGANIZATION_ID", "TPP_OIDC_PROVIDER")
+    previous = {key: os.environ.get(key) for key in tpp_keys}
+    os.environ.setdefault("TPP_BASE_URL", "http://tpp.invalid")
+    os.environ.setdefault("TPP_ACCESS_TOKEN", "test-token-long-enough")
+    os.environ.setdefault("TPP_ORGANIZATION_ID", DEFAULT_TPP_ORGANIZATION_ID)
+    os.environ.setdefault("TPP_OIDC_PROVIDER", "okta")
+    template = copy.deepcopy(_fixture("proposal_submit_deferred.json")["response"])
+
+    def submit_stub(_self: HTTPTPPIntegrationClient, request: Any) -> TPPResponseEnvelope:
+        response = copy.deepcopy(template)
+        response["request_id"] = request.request_id
+        response["correlation_id"] = request.correlation_id.to_dict()
+        return TPPResponseEnvelope.from_dict(response)
+
+    with patch.object(HTTPTPPIntegrationClient, "submit_proposal", submit_stub):
+        try:
+            yield
+        finally:
+            for key, value in previous.items():
+                if value is None:
+                    os.environ.pop(key, None)
+                else:
+                    os.environ[key] = value
+
+
+def _seed_probe_saved_ideas(
+    client: TestClient,
+    evidence: dict[str, Any],
+    *,
+    trip_id: str,
+    workspace: dict[str, Any],
+) -> tuple[str, str] | None:
+    scenario_rows = list(
+        (workspace.get("runtime_scenario_comparison") or {}).get("scenarios") or []
+    )
+    if not scenario_rows:
+        return None
+    saved_scenarios = workspace.get("saved_scenarios") or []
+    if not saved_scenarios:
+        return None
+    base_refs = dict(saved_scenarios[0]["versions"][0]["snapshot_refs"])
+    policy_state = workspace.get("policy_state") or {}
+    policy_state_id = policy_state.get("policy_state_id")
+    if policy_state_id:
+        base_refs["policy_state_id"] = policy_state_id
+
+    def create_saved(*, title: str, label: str, itinerary_scenario_id: str) -> str:
+        refs = dict(base_refs)
+        refs["itinerary_scenario_id"] = itinerary_scenario_id
+        payload = _observe(
+            client,
+            evidence,
+            "POST",
+            f"/api/trips/{trip_id}/saved-scenarios",
+            json={"title": title, "label": label, "snapshot_refs": refs},
+        )
+        return str(payload["saved_scenario"]["saved_scenario_id"])
+
+    first_itinerary = str(scenario_rows[0]["scenario_id"])
+    second_itinerary = str(
+        scenario_rows[1]["scenario_id"]
+        if len(scenario_rows) > 1
+        else scenario_rows[0]["scenario_id"]
+    )
+    first_id = create_saved(
+        title="Contract baseline route",
+        label="compliant_first",
+        itinerary_scenario_id=first_itinerary,
+    )
+    second_id = create_saved(
+        title="Contract alternate route",
+        label="compliant_first",
+        itinerary_scenario_id=second_itinerary,
+    )
+    _observe(
+        client,
+        evidence,
+        "PUT",
+        f"/api/workspace/{trip_id}/active-saved-scenario",
+        json={"saved_scenario_id": first_id},
+    )
+    return first_id, second_id
+
+
+def _probe_active_saved_scenario(client: TestClient, evidence: dict[str, Any]) -> str:
+    with _offline_tpp_proposal_submit():
+        trip_id = _create_trip(
+            client,
+            mode="business",
+            title="Contract active saved idea",
+            region="Chicago",
+        )
+        _import_probe_policy(client, evidence, trip_id)
+        _observe(
+            client,
+            evidence,
+            "PUT",
+            f"/api/workspace/{trip_id}/prices",
+            json={"component": "transport", "amount": 620.0, "currency": "USD"},
+        )
+        workspace = _observe(client, evidence, "GET", f"/api/workspace/{trip_id}?debug=true")
+        saved_scenarios = workspace.get("saved_scenarios") or []
+        evidence["saved_scenario_count"] = len(saved_scenarios)
+        if len(saved_scenarios) < 2:
+            return "PARTIAL"
+        seeded_ids = _seed_probe_saved_ideas(client, evidence, trip_id=trip_id, workspace=workspace)
+        if seeded_ids is None:
+            return "PARTIAL"
+        first_id, second_id = seeded_ids
+        workspace = _observe(client, evidence, "GET", f"/api/workspace/{trip_id}?debug=true")
+        saved_scenarios = workspace.get("saved_scenarios") or []
+        evidence["saved_scenario_count"] = len(saved_scenarios)
+        active_before = workspace["session"]["current_saved_scenario_id"]
+        switched = _observe(
+            client,
+            evidence,
+            "PUT",
+            f"/api/workspace/{trip_id}/active-saved-scenario",
+            json={"saved_scenario_id": second_id},
+        )
+        active_after = switched["session"]["current_saved_scenario_id"]
+        submitted_second = _observe(
+            client,
+            evidence,
+            "POST",
+            f"/api/workspace/{trip_id}/proposal/submit",
+            json={},
+        )
+        source_second = (
+            dict(dict(submitted_second.get("proposal_state") or {}).get("proposal") or {}).get(
+                "source_version"
+            )
+            or {}
+        )
+        proposal_second_id = source_second.get("saved_scenario_id")
+        restored = _observe(
+            client,
+            evidence,
+            "PUT",
+            f"/api/workspace/{trip_id}/active-saved-scenario",
+            json={"saved_scenario_id": first_id},
+        )
+        restored_id = restored["session"]["current_saved_scenario_id"]
+        submitted_first = _observe(
+            client,
+            evidence,
+            "POST",
+            f"/api/workspace/{trip_id}/proposal/submit",
+            json={},
+        )
+        source_first = (
+            dict(dict(submitted_first.get("proposal_state") or {}).get("proposal") or {}).get(
+                "source_version"
+            )
+            or {}
+        )
+        proposal_first_id = source_first.get("saved_scenario_id")
+        evidence["active_saved_scenario"] = {
+            "before": active_before,
+            "after": active_after,
+            "first_id": first_id,
+            "second_id": second_id,
+            "proposal_after_second": proposal_second_id,
+            "proposal_after_restore": proposal_first_id,
+        }
+        return (
+            "WORKS"
+            if active_after == second_id
+            and restored_id == first_id
+            and proposal_second_id == second_id
+            and proposal_first_id == first_id
+            else "BROKEN"
+        )
+
+
 def run_contract_report() -> list[dict[str, Any]]:
     rows = []
     probes = (
@@ -2594,6 +2776,7 @@ def run_contract_report() -> list[dict[str, Any]]:
         _probe_policy,
         _probe_proposal,
         _probe_packet,
+        _probe_active_saved_scenario,
     )
     with (
         tempfile.TemporaryDirectory(prefix="trip-planner-contract.") as tmpdir,

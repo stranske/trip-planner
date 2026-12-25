@@ -19,6 +19,7 @@ import {
   reoptimizeWorkspaceProposal,
   saveWorkspaceBudget,
   setNotebookFocus,
+  setWorkspaceActiveSavedScenario,
   submitPlannerTurn,
   submitPlannerOptionFeedback,
   submitRouteOptionAction,
@@ -52,6 +53,7 @@ vi.mock("../api/workspace", async () => {
     submitPlannerTurn: vi.fn(),
     updateWorkspacePlanningMode: vi.fn(),
     saveWorkspaceBudget: vi.fn(),
+    setWorkspaceActiveSavedScenario: vi.fn(),
     recordWorkspaceSpendEvent: vi.fn(),
     refreshWorkspaceProposalStatus: vi.fn(),
     reoptimizeWorkspaceProposal: vi.fn(),
@@ -84,6 +86,7 @@ const mockedSubmitRouteOptionAction = vi.mocked(submitRouteOptionAction);
 const mockedSubmitPlannerTurn = vi.mocked(submitPlannerTurn);
 const mockedUpdateWorkspacePlanningMode = vi.mocked(updateWorkspacePlanningMode);
 const mockedSaveWorkspaceBudget = vi.mocked(saveWorkspaceBudget);
+const mockedSetWorkspaceActiveSavedScenario = vi.mocked(setWorkspaceActiveSavedScenario);
 const mockedRecordWorkspaceSpendEvent = vi.mocked(recordWorkspaceSpendEvent);
 const mockedRefreshWorkspaceProposalStatus = vi.mocked(refreshWorkspaceProposalStatus);
 const mockedReoptimizeWorkspaceProposal = vi.mocked(reoptimizeWorkspaceProposal);
@@ -979,6 +982,369 @@ describe("WorkspacePage", () => {
     mockedUpdateNotebookItem.mockReset();
     mockedDeleteNotebookItem.mockReset();
     mockedSetNotebookFocus.mockReset();
+    mockedSetWorkspaceActiveSavedScenario.mockReset();
+  });
+
+  it("switches the active saved idea", async () => {
+    const switchedWorkspace = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        current_saved_scenario_id: "saved-scenario:osaka-fallback",
+      },
+    };
+    mockedSetWorkspaceActiveSavedScenario.mockResolvedValue(switchedWorkspace);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    await userEvent.setup().click(screen.getByText("Planning details"));
+    await userEvent.setup().click(
+      await screen.findByRole("button", { name: "Use this idea" })
+    );
+    await waitFor(() => {
+      expect(mockedSetWorkspaceActiveSavedScenario).toHaveBeenCalledWith(
+        "trip-leisure-kyoto-draft",
+        "saved-scenario:osaka-fallback"
+      );
+    });
+    const osakaCard = screen
+      .getByRole("heading", { name: "Osaka rainy-day fallback" })
+      .closest("article");
+    expect(osakaCard).toHaveClass("scenario-card-active");
+  });
+
+  it("disables Use this idea while the active saved idea is saving", async () => {
+    let resolveSwitch!: (workspace: WorkspaceData) => void;
+    const switchPromise = new Promise<WorkspaceData>((resolve) => {
+      resolveSwitch = resolve;
+    });
+    mockedSetWorkspaceActiveSavedScenario.mockReturnValue(switchPromise);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    const useButton = await screen.findByRole("button", { name: "Use this idea" });
+    await user.click(useButton);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    });
+    resolveSwitch({
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        current_saved_scenario_id: "saved-scenario:osaka-fallback",
+      },
+    });
+    await waitFor(() => {
+      expect(screen.queryByRole("button", { name: "Saving…" })).not.toBeInTheDocument();
+    });
+  });
+
+  it("shows an error when switching the active saved idea fails", async () => {
+    mockedSetWorkspaceActiveSavedScenario.mockRejectedValueOnce(
+      new Error("That saved idea is not available for this trip.")
+    );
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    await user.click(await screen.findByRole("button", { name: "Use this idea" }));
+    expect(
+      await screen.findByText("That saved idea is not available for this trip.")
+    ).toBeInTheDocument();
+    const osakaCard = screen
+      .getByRole("heading", { name: "Osaka rainy-day fallback" })
+      .closest("article");
+    expect(osakaCard).not.toHaveClass("scenario-card-active");
+  });
+
+  const thirdSavedScenario = {
+    saved_scenario_id: "saved-scenario:nara-alt",
+    current_version_id: "saved-scenario:nara-alt-v1",
+    versions: [
+      {
+        version_id: "saved-scenario:nara-alt-v1",
+        title: "Nara day-trip variant",
+        label: "alternate",
+        summary: "A lighter cultural day-trip variant retained for comparison.",
+        snapshot_refs: {
+          itinerary_scenario_id: "scenario:trip-leisure-kyoto-draft:3",
+        },
+      },
+    ],
+  };
+
+  function workspaceWithThirdSavedIdea() {
+    return {
+      ...workspacePayload,
+      saved_scenarios: [...workspacePayload.saved_scenarios, thirdSavedScenario],
+    };
+  }
+
+  it("submits the proposal using the itinerary scenario for the active saved idea", async () => {
+    const businessWorkspace = {
+      ...workspacePayload,
+      trip_record: {
+        ...workspacePayload.trip_record,
+        trip: { ...workspacePayload.trip_record.trip, mode: "business" },
+      },
+      proposal_state: null,
+    };
+    const switchedWorkspace = {
+      ...businessWorkspace,
+      session: {
+        ...businessWorkspace.session,
+        current_saved_scenario_id: "saved-scenario:osaka-fallback",
+      },
+    };
+    mockedSetWorkspaceActiveSavedScenario.mockResolvedValue(switchedWorkspace);
+    mockedSubmitTripForApproval.mockResolvedValue(workspacePayload.proposal_state);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(businessWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    await user.click(await screen.findByRole("button", { name: "Use this idea" }));
+    await waitFor(() => {
+      expect(mockedSetWorkspaceActiveSavedScenario).toHaveBeenCalled();
+    });
+    await selectWorkspaceTab("Policy");
+    await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
+    await waitFor(() => {
+      expect(mockedSubmitTripForApproval).toHaveBeenCalledWith(
+        expect.objectContaining({
+          session: expect.objectContaining({
+            current_saved_scenario_id: "saved-scenario:osaka-fallback",
+          }),
+        }),
+        "scenario:trip-leisure-kyoto-draft:2"
+      );
+    });
+  });
+
+  it("ignores a slower active-saved switch when a newer choice already succeeded", async () => {
+    let resolveOsaka!: (workspace: WorkspaceData) => void;
+    const osakaPromise = new Promise<WorkspaceData>((resolve) => {
+      resolveOsaka = resolve;
+    });
+    let resolveNara!: (workspace: WorkspaceData) => void;
+    const naraPromise = new Promise<WorkspaceData>((resolve) => {
+      resolveNara = resolve;
+    });
+    mockedSetWorkspaceActiveSavedScenario
+      .mockReturnValueOnce(osakaPromise)
+      .mockReturnValueOnce(naraPromise);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspaceWithThirdSavedIdea()),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    const useButtons = await screen.findAllByRole("button", { name: "Use this idea" });
+    await user.click(useButtons[0]);
+    await user.click(useButtons[1]);
+    resolveNara({
+      ...workspaceWithThirdSavedIdea(),
+      session: {
+        ...workspaceWithThirdSavedIdea().session,
+        current_saved_scenario_id: "saved-scenario:nara-alt",
+      },
+    });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("heading", { name: "Nara day-trip variant" })
+          .closest("article")
+      ).toHaveClass("scenario-card-active");
+    });
+    resolveOsaka({
+      ...workspaceWithThirdSavedIdea(),
+      session: {
+        ...workspaceWithThirdSavedIdea().session,
+        current_saved_scenario_id: "saved-scenario:osaka-fallback",
+      },
+    });
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("heading", { name: "Nara day-trip variant" })
+          .closest("article")
+      ).toHaveClass("scenario-card-active");
+    });
+    expect(
+      screen
+        .getByRole("heading", { name: "Osaka rainy-day fallback" })
+        .closest("article")
+    ).not.toHaveClass("scenario-card-active");
+  });
+
+  it("shows an active-saved error only on the card that failed when multiple exist", async () => {
+    mockedSetWorkspaceActiveSavedScenario.mockImplementation((_, savedScenarioId) => {
+      if (savedScenarioId === "saved-scenario:osaka-fallback") {
+        return Promise.reject(new Error("Could not switch to Osaka."));
+      }
+      return Promise.resolve({
+        ...workspaceWithThirdSavedIdea(),
+        session: {
+          ...workspaceWithThirdSavedIdea().session,
+          current_saved_scenario_id: savedScenarioId,
+        },
+      });
+    });
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspaceWithThirdSavedIdea()),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    const useButtons = await screen.findAllByRole("button", { name: "Use this idea" });
+    await user.click(useButtons[0]);
+    expect(await screen.findByText("Could not switch to Osaka.")).toBeInTheDocument();
+    const osakaCard = screen
+      .getByRole("heading", { name: "Osaka rainy-day fallback" })
+      .closest("article");
+    const naraCard = screen.getByRole("heading", { name: "Nara day-trip variant" }).closest("article");
+    expect(osakaCard?.querySelector(".form-error")).toHaveTextContent("Could not switch to Osaka.");
+    expect(naraCard?.querySelector(".form-error")).toBeNull();
+  });
+
+  it("keeps the chosen saved idea when a slower planner-session fetch resolves afterward", async () => {
+    const plannerSession = deferred<PlannerSessionResponse>();
+    mockedFetchPlannerSession.mockReturnValue(plannerSession.promise);
+    mockedSetWorkspaceActiveSavedScenario.mockResolvedValue({
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        current_saved_scenario_id: "saved-scenario:osaka-fallback",
+      },
+    });
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    await user.click(await screen.findByRole("button", { name: "Use this idea" }));
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Osaka rainy-day fallback" }).closest("article")
+      ).toHaveClass("scenario-card-active");
+    });
+
+    await act(async () => {
+      // The fetch started before the switch, so its session still names the old idea.
+      plannerSession.resolve(plannerSessionPayload);
+    });
+
+    expect(
+      await screen.findByText(
+        "Compare the Kyoto baseline against the Osaka fallback before locking the plan."
+      )
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Osaka rainy-day fallback" }).closest("article")
+    ).toHaveClass("scenario-card-active");
+    expect(
+      screen
+        .getByRole("heading", { name: "Kyoto spring preferred refinement" })
+        .closest("article")
+    ).not.toHaveClass("scenario-card-active");
+  });
+
+  it("keeps a notebook item created while Use this idea is in flight", async () => {
+    const notebookWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      planning_notebook: {
+        items: [],
+        summary: {
+          total_count: 0,
+          active_count: 0,
+          completed_count: 0,
+          active_items: [],
+          completed_items: [],
+          by_category: {},
+        },
+        focus: { category: null, notebook_item_id: null },
+      },
+    };
+    const newItem = {
+      notebook_item_id: "nb-item:during-switch",
+      trip_id: "trip-leisure-kyoto-draft",
+      session_state_id: "session-state:kyoto-spring",
+      title: "Pack a rain jacket for Osaka",
+      note: "",
+      category: "other" as const,
+      status: "active" as const,
+      priority: "normal" as const,
+      source: "user" as const,
+      linked_ledger_entry_id: null,
+      source_message_ids: [],
+      tags: [],
+      metadata: {},
+      completed_at: null,
+      created_at: "2026-04-12T08:00:00Z",
+      updated_at: "2026-04-12T08:00:00Z",
+    };
+    const switchRequest = deferred<WorkspaceData>();
+    mockedSetWorkspaceActiveSavedScenario.mockReturnValue(switchRequest.promise);
+    mockedCreateNotebookItem.mockResolvedValue(newItem);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(notebookWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+    await user.click(await screen.findByRole("button", { name: "Use this idea" }));
+    await waitFor(() => {
+      expect(mockedSetWorkspaceActiveSavedScenario).toHaveBeenCalled();
+    });
+
+    await selectWorkspaceTab("Notebook");
+    await user.type(screen.getByLabelText("Notebook item title"), newItem.title);
+    await user.click(screen.getByRole("button", { name: "Add to notebook" }));
+    expect(await screen.findByText(newItem.title)).toBeInTheDocument();
+
+    await act(async () => {
+      // The switch response was built before the item existed, so its notebook is empty.
+      switchRequest.resolve({
+        ...notebookWorkspace,
+        session: {
+          ...notebookWorkspace.session,
+          current_saved_scenario_id: "saved-scenario:osaka-fallback",
+        },
+      });
+    });
+
+    await selectWorkspaceTab("Plan");
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Osaka rainy-day fallback" }).closest("article")
+      ).toHaveClass("scenario-card-active");
+    });
+    await selectWorkspaceTab("Notebook");
+    expect(await screen.findByText(newItem.title)).toBeInTheDocument();
   });
 
   it("states the offline limit beside the planner composer (issue 1845)", async () => {

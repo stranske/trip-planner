@@ -3,6 +3,7 @@ from sqlalchemy.orm import Session
 
 from trip_planner.app.routes.errors import public_http_error
 from trip_planner.app.schemas.workspace import (
+    ActiveSavedScenarioUpdateRequest,
     PlannerDecisionAnswerRequest,
     PlannerOptionFeedbackRequest,
     PlanningLedgerEntry,
@@ -34,6 +35,9 @@ from trip_planner.app.services.workspace import (
     update_planning_ledger_entry,
     update_planning_notebook_item,
     update_workspace_planning_mode,
+)
+from trip_planner.app.services.workspace_active_saved_scenario import (
+    set_workspace_active_saved_scenario,
 )
 from trip_planner.persistence.db import get_db_session
 
@@ -97,6 +101,35 @@ def update_planning_mode(
             user=user,
             trip_id=trip_id,
             planning_mode=payload.planning_mode,
+            include_debug=False,
+        )
+    except WorkspaceTripNotFoundError as error:
+        raise public_http_error(
+            error, status_code=404, message="The requested workspace was not found."
+        ) from error
+    except ValueError as error:
+        raise public_http_error(
+            error, status_code=400, message="The workspace request was invalid."
+        ) from error
+    return WorkspaceResponse.model_validate(result)
+
+
+@router.put(
+    "/workspace/{trip_id}/active-saved-scenario",
+    response_model=WorkspaceResponse,
+)
+def update_active_saved_scenario(
+    trip_id: str,
+    payload: ActiveSavedScenarioUpdateRequest,
+    user: AuthenticatedUser = Depends(require_authenticated_user),
+    db_session: Session = Depends(get_db_session),
+) -> WorkspaceResponse:
+    try:
+        result = set_workspace_active_saved_scenario(
+            db_session,
+            user=user,
+            trip_id=trip_id,
+            saved_scenario_id=payload.saved_scenario_id,
             include_debug=False,
         )
     except WorkspaceTripNotFoundError as error:

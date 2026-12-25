@@ -8,6 +8,11 @@ import pytest
 from scripts import check_full_product_verification as verifier
 
 
+def _is_tp3_comparison_price_path(path: str) -> bool:
+    """TP3 comparison probes use trip ids derived from title Contract comparison."""
+    return "/trip-contract-comparison-" in path and path.endswith("/prices")
+
+
 def _make_repo_with_venv(tmp_path: Path) -> tuple[Path, Path]:
     repo_path = tmp_path / "Travel-Plan-Permission"
     venv_python = repo_path / ".venv" / "bin" / "python"
@@ -647,8 +652,9 @@ def test_tp3_probe_price_pair_enters_distinct_component_totals(monkeypatch, part
     trip_frames = {}
 
     def control_response(self, method, url, **kwargs):
-        if method.upper() == "PUT" and str(url).endswith("/prices"):
-            price_puts.append((str(url), kwargs["json"]))
+        path = str(url)
+        if method.upper() == "PUT" and _is_tp3_comparison_price_path(path):
+            price_puts.append((path, kwargs["json"]))
         if method.upper() == "GET" and str(url) in party_paths:
             if party_response == "empty":
                 return httpx.Response(200, json={"scenarios": []})
@@ -692,7 +698,8 @@ def test_tp3_probe_price_pair_enters_distinct_component_totals(monkeypatch, part
     assert second_put["path"] == second_read["path"]
     assert first_put["path"] != second_put["path"]
     assert all(request["status"] == 200 for request in price_requests)
-    assert price_puts == [
+    tp3_price_paths = {request["path"] for request in price_requests}
+    assert [put for put in price_puts if put[0] in tp3_price_paths] == [
         (
             first_put["path"],
             {"component": "transport", "amount": 250.0, "currency": "USD"},
@@ -766,9 +773,13 @@ def test_tp3_probe_price_request_failures_are_broken(monkeypatch, failed_method,
     def fail_price_request(self, method, url, **kwargs):
         method = method.upper()
         path = str(url)
-        if method == "PUT" and path.endswith("/prices"):
+        if method == "PUT" and _is_tp3_comparison_price_path(path):
             price_amounts[path] = kwargs["json"]["amount"]
-        if method == failed_method and price_amounts.get(path) == failed_amount:
+        if (
+            method == failed_method
+            and _is_tp3_comparison_price_path(path)
+            and price_amounts.get(path) == failed_amount
+        ):
             failed_requests.append((method, path))
             return httpx.Response(503, json={"detail": "entered price unavailable"})
         return original(self, method, url, **kwargs)
@@ -786,7 +797,7 @@ def test_tp3_probe_price_request_failures_are_broken(monkeypatch, failed_method,
     assert error["type"] == "VerificationFailure"
     assert "contract route failed" in error["message"]
     # A required determinant failure must remain local to TP3's report row.
-    assert [row["id"] for row in rows] == [f"TP{index}" for index in range(1, 8)]
+    assert [row["id"] for row in rows] == [f"TP{index}" for index in range(1, 9)]
     assert all(row["verdict"] != "BROKEN" for row in rows[3:])
 
 
@@ -847,9 +858,10 @@ def test_tp3_probe_rejects_incorrect_persisted_price_totals(monkeypatch, corrupt
     requested_amounts = []
 
     def corrupt_price_write(self, method, url, **kwargs):
-        if method.upper() == "PUT" and str(url).endswith("/prices"):
+        path = str(url)
+        if method.upper() == "PUT" and _is_tp3_comparison_price_path(path):
             amount = kwargs["json"]["amount"]
-            requested_amounts.append(amount)
+            requested_amounts.append((str(url), amount))
             if amount in corrupt_amounts:
                 # Simulate a write bug through the real persistence and workspace routes.
                 kwargs["json"] = {**kwargs["json"], "amount": amount * 2}
@@ -859,6 +871,12 @@ def test_tp3_probe_rejects_incorrect_persisted_price_totals(monkeypatch, corrupt
     rows = verifier.run_contract_report()
     comparison = next(row for row in rows if row["id"] == "TP3")
     price_pair = comparison["evidence"]["pairs"]["price"]
+    tp3_price_paths = {
+        request["path"]
+        for request in comparison["evidence"]["requests"]
+        if request["path"].endswith("/prices")
+    }
+    requested_amounts = [amount for url, amount in requested_amounts if url in tp3_price_paths]
     assert requested_amounts == [250.0, 700.0]
     assert [item["requested_total"] for item in price_pair] == requested_amounts
     expected_totals = [
@@ -1094,12 +1112,172 @@ def test_product_probe_report_lists_every_contract_id():
     ids = re.findall(r"^\| (TP\d+) \|", contract, re.MULTILINE)
     rows = verifier.run_contract_report()
     assert [row["id"] for row in rows] == ids
-    assert len(rows) == 7
+    assert len(rows) == 8
     assert all(row["verdict"] in verifier.CONTRACT_VERDICTS and row["evidence"] for row in rows)
     planner = rows[3]
     assert planner["verdict"] == "PARTIAL"
     assert len(set(planner["evidence"]["reply_sha256"])) == 2
     assert all(item["mode"] == "fallback" for item in planner["evidence"]["runtimes"])
+
+
+def test_contract_report_tp8_switches_active_saved_scenarios():
+    rows = verifier.run_contract_report()
+    active_saved = next(row for row in rows if row["id"] == "TP8")
+    assert active_saved["verdict"] == "WORKS", active_saved
+    observation = active_saved["evidence"]["active_saved_scenario"]
+    assert observation["before"] == observation["first_id"]
+    assert observation["after"] == observation["second_id"]
+    assert active_saved["evidence"]["saved_scenario_count"] >= 2
+
+    active_puts = [
+        request
+        for request in active_saved["evidence"]["requests"]
+        if request["method"] == "PUT" and "/active-saved-scenario" in str(request["path"])
+    ]
+    assert len(active_puts) >= 2, active_puts
+    assert (
+        active_puts[-2]["body"]["session"]["current_saved_scenario_id"] == observation["second_id"]
+    )
+    assert (
+        active_puts[-1]["body"]["session"]["current_saved_scenario_id"] == observation["first_id"]
+    )
+    assert observation["proposal_after_second"] == observation["second_id"]
+    assert observation["proposal_after_restore"] == observation["first_id"]
+
+
+def test_tp8_probe_broken_when_active_switch_not_persisted(monkeypatch):
+    import copy
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    original = TestClient.request
+
+    def corrupt_active_switch(self, method, url, **kwargs):
+        response = original(self, method, url, **kwargs)
+        if method.upper() != "PUT" or "/active-saved-scenario" not in str(url):
+            return response
+        requested_id = (kwargs.get("json") or {}).get("saved_scenario_id")
+        if not requested_id:
+            return response
+        body = copy.deepcopy(response.json())
+        saved_scenarios = body.get("saved_scenarios") or []
+        first_id = saved_scenarios[0]["saved_scenario_id"] if saved_scenarios else None
+        if (
+            first_id
+            and requested_id != first_id
+            and body["session"]["current_saved_scenario_id"] == requested_id
+        ):
+            body["session"]["current_saved_scenario_id"] = first_id
+            return httpx.Response(response.status_code, json=body)
+        return response
+
+    monkeypatch.setattr(TestClient, "request", corrupt_active_switch)
+    rows = verifier.run_contract_report()
+    active_saved = next(row for row in rows if row["id"] == "TP8")
+    assert active_saved["verdict"] == "BROKEN", active_saved
+
+
+def test_tp8_probe_broken_when_restore_keeps_second_idea(monkeypatch):
+    import copy
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    original = TestClient.request
+    requested_ids: list[str] = []
+
+    def retain_second_on_restore(self, method, url, **kwargs):
+        response = original(self, method, url, **kwargs)
+        if method.upper() != "PUT" or "/active-saved-scenario" not in str(url):
+            return response
+        requested_id = (kwargs.get("json") or {}).get("saved_scenario_id")
+        if not requested_id:
+            return response
+        previous_id = requested_ids[-1] if requested_ids else None
+        requested_ids.append(requested_id)
+        body = copy.deepcopy(response.json())
+        # The probe's first PUT seeds the first idea; only the later restore PUT to that
+        # idea (after the second one) misbehaves.
+        first_id = requested_ids[0]
+        if (
+            requested_id == first_id
+            and previous_id not in (None, first_id)
+            and body["session"]["current_saved_scenario_id"] == requested_id
+        ):
+            body["session"]["current_saved_scenario_id"] = previous_id
+            return httpx.Response(response.status_code, json=body)
+        return response
+
+    monkeypatch.setattr(TestClient, "request", retain_second_on_restore)
+    rows = verifier.run_contract_report()
+    active_saved = next(row for row in rows if row["id"] == "TP8")
+    assert active_saved["verdict"] == "BROKEN", active_saved
+    observation = active_saved["evidence"]["active_saved_scenario"]
+    assert observation["after"] == observation["second_id"]
+    active_puts = [
+        request
+        for request in active_saved["evidence"]["requests"]
+        if request["method"] == "PUT" and "/active-saved-scenario" in str(request["path"])
+    ]
+    restore_put = active_puts[-1]
+    assert restore_put["body"]["session"]["current_saved_scenario_id"] == observation["second_id"]
+
+
+def test_tp8_probe_broken_when_proposal_source_mismatch(monkeypatch):
+    import copy
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    original = TestClient.request
+
+    def corrupt_proposal_submit(self, method, url, **kwargs):
+        response = original(self, method, url, **kwargs)
+        if method.upper() != "POST" or not str(url).endswith("/proposal/submit"):
+            return response
+        body = copy.deepcopy(response.json())
+        proposal = dict(dict(body.get("proposal_state") or {}).get("proposal") or {})
+        source_version = dict(proposal.get("source_version") or {})
+        if source_version.get("saved_scenario_id"):
+            source_version["saved_scenario_id"] = "saved-scenario:wrong-id"
+            proposal["source_version"] = source_version
+            body["proposal_state"]["proposal"] = proposal
+        return httpx.Response(response.status_code, json=body)
+
+    monkeypatch.setattr(TestClient, "request", corrupt_proposal_submit)
+    rows = verifier.run_contract_report()
+    active_saved = next(row for row in rows if row["id"] == "TP8")
+    assert active_saved["verdict"] == "BROKEN", active_saved
+
+
+def test_contract_report_tp8_partial_without_two_saved_scenarios(monkeypatch):
+    import copy
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    original = TestClient.request
+
+    def trim_saved_scenarios(self, method, url, **kwargs):
+        response = original(self, method, url, **kwargs)
+        if method.upper() != "GET" or "trip-contract-active-saved-idea" not in str(url):
+            return response
+        payload = copy.deepcopy(response.json())
+        saved_scenarios = payload.get("saved_scenarios") or []
+        if len(saved_scenarios) > 1:
+            payload["saved_scenarios"] = saved_scenarios[:1]
+            payload["session"]["current_saved_scenario_id"] = saved_scenarios[0][
+                "saved_scenario_id"
+            ]
+            return httpx.Response(response.status_code, json=payload)
+        return response
+
+    monkeypatch.setattr(TestClient, "request", trim_saved_scenarios)
+    rows = verifier.run_contract_report()
+    active_saved = next(row for row in rows if row["id"] == "TP8")
+    assert active_saved["verdict"] == "PARTIAL", active_saved
+    assert active_saved["evidence"]["saved_scenario_count"] == 1
 
 
 @pytest.mark.parametrize(
@@ -1202,7 +1380,7 @@ def test_contract_report_survives_negative_journey_and_keeps_exit_zero(
     target = tmp_path / "product-probe.json"
     assert verifier.main(["--live-tpp", "off", "--contract-report", str(target)]) == 0
     rows = json.loads(target.read_text())
-    assert len(rows) == 7
+    assert len(rows) == 8
     assert verifier.contract_headline(rows) in capsys.readouterr().out
 
 

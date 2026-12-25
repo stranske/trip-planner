@@ -51,6 +51,7 @@ export type RouteOptionAction = {
 
 export type SessionState = {
   current_saved_scenario_id: string | null;
+  updated_at?: string;
   active_budget_plan_id: string | null;
   selected_planning_mode: PlanningMode;
   pending_decisions: Array<{
@@ -1181,6 +1182,21 @@ export async function updateWorkspacePlanningMode(
       "Content-Type": "application/json",
     },
     body: JSON.stringify({ planning_mode: planningMode }),
+  });
+}
+
+export async function setWorkspaceActiveSavedScenario(
+  tripId: string,
+  savedScenarioId: string
+): Promise<WorkspaceData> {
+  return fetchJson<WorkspaceData>({
+    path: `/api/workspace/${tripId}/active-saved-scenario`,
+    method: "PUT",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ saved_scenario_id: savedScenarioId }),
   });
 }
 
