@@ -324,6 +324,10 @@ export type RuntimeScenarioComparison = {
         id: string;
         from_marker_id: string;
         to_marker_id: string;
+        from_stop_id?: string | null;
+        to_stop_id?: string | null;
+        from_route_index?: number | null;
+        to_route_index?: number | null;
         from_label: string;
         to_label: string;
         x1: number;

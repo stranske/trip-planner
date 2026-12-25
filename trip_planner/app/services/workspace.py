@@ -30,6 +30,7 @@ from trip_planner.app.services.inventory import (
     build_inventory_summary_payload,
     is_runtime_measured_bundle,
     is_trip_measured_bundle,
+    measured_route_legs_by_bundle,
 )
 from trip_planner.app.services.planner_memory import build_planner_memory_payload
 from trip_planner.app.services.planner_runtime_config import get_planner_runtime_config
@@ -337,15 +338,10 @@ def _estimated_total_delta(
 
 
 def _journey_stops(record: PersistedTrip) -> list[str]:
-    """Origin, then each destination, as the traveller entered them.
-
-    Empty without an origin: the measured route then runs within the destination, and a
-    single place name would draw a route with one point.
-    """
-
-    if not record.origin:
-        return []
-    return [stop for stop in [record.origin, *record.primary_regions] if stop]
+    """Origin (when present) then each destination; empty for a single unanchored city."""
+    regions = [region.strip() for region in record.primary_regions if region and region.strip()]
+    origin = (record.origin or "").strip()
+    return [origin, *regions] if origin else (regions if len(regions) > 1 else [])
 
 
 def _display_route_stops(scenario: dict[str, Any], route_stops: list[str] | None) -> list[str]:
@@ -741,6 +737,7 @@ def _build_runtime_scenario_comparison(
     duration_days: int | None = None,
     entered_total: dict[str, Any] | None = None,
     route_stops: list[str] | None = None,
+    route_legs_by_bundle: dict[str, list[dict[str, Any]]] | None = None,
 ) -> dict[str, Any]:
     scenarios = list(scenario_search.get("scenarios", []))
     option_set_id = _bootstrap_option_set_id(trip_id)
@@ -804,6 +801,8 @@ def _build_runtime_scenario_comparison(
             state=state,
         )
         available_actions = _route_option_available_actions(state)
+        route_sequence = list(summary.get("route_sequence") or [])
+        displayed_stops = _display_route_stops(scenario, route_stops)
         row = {
             "scenario_id": scenario["scenario_id"],
             "route_option_id": scenario["scenario_id"],
@@ -832,21 +831,13 @@ def _build_runtime_scenario_comparison(
                     else "Alternative route preserved for direct scenario comparison."
                 )
             ),
-            "option_count": max(
-                1,
-                len(scenario.get("supporting_option_ids") or []),
-            ),
+            "option_count": max(1, len(scenario.get("supporting_option_ids") or [])),
             "checkpoint_id": None,
             "budget_variant_id": None,
-            "route_sequence": list(summary.get("route_sequence") or []),
-            # A measured route is shown as the traveller's journey, origin first; the route
-            # sequence holds internal stop ids ("dest-gateway-chicago-il") that the page
-            # used to title-case and print (issue 1844).
-            "route_stops": _display_route_stops(scenario, route_stops),
+            "route_sequence": route_sequence,
+            "route_stops": displayed_stops,
             "route_summary": (
-                " → ".join(_display_route_stops(scenario, route_stops))
-                or " -> ".join(summary.get("route_sequence") or [])
-                or "route pending"
+                " → ".join(displayed_stops) or " -> ".join(route_sequence) or "route pending"
             ),
             "recommended_for_selection": not rejected and summary["recommended_for_selection"],
             "feasible": summary["feasible"],
@@ -880,13 +871,14 @@ def _build_runtime_scenario_comparison(
             "map_view": build_runtime_map_view_payload(
                 scenario=scenario,
                 summary=summary,
-                route_sequence=list(summary.get("route_sequence") or []),
-                route_stops=_display_route_stops(scenario, route_stops),
+                route_sequence=route_sequence,
+                route_stops=displayed_stops,
+                route_legs=(route_legs_by_bundle or {}).get(scenario.get("bundle_id") or ""),
             ),
             "map_diagnostics": build_runtime_map_diagnostics_payload(
                 scenario=scenario,
                 summary=summary,
-                route_sequence=list(summary.get("route_sequence") or []),
+                route_sequence=route_sequence,
             ),
         }
         attach_policy_preview_to_row(
@@ -1595,6 +1587,7 @@ def _build_persisted_trip_workspace(
         duration_days=record.duration_days,
         entered_total=(entered_prices or {}).get("total"),
         route_stops=_journey_stops(record),
+        route_legs_by_bundle=measured_route_legs_by_bundle(resolved_inventory_bundles),
     )
     ranking = build_scenario_ranking_payload(
         trip_id=record.trip_id,
@@ -2036,6 +2029,7 @@ def _build_runtime_scenario_comparison_payload(
         duration_days=record.duration_days,
         entered_total=(entered_prices or {}).get("total"),
         route_stops=_journey_stops(record),
+        route_legs_by_bundle=measured_route_legs_by_bundle(persisted_inventory_bundles),
     )
 
 

@@ -169,6 +169,55 @@ def availability_checked_with_provider(bundle_id: object) -> bool:
     return not is_trip_measured_bundle(bundle_id)
 
 
+def measured_bundle_route_legs(bundle: InventoryBundle) -> list[dict[str, Any]]:
+    """Return ordered adjacent leg stop indices and identities for a measured bundle."""
+
+    if not is_trip_measured_bundle(bundle.bundle_id):
+        return []
+    stop_ids = bundle.destination_ids
+    if len(stop_ids) < 2:
+        return []
+    legs: list[dict[str, Any]] = []
+    for option in bundle.transport_options:
+        for segment in option.segments:
+            meta: dict[str, str] = {}
+            for note in segment.notes:
+                if ":" in note:
+                    key, value = note.split(":", 1)
+                    meta[key] = value
+            if "from_stop_index" not in meta or "to_stop_index" not in meta:
+                continue
+            from_index = int(meta["from_stop_index"])
+            to_index = int(meta["to_stop_index"])
+            if not (0 <= from_index < len(stop_ids) and 0 <= to_index < len(stop_ids)):
+                continue
+            legs.append(
+                {
+                    "from_route_index": from_index,
+                    "to_route_index": to_index,
+                    "from_stop_id": meta.get("from_stop_id", stop_ids[from_index]),
+                    "to_stop_id": meta.get("to_stop_id", stop_ids[to_index]),
+                    "duration_minutes": segment.duration_minutes,
+                }
+            )
+    return legs
+
+
+def measured_route_legs_by_bundle(
+    bundles: Sequence[InventoryBundle] | None,
+) -> dict[str, list[dict[str, Any]]]:
+    """Map measured bundle IDs to their ordered adjacent leg stop-index records."""
+
+    if not bundles:
+        return {}
+    mapping: dict[str, list[dict[str, Any]]] = {}
+    for bundle in bundles:
+        legs = measured_bundle_route_legs(bundle)
+        if legs:
+            mapping[bundle.bundle_id] = legs
+    return mapping
+
+
 def _clock_minutes(clock: str) -> int:
     """A departure "HH:MM" on the travel date, as minutes after midnight."""
 
@@ -787,6 +836,13 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
                         "mode": "rail",
                         "origin_label": train.origin_station.name,
                         "destination_label": train.destination_station.name,
+                        "duration_minutes": train.duration_minutes,
+                        "notes": [
+                            "from_stop_index:0",
+                            "to_stop_index:1",
+                            f"from_stop_id:{gateway_id}",
+                            f"to_stop_id:{destination_id}",
+                        ],
                     }
                 ],
                 "source_refs": [
@@ -818,15 +874,149 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
         }
         return payload
 
+    def _measured_route_stops(self, *, provenance_base: str) -> list[dict[str, Any]]:
+        """Ordered stop identities for the measured journey.
+
+        - Single destination (with or without origin): local gateway -> destination city,
+          preserving single-destination departure and gateway behavior.
+        - Multiple destinations with an origin: origin first, then every primary destination.
+        - Multiple destinations without an origin: every primary destination.
+        """
+        if len(self.primary_regions) == 1:
+            primary_region = self.primary_regions[0]
+            primary_slug = self._slug(primary_region)
+            destination_geo = self._geo_payload(primary_region)
+            return [
+                {
+                    "destination_id": f"dest-gateway-{primary_slug}",
+                    "place_kind": "site",
+                    "name": f"{primary_region} gateway",
+                    "geo": dict(destination_geo),
+                    "provenance_id": f"{provenance_base}:destination:gateway",
+                    "provenance_summary": "Gateway context derived from persisted trip region inputs.",
+                },
+                {
+                    "destination_id": f"dest-city-{primary_slug}",
+                    "place_kind": "city",
+                    "name": primary_region,
+                    "geo": destination_geo,
+                    "provenance_id": f"{provenance_base}:destination:primary",
+                    "provenance_summary": "Primary destination context derived from persisted trip records.",
+                },
+            ]
+
+        stops: list[dict[str, Any]] = []
+        seen_ids: dict[str, int] = {}
+
+        def _unique_stop_id(base_id: str) -> str:
+            count = seen_ids.get(base_id, 0) + 1
+            seen_ids[base_id] = count
+            return base_id if count == 1 else f"{base_id}-{count}"
+
+        if self.origin:
+            origin_slug = self._slug(self.origin)
+            stops.append(
+                {
+                    "destination_id": _unique_stop_id(f"dest-origin-{origin_slug}"),
+                    "place_kind": "city",
+                    "name": self.origin,
+                    "geo": self._geo_payload(self.origin),
+                    "provenance_id": f"{provenance_base}:destination:origin",
+                    "provenance_summary": "Origin context derived from persisted trip inputs.",
+                }
+            )
+
+        for index, region in enumerate(self.primary_regions):
+            region_slug = self._slug(region)
+            prov_suffix = "primary" if index == 0 else f"stop-{index + 1}"
+            stops.append(
+                {
+                    "destination_id": _unique_stop_id(f"dest-city-{region_slug}"),
+                    "place_kind": "city",
+                    "name": region,
+                    "geo": self._geo_payload(region),
+                    "provenance_id": f"{provenance_base}:destination:{prov_suffix}",
+                    "provenance_summary": (
+                        "Primary destination context derived from persisted trip records."
+                        if index == 0
+                        else "Destination stop derived from persisted trip records."
+                    ),
+                }
+            )
+        return stops
+
+    def _measured_transport_segments(
+        self,
+        *,
+        journey: JourneyProfile,
+        route_stops: list[dict[str, Any]],
+        destination_name: str,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        if journey.legs:
+            leg_modes = [leg[3] for leg in journey.legs]
+            transport_kind = _option_transport_kind(leg_modes)
+            segments = []
+            for leg_index, (
+                origin_name,
+                dest_name,
+                leg_distance_km,
+                leg_mode,
+            ) in enumerate(journey.legs):
+                from_stop = route_stops[leg_index]
+                to_stop = route_stops[leg_index + 1]
+                leg_minutes, _ = _leg_time_and_mode(leg_distance_km)
+                segments.append(
+                    {
+                        "segment_id": f"segment:{self.trip_id}:leg-{leg_index + 1}",
+                        "mode": _contract_transport_mode(leg_mode),
+                        "origin_label": origin_name,
+                        "destination_label": dest_name,
+                        "duration_minutes": leg_minutes,
+                        "notes": [
+                            f"from_stop_index:{leg_index}",
+                            f"to_stop_index:{leg_index + 1}",
+                            f"from_stop_id:{from_stop['destination_id']}",
+                            f"to_stop_id:{to_stop['destination_id']}",
+                        ],
+                    }
+                )
+            return transport_kind, segments
+
+        return (
+            "rail",
+            [
+                {
+                    "segment_id": f"segment:{self.trip_id}:arrival-1",
+                    "mode": "rail",
+                    "origin_label": f"{destination_name} gateway",
+                    "destination_label": destination_name,
+                    "duration_minutes": journey.travel_minutes,
+                    "notes": [
+                        "from_stop_index:0",
+                        "to_stop_index:1",
+                        f"from_stop_id:{route_stops[0]['destination_id']}",
+                        f"to_stop_id:{route_stops[1]['destination_id']}",
+                    ],
+                }
+            ],
+        )
+
     def _build_runtime_bundle_payload(self) -> dict[str, Any]:
         source_id = self.stable_source_id
         source_category = self.source_record.category
         primary_region = self.primary_regions[0]
-        primary_slug = self._slug(primary_region)
-        gateway_id = f"dest-gateway-{primary_slug}"
-        destination_id = f"dest-city-{primary_slug}"
         destination_name = primary_region
         journey = self._journey_profile()
+        provenance_base = f"prov:{self.trip_id}:runtime"
+        route_stops = self._measured_route_stops(provenance_base=provenance_base)
+        primary_stop = (
+            route_stops[0]
+            if (not self.origin and len(self.primary_regions) > 1)
+            else route_stops[1]
+        )
+        destination_id = primary_stop["destination_id"]
+        transport_origin_id = route_stops[0]["destination_id"]
+        transport_destination_id = route_stops[-1]["destination_id"]
         journey_title = " → ".join([stop for stop in [self.origin, *self.primary_regions] if stop])
         if self.origin:
             journey_summary = (
@@ -853,45 +1043,20 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
         lodging_total: float | None = None
         transport_total: float | None = None
         baseline_signal = 0.82 if self.trip_mode == "business" else 0.79
-        destination_geo = self._geo_payload(destination_name)
-        gateway_geo = dict(destination_geo)
         traveler_scope = (
             f"{self.traveler_party_kind}:{self.traveler_count}"
             if self.traveler_party_kind and self.traveler_count is not None
             else self.traveler_party_kind or "unspecified"
         )
-        provenance_base = f"prov:{self.trip_id}:runtime"
         captured_at = self._trip_timestamp(hour=0)
         transport_timing: dict[str, Any] = {"duration_minutes": journey.travel_minutes}
         departure_local = self._trip_timestamp(hour=9)
         arrival_local = self._trip_timestamp(hour=9, add_minutes=journey.travel_minutes)
-        leg_modes = [leg[3] for leg in journey.legs]
-        if journey.legs:
-            transport_kind = _option_transport_kind(leg_modes)
-            transport_segments = [
-                {
-                    "segment_id": f"segment:{self.trip_id}:leg-{index}",
-                    "mode": _contract_transport_mode(leg_mode),
-                    "origin_label": origin_name,
-                    "destination_label": dest_name,
-                }
-                for index, (
-                    origin_name,
-                    dest_name,
-                    _distance_km,
-                    leg_mode,
-                ) in enumerate(journey.legs, start=1)
-            ]
-        else:
-            transport_kind = "rail"
-            transport_segments = [
-                {
-                    "segment_id": f"segment:{self.trip_id}:arrival-1",
-                    "mode": "rail",
-                    "origin_label": f"{destination_name} gateway",
-                    "destination_label": destination_name,
-                }
-            ]
+        transport_kind, transport_segments = self._measured_transport_segments(
+            journey=journey,
+            route_stops=route_stops,
+            destination_name=destination_name,
+        )
         transport_timing.update(
             {
                 "departure_local": departure_local,
@@ -932,8 +1097,7 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
         transport_option_id = f"transport:{self.trip_id}:arrival"
         option_ids = [lodging_option_id, transport_option_id]
         source_refs = [
-            f"{provenance_base}:destination:gateway",
-            f"{provenance_base}:destination:primary",
+            *[stop["provenance_id"] for stop in route_stops],
             f"{provenance_base}:lodging",
             f"{provenance_base}:transport",
         ]
@@ -946,29 +1110,18 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
             "bundle_context": "mixed",
             "destinations": [
                 {
-                    "destination_id": gateway_id,
-                    "place_kind": "site",
-                    "name": f"{destination_name} gateway",
-                    "geo": gateway_geo,
+                    "destination_id": stop["destination_id"],
+                    "place_kind": stop["place_kind"],
+                    "name": stop["name"],
+                    "geo": stop["geo"],
                     "source_refs": [
                         _destination_source_ref(
-                            f"{provenance_base}:destination:gateway",
-                            "Gateway context derived from persisted trip region inputs.",
+                            stop["provenance_id"],
+                            stop["provenance_summary"],
                         )
                     ],
-                },
-                {
-                    "destination_id": destination_id,
-                    "place_kind": "city",
-                    "name": destination_name,
-                    "geo": destination_geo,
-                    "source_refs": [
-                        _destination_source_ref(
-                            f"{provenance_base}:destination:primary",
-                            "Primary destination context derived from persisted trip records.",
-                        )
-                    ],
-                },
+                }
+                for stop in route_stops
             ],
             "lodging_options": [
                 {
@@ -1008,8 +1161,8 @@ class PersistedTripSourceInventoryAdapter(SourceAdapter):
                     "option_id": transport_option_id,
                     "name": f"{destination_name} arrival connector",
                     "transport_kind": transport_kind,
-                    "origin_id": gateway_id,
-                    "destination_id": destination_id,
+                    "origin_id": transport_origin_id,
+                    "destination_id": transport_destination_id,
                     "timing_summary": transport_timing,
                     "segments": transport_segments,
                     "cost_summary": {"total": _unpriced_total(transport_total)},
