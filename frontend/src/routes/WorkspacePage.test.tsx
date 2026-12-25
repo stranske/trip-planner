@@ -1106,6 +1106,14 @@ describe("WorkspacePage", () => {
       missingStops,
       `missing Denver and Seattle stops in route_stops: ${routeStops.join(", ")}`
     ).toEqual([]);
+    const noOriginStops = journeyStopsFromTripFrame("", primaryRegions);
+    const missingNoOrigin = ["Denver, CO", "Seattle, WA"].filter(
+      (stop) => !noOriginStops.includes(stop)
+    );
+    expect(
+      missingNoOrigin,
+      `missing Denver and Seattle stops in route_stops: ${noOriginStops.join(", ")}`
+    ).toEqual([]);
     const measured = {
       ...workspacePayload.runtime_scenario_comparison.scenarios[0]!,
       scenario_id: scenarioId,
