@@ -327,8 +327,16 @@ def _journey_stops(record: PersistedTrip) -> list[str]:
     return [stop for stop in [record.origin, *record.primary_regions] if stop]
 
 
-def _display_route_stops(scenario: dict[str, Any], route_stops: list[str] | None) -> list[str]:
-    if route_stops and is_trip_measured_bundle(scenario.get("bundle_id")):
+def _display_route_stops(
+    scenario: dict[str, Any],
+    route_stops: list[str] | None,
+    route_sequence: list[str],
+) -> list[str]:
+    if (
+        route_stops
+        and is_trip_measured_bundle(scenario.get("bundle_id"))
+        and len(route_stops) == len(route_sequence)
+    ):
         return list(route_stops)
     return []
 
@@ -365,10 +373,10 @@ def _comparison_highlights(
     route_stops: list[str] | None = None,
 ) -> list[str]:
     summary = scenario["scenario_summary"]
+    route_sequence_ids = list(summary.get("route_sequence") or [])
+    aligned_stops = _display_route_stops(scenario, route_stops, route_sequence_ids)
     route_sequence = (
-        " → ".join(_display_route_stops(scenario, route_stops))
-        or " -> ".join(summary.get("route_sequence") or [])
-        or "route sequence pending"
+        " → ".join(aligned_stops) or " -> ".join(route_sequence_ids) or "route sequence pending"
     )
     highlights = [
         f"Route: {route_sequence}.",
@@ -720,6 +728,7 @@ def _build_runtime_scenario_comparison(
     duration_days: int | None = None,
     entered_total: dict[str, Any] | None = None,
     route_stops: list[str] | None = None,
+    trip_origin: str | None = None,
 ) -> dict[str, Any]:
     scenarios = list(scenario_search.get("scenarios", []))
     option_set_id = _bootstrap_option_set_id(trip_id)
@@ -821,9 +830,15 @@ def _build_runtime_scenario_comparison(
             # A measured route is shown as the traveller's journey, origin first; the route
             # sequence holds internal stop ids ("dest-gateway-chicago-il") that the page
             # used to title-case and print (issue 1844).
-            "route_stops": _display_route_stops(scenario, route_stops),
+            "route_stops": _display_route_stops(
+                scenario, route_stops, list(summary.get("route_sequence") or [])
+            ),
             "route_summary": (
-                " → ".join(_display_route_stops(scenario, route_stops))
+                " → ".join(
+                    _display_route_stops(
+                        scenario, route_stops, list(summary.get("route_sequence") or [])
+                    )
+                )
                 or " -> ".join(summary.get("route_sequence") or [])
                 or "route pending"
             ),
@@ -860,7 +875,8 @@ def _build_runtime_scenario_comparison(
                 scenario=scenario,
                 summary=summary,
                 route_sequence=list(summary.get("route_sequence") or []),
-                route_stops=_display_route_stops(scenario, route_stops),
+                route_stops=route_stops,
+                departure_origin_label=trip_origin,
             ),
             "map_diagnostics": build_runtime_map_diagnostics_payload(
                 scenario=scenario,
@@ -1573,6 +1589,7 @@ def _build_persisted_trip_workspace(
         duration_days=record.duration_days,
         entered_total=(entered_prices or {}).get("total"),
         route_stops=_journey_stops(record),
+        trip_origin=record.origin,
     )
     ranking = build_scenario_ranking_payload(
         trip_id=record.trip_id,
@@ -2013,6 +2030,7 @@ def _build_runtime_scenario_comparison_payload(
         duration_days=record.duration_days,
         entered_total=(entered_prices or {}).get("total"),
         route_stops=_journey_stops(record),
+        trip_origin=record.origin,
     )
 
 
