@@ -1,4 +1,20 @@
-"""Workspace active saved-scenario selection (issue 2178)."""
+"""Workspace active saved-scenario selection (issue #2178).
+
+Acceptance criteria from #2178 map to the following commands:
+
+- Proposal follows both switch directions:
+  ``python3 -m pytest tests/app/test_active_saved_scenario.py::test_proposal_follows_the_chosen_idea -q -m 'not slow'``
+- Foreign-trip idea is refused with 400:
+  ``python3 -m pytest tests/app/test_active_saved_scenario.py::test_idea_from_another_trip_is_refused -q -m 'not slow'``
+- Plan tab highlights the chosen card:
+  ``npm --prefix frontend test -- --run src/routes/WorkspacePage.test.tsx -t "switches the active saved idea"``
+- Deliberate-break gate (proposal must not follow an unpersisted switch):
+  ``python3 -m pytest tests/app/test_active_saved_scenario.py::test_proposal_ignores_unpersisted_active_switch -q -m 'not slow'``
+
+Manual deliberate break for ``test_proposal_follows_the_chosen_idea`` (comment out
+``session_record.current_saved_scenario_id = saved_scenario_id`` in
+``trip_planner/app/services/workspace_active_saved_scenario.py``) is recorded in PR #2184.
+"""
 
 from __future__ import annotations
 
