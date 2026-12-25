@@ -1102,6 +1102,56 @@ def test_product_probe_report_lists_every_contract_id():
     assert all(item["mode"] == "fallback" for item in planner["evidence"]["runtimes"])
 
 
+def test_contract_report_tp8_switches_active_saved_scenarios():
+    rows = verifier.run_contract_report()
+    active_saved = next(row for row in rows if row["id"] == "TP8")
+    assert active_saved["verdict"] == "WORKS", active_saved
+    observation = active_saved["evidence"]["active_saved_scenario"]
+    assert observation["before"] == observation["first_id"]
+    assert observation["after"] == observation["second_id"]
+    assert active_saved["evidence"]["saved_scenario_count"] >= 2
+
+    active_puts = [
+        request
+        for request in active_saved["evidence"]["requests"]
+        if request["method"] == "PUT" and "/active-saved-scenario" in str(request["path"])
+    ]
+    assert len(active_puts) == 2, active_puts
+    assert (
+        active_puts[0]["body"]["session"]["current_saved_scenario_id"] == observation["second_id"]
+    )
+    assert active_puts[1]["body"]["session"]["current_saved_scenario_id"] == observation["first_id"]
+
+
+def test_contract_report_tp8_partial_without_two_saved_scenarios(monkeypatch):
+    import copy
+
+    import httpx
+    from fastapi.testclient import TestClient
+
+    original = TestClient.request
+
+    def trim_saved_scenarios(self, method, url, **kwargs):
+        response = original(self, method, url, **kwargs)
+        if method.upper() != "GET" or "trip-contract-active-saved-idea" not in str(url):
+            return response
+        payload = copy.deepcopy(response.json())
+        saved_scenarios = payload.get("saved_scenarios") or []
+        if len(saved_scenarios) > 1:
+            payload["saved_scenarios"] = saved_scenarios[:1]
+            payload["session"]["current_saved_scenario_id"] = saved_scenarios[0][
+                "saved_scenario_id"
+            ]
+            return httpx.Response(response.status_code, json=payload)
+        return response
+
+    monkeypatch.setattr(TestClient, "request", trim_saved_scenarios)
+    rows = verifier.run_contract_report()
+    active_saved = next(row for row in rows if row["id"] == "TP8")
+    assert active_saved["verdict"] == "PARTIAL", active_saved
+    assert active_saved["evidence"]["saved_scenario_count"] == 1
+
+
 @pytest.mark.parametrize(
     ("first_reply", "second_reply", "mode", "expected"),
     [

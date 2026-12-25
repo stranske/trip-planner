@@ -108,3 +108,17 @@ def test_idea_from_another_trip_is_refused(tpp_client: TestClient) -> None:
 
     after = tpp_client.get(f"/api/workspace/{trip_a}").json()
     assert after["session"]["current_saved_scenario_id"] == active_first_id
+
+
+def test_unknown_saved_scenario_is_refused(tpp_client: TestClient) -> None:
+    trip_id, active_first_id, _ = _prepare_trip_with_saved_ideas(tpp_client)
+    _set_active_saved_scenario(tpp_client, trip_id, active_first_id)
+
+    response = tpp_client.put(
+        f"/api/workspace/{trip_id}/active-saved-scenario",
+        json={"saved_scenario_id": "saved-scenario:missing"},
+    )
+    assert response.status_code == 400, response.text
+
+    after = tpp_client.get(f"/api/workspace/{trip_id}").json()
+    assert after["session"]["current_saved_scenario_id"] == active_first_id
