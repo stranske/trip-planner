@@ -28,7 +28,7 @@ import re
 import sys
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
-from datetime import date
+from datetime import date, timedelta
 from pathlib import Path, PurePosixPath
 from typing import Any
 
@@ -104,6 +104,7 @@ RETURN_BASIS_VALUES = frozenset({"net", "gross"})
 MISSING_VALUE_STATUSES = frozenset(
     {"asserted", "inferred", "not_disclosed", "not_applicable", "unknown"}
 )
+SHA256_HEX_RE = re.compile(r"^[a-f0-9]{64}$")
 
 
 @dataclass
@@ -154,6 +155,19 @@ def _validate_iso_calendar_date_field(
     return True
 
 
+def _day_after_one_calendar_year(start: date) -> date:
+    try:
+        return date(start.year + 1, start.month, start.day)
+    except ValueError:
+        return date(start.year + 1, 3, 1)
+
+
+def _min_annual_window_end(window_start: date) -> date:
+    if window_start.year == 9999:
+        return date(9999, 12, 31)
+    return _day_after_one_calendar_year(window_start) - timedelta(days=1)
+
+
 def _validate_fact_set_evidence_locator(
     report: Report,
     evidence: Any,
@@ -161,11 +175,15 @@ def _validate_fact_set_evidence_locator(
     *,
     is_period_value: bool,
     is_window_value: bool = False,
+    is_simulated_value: bool = False,
 ) -> None:
+    computed_kind = (
+        "window_value" if is_window_value else "simulated_value" if is_simulated_value else None
+    )
     if not isinstance(evidence, dict):
-        if is_window_value:
+        if computed_kind is not None:
             report.fail(
-                "window_value fact-set evidence requires locator.fact_refs",
+                f"{computed_kind} fact-set evidence requires locator.fact_refs",
                 f"{pointer_prefix}locator/fact_refs",
             )
         else:
@@ -175,7 +193,7 @@ def _validate_fact_set_evidence_locator(
             )
         return
     locator = evidence.get("locator")
-    if is_window_value:
+    if computed_kind is not None:
         fact_refs = locator.get("fact_refs") if isinstance(locator, dict) else None
         if (
             not isinstance(fact_refs, list)
@@ -184,7 +202,7 @@ def _validate_fact_set_evidence_locator(
             or len(set(fact_refs)) != len(fact_refs)
         ):
             report.fail(
-                "window_value fact-set evidence requires non-empty locator.fact_refs "
+                f"{computed_kind} fact-set evidence requires non-empty locator.fact_refs "
                 "of distinct 'var:' identifiers",
                 f"{pointer_prefix}locator/fact_refs",
             )
@@ -208,12 +226,38 @@ def _validate_fact_set_evidence_locator(
     )
 
 
+def _validate_simulation_record(report: Report, simulation: Any, fact_prefix: str) -> None:
+    """Check the simulation object a simulated_value fact must carry."""
+    pointer = f"{fact_prefix}simulation"
+    if not isinstance(simulation, dict):
+        report.fail("simulated_value facts require a simulation object", pointer)
+        return
+    config_sha256 = simulation.get("config_sha256")
+    if not isinstance(config_sha256, str) or not SHA256_HEX_RE.fullmatch(config_sha256):
+        report.fail(
+            "simulation.config_sha256 must be 64 lowercase hex characters",
+            f"{pointer}/config_sha256",
+        )
+    for field_name, minimum in (("seed", 0), ("n_simulations", 1), ("n_months", 1)):
+        field_value = simulation.get(field_name)
+        if (
+            not isinstance(field_value, int)
+            or isinstance(field_value, bool)
+            or field_value < minimum
+        ):
+            report.fail(
+                f"simulation.{field_name} must be an integer >= {minimum}",
+                f"{pointer}/{field_name}",
+            )
+
+
 def _load_schema(schema_dir: Path, name: str) -> dict[str, Any]:
     return _load_json(schema_dir / name)
 
 
 def _required_format_checker(*formats: str) -> FormatChecker:
-    """Fail closed when optional JSON Schema format implementations are absent."""
+    """Fail closed when optional JSON Schema format implementations are
+    absent."""
     missing = [name for name in formats if name not in FormatChecker.checkers]
     if missing:
         raise RuntimeError(
@@ -277,7 +321,8 @@ def _validator_for_schema(schema_dir: Path, name: str) -> Draft202012Validator:
 
 
 def _is_finite_number(value: Any) -> bool:
-    """Return True for finite JSON numbers without overflowing large integers."""
+    """Return True for finite JSON numbers without overflowing large
+    integers."""
     if isinstance(value, bool):
         return False
     if isinstance(value, int):
@@ -288,7 +333,8 @@ def _is_finite_number(value: Any) -> bool:
 
 
 def _check_document_page(document: Any, report: Report, prefix: str = "") -> None:
-    """Check document identity details that JSON Schema cannot compare or parse."""
+    """Check document identity details that JSON Schema cannot compare or
+    parse."""
     if not isinstance(document, dict):
         return
     doc_ref = document.get("document_ref")
@@ -343,7 +389,8 @@ def validate_evidence_objects(*, paths: list[Path], schema_dir: Path) -> Report:
 
 
 def validate_tracked_variables(*, paths: list[Path], schema_dir: Path) -> Report:
-    """Validate one or more tracked-variable/v1 JSON files against the schema."""
+    """Validate one or more tracked-variable/v1 JSON files against the
+    schema."""
     report = Report(repo="tracked-variable/v1")
     validator = _validator_for_schema(schema_dir, "tracked-variable-v1.schema.json")
     for path in paths:
@@ -368,7 +415,8 @@ def validate_fact_sets(
     schema_dir: Path,
     dictionary_path: Path,
 ) -> Report:
-    """Validate one or more fact-set/v1 JSON files against schema and term dictionary."""
+    """Validate one or more fact-set/v1 JSON files against schema and term
+    dictionary."""
     report = Report(repo="fact-set/v1")
     try:
         dictionary = _load_json(dictionary_path)
@@ -501,6 +549,7 @@ def validate_fact_sets(
             term_kind = term.get("kind") if isinstance(term, dict) else None
             is_period_value = term_kind == "period_value"
             is_window_value = term_kind == "window_value"
+            is_simulated_value = term_kind == "simulated_value"
 
             if is_period_value:
                 period_end = fact.get("period_end")
@@ -584,6 +633,67 @@ def validate_fact_sets(
                         f"frequency {frequency!r} must be one of {sorted(allowed_freqs)}",
                         f"{fact_prefix}frequency",
                     )
+                return_basis = fact.get("return_basis")
+                if not isinstance(return_basis, str) or return_basis not in RETURN_BASIS_VALUES:
+                    report.fail(
+                        f"return_basis {return_basis!r} must be one of "
+                        f"{sorted(RETURN_BASIS_VALUES)}",
+                        f"{fact_prefix}return_basis",
+                    )
+                currency = fact.get("currency")
+                if not isinstance(currency, str) or not CURRENCY_RE.fullmatch(currency):
+                    report.fail(
+                        "currency must match ^[A-Z]{3}$",
+                        f"{fact_prefix}currency",
+                    )
+                if (
+                    isinstance(term, dict)
+                    and term.get("canonical_unit") == "ratio_per_year"
+                    and start_ok
+                    and end_ok
+                    and isinstance(window_start, str)
+                    and isinstance(window_end, str)
+                ):
+                    min_end = _min_annual_window_end(date.fromisoformat(window_start))
+                    if date.fromisoformat(window_end) < min_end:
+                        report.fail(
+                            "annualised window_value facts need a window of at least "
+                            f"one year (GIPS); got {window_start} to {window_end}",
+                            f"{fact_prefix}window_end",
+                        )
+            elif is_simulated_value:
+                _validate_simulation_record(report, fact.get("simulation"), fact_prefix)
+                # Simulators commonly report drawdown as a negative number; the
+                # dictionary term is a positive fraction, so refuse an unflipped sign.
+                if (
+                    isinstance(term, dict)
+                    and term.get("sign") == "non_negative"
+                    and isinstance(value, (int, float))
+                    and _is_finite_number(value)
+                    and value < 0
+                ):
+                    report.fail(
+                        f"value {value!r} must be >= 0 for {ontology_key!r} (sign non_negative)",
+                        f"{fact_prefix}value",
+                    )
+                for refused in ("as_of", "period_end", "window_start", "window_end"):
+                    if refused in fact:
+                        report.fail(
+                            f"simulated_value facts must not include {refused}",
+                            f"{fact_prefix}{refused}",
+                        )
+                term_freqs = term.get("frequencies") if isinstance(term, dict) else None
+                allowed_freqs = (
+                    frozenset(f for f in term_freqs if isinstance(f, str))
+                    if isinstance(term_freqs, list)
+                    else frozenset()
+                )
+                frequency = fact.get("frequency")
+                if not isinstance(frequency, str) or frequency not in allowed_freqs:
+                    report.fail(
+                        f"frequency {frequency!r} must be one of {sorted(allowed_freqs)}",
+                        f"{fact_prefix}frequency",
+                    )
             else:
                 _validate_iso_calendar_date_field(
                     report,
@@ -598,6 +708,22 @@ def validate_fact_sets(
                     "entity_ref must match ^[a-z0-9_]+:[a-z0-9][a-z0-9_.:-]*$",
                     f"{fact_prefix}entity_ref",
                 )
+            elif is_simulated_value:
+                # A simulated study describes a portfolio, never a fund's history, so
+                # the entity prefix must be one the term lists.
+                term_entity_types = term.get("entity_types") if isinstance(term, dict) else None
+                allowed_entity_types = (
+                    frozenset(t for t in term_entity_types if isinstance(t, str))
+                    if isinstance(term_entity_types, list)
+                    else frozenset()
+                )
+                entity_type = entity_ref.split(":", 1)[0]
+                if entity_type not in allowed_entity_types:
+                    report.fail(
+                        f"entity_ref type {entity_type!r} must be one of "
+                        f"{sorted(allowed_entity_types)} for {ontology_key!r}",
+                        f"{fact_prefix}entity_ref",
+                    )
 
             document_id = fact.get("document_id")
             doc_match = (
@@ -628,9 +754,9 @@ def validate_fact_sets(
 
             evidence = fact.get("evidence")
             if isinstance(evidence, dict):
-                if is_window_value and evidence.get("method") != "computed":
+                if (is_window_value or is_simulated_value) and evidence.get("method") != "computed":
                     report.fail(
-                        f"window_value fact evidence.method must be 'computed', "
+                        f"{term_kind} fact evidence.method must be 'computed', "
                         f"got {evidence.get('method')!r}",
                         f"{fact_prefix}evidence/method",
                     )
@@ -640,6 +766,7 @@ def validate_fact_sets(
                     f"{fact_prefix}evidence/",
                     is_period_value=is_period_value,
                     is_window_value=is_window_value,
+                    is_simulated_value=is_simulated_value,
                 )
                 if (
                     isinstance(variable_id, str)
@@ -725,7 +852,8 @@ def validate_fact_sets(
 
 
 def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
-    """Validate one or more identity-map/v1 JSON files against the schema and conventions."""
+    """Validate one or more identity-map/v1 JSON files against the schema and
+    conventions."""
     report = Report(repo="identity-map/v1")
     validator = _validator_for_schema(schema_dir, "identity-map-v1.schema.json")
     for path in paths:
@@ -818,7 +946,8 @@ def validate_identity_maps(*, paths: list[Path], schema_dir: Path) -> Report:
 
 
 def validate_mirror_manifests(*, paths: list[Path], schema_dir: Path) -> Report:
-    """Validate one or more document-mirror/v1 JSON files against the schema."""
+    """Validate one or more document-mirror/v1 JSON files against the
+    schema."""
     report = Report(repo="document-mirror/v1")
     validator = _validator_for_schema(schema_dir, "document-mirror-v1.schema.json")
     for path in paths:
@@ -869,6 +998,22 @@ def _find_entry(registry: dict[str, Any], repo: str) -> dict[str, Any] | None:
     return None
 
 
+_REQUIRED_PROPERTY_RE = re.compile(r"^'([^']+)' is a required property$")
+
+
+def _consumer_ingest_diagnostic_keyword(err: Any) -> str:
+    """Return a schema keyword label safe for CLI and report output.
+
+    Required-property messages are synthesized from declared schema property names
+    only. Other validators may embed rejected instances in ``err.message``.
+    """
+    if err.validator == "required":
+        match = _REQUIRED_PROPERTY_RE.match(err.message)
+        if match:
+            return f"required:{match.group(1)}"
+    return str(err.validator)
+
+
 def _scan_unsafe(obj: Any, report: Report, prefix: str = "") -> None:
     """Reject inline raw payloads anywhere in the envelope."""
     if isinstance(obj, dict):
@@ -889,11 +1034,12 @@ def _validate_consumer(
     entry: dict[str, Any],
     report: Report,
 ) -> Report:
-    """Consumer role: validate the document against ONE of the ingested schemas.
+    """Consumer role: validate the document against ONE of the ingested
+    schemas.
 
-    A consumer never emits a run envelope, so it is not required to satisfy the
-    full run-contract. It only proves the artifact it INGESTS conforms to the
-    satellite schema it declares.
+    A consumer never emits a run envelope, so it is not required to
+    satisfy the full run-contract. It only proves the artifact it
+    INGESTS conforms to the satellite schema it declares.
     """
     ingests = entry.get("ingests", []) or []
     if not ingests:
@@ -917,10 +1063,19 @@ def _validate_consumer(
         # to schema-validate; presence of a declared ingest is enough.
         return report
 
-    per_schema_errors: dict[str, list[str]] = {}
+    per_schema_errors: dict[str, list[tuple[str, str]]] = {}
     for token in schema_tokens:
         validator = _validator_for_schema(schema_dir, INGEST_SCHEMA_FILES[token])
-        errs = [e.message for e in validator.iter_errors(document)]
+        errs: list[tuple[str, str]] = []
+        for err in sorted(
+            validator.iter_errors(document),
+            key=lambda e: list(e.absolute_path),
+        ):
+            pointer = "/".join(str(p) for p in err.absolute_path)
+            # jsonschema error messages may echo rejected instances (including
+            # confidential evidence excerpts). Report only the validator keyword
+            # (plus safe required-property names) and JSON pointer.
+            errs.append((_consumer_ingest_diagnostic_keyword(err), pointer))
         if not errs:
             # Matched an ingested schema -> conformant.
             _scan_unsafe(document, report)
@@ -937,13 +1092,15 @@ def _validate_consumer(
 
     # Matched none of the ingested schemas: report the closest (fewest errors).
     best = min(per_schema_errors.items(), key=lambda kv: len(kv[1]))
-    for msg in best[1]:
-        report.fail(f"ingested-as-{best[0]}: {msg}")
+    for validator_kw, pointer in best[1]:
+        loc = f"/{pointer}" if pointer else ""
+        report.fail(f"ingested-as-{best[0]}: ({validator_kw})", loc)
     return report
 
 
 def _sha256_file(path: Path) -> str:
-    """Return the SHA-256 of file bytes without loading an artifact into memory."""
+    """Return the SHA-256 of file bytes without loading an artifact into
+    memory."""
     digest = hashlib.sha256()
     with path.open("rb") as handle:
         for chunk in iter(lambda: handle.read(1024 * 1024), b""):
@@ -954,7 +1111,8 @@ def _sha256_file(path: Path) -> str:
 def _safe_evidence_path(
     run_dir: Path, artifact: dict[str, Any], report: Report, index: int
 ) -> Path | None:
-    """Resolve one manifest evidence path without following a symlink or escaping its run."""
+    """Resolve one manifest evidence path without following a symlink or
+    escaping its run."""
     path_value = artifact.get("path")
     path_label = f"manifest.artifacts[{index}].path"
     if not isinstance(path_value, str) or not path_value or "\\" in path_value:
@@ -1181,15 +1339,18 @@ def validate_envelope(
 
 
 def _find_participant(registry: dict[str, Any], repo: str) -> dict[str, Any] | None:
-    """Look up a participant by repo in the registry. Returns None if not found."""
+    """Look up a participant by repo in the registry.
+
+    Returns None if not found.
+    """
     return _find_entry(registry, repo)
 
 
 def _is_missing_envelope_a_failure(entry: dict[str, Any] | None) -> bool:
     """Decide whether a missing envelope should fail (True) or skip (False).
 
-    An emitting or conformant participant MUST have an envelope; all others
-    (absent, candidate, none, planned) are opt-in skip.
+    An emitting or conformant participant MUST have an envelope; all
+    others (absent, candidate, none, planned) are opt-in skip.
     """
     return entry is not None and entry.get("status") in EMITTING_STATUSES
 
@@ -1197,15 +1358,16 @@ def _is_missing_envelope_a_failure(entry: dict[str, Any] | None) -> bool:
 def missing_envelope_report(registry: dict[str, Any], repo: str, run_json: Path) -> Report:
     """Decide what a MISSING run envelope means for ``repo``.
 
-    The caller's ``emit-reference-run`` job intentionally produces nothing until
-    a repo wires its emitter ("the conformance gate will skip (opt-in)"), and
-    the registry lifecycle is planned -> emitting -> conformant. So an absent
-    envelope is a clean opt-in SKIP for every repo EXCEPT a participant that has
-    already reached an emitting/conformant status -- for those a vanished input
-    artifact is a genuine regression and must fail. This keeps the opt-in
-    contract honest (a non-participant, candidate, or not-yet-emitting producer
-    is never failed just for lacking an envelope) without silencing a real
-    regression in an active participant.
+    The caller's ``emit-reference-run`` job intentionally produces
+    nothing until a repo wires its emitter ("the conformance gate will
+    skip (opt-in)"), and the registry lifecycle is planned -> emitting
+    -> conformant. So an absent envelope is a clean opt-in SKIP for
+    every repo EXCEPT a participant that has already reached an
+    emitting/conformant status -- for those a vanished input artifact is
+    a genuine regression and must fail. This keeps the opt-in contract
+    honest (a non-participant, candidate, or not-yet-emitting producer
+    is never failed just for lacking an envelope) without silencing a
+    real regression in an active participant.
     """
     entry = _find_participant(registry, repo)
     report = Report(repo=repo, role=entry.get("role", "") if entry else "")
@@ -1498,7 +1660,8 @@ def _self_smoke(
 ) -> int:
     """Offline self-check: schemas load and the bundled fixtures behave.
 
-    Schema-only exports can omit fixtures. CI can require the full bundled set.
+    Schema-only exports can omit fixtures. CI can require the full
+    bundled set.
     """
     registry = _load_json(registry_path)
     # Load EVERY bundled schema (must be valid Draft 2020-12). Discovering them

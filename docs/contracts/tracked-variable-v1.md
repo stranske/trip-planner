@@ -67,8 +67,9 @@ JSON array:
 Alongside legacy `value_text` and `value_structured`, `tracked-variable/v1`
 defines optional typed fields. Inside `fact-set/v1`, `--fact-set` requires
 `value` and `unit`, requires `as_of` on point-in-time terms, the period
-fields below on `period_value` terms, and the window fields below on
-`window_value` terms, requires `step` on every fact in a
+fields below on `period_value` terms, the window fields below on
+`window_value` terms, and a `simulation` object on `simulated_value` terms
+(see [Simulated values](#simulated-values)), requires `step` on every fact in a
 stepped `(entity_ref, ontology_key, document_id)` group (single-step statements
 may omit `step`), and leaves `as_reported_value`, `as_reported_unit`,
 `step_label`, and `text_basis` optional:
@@ -81,11 +82,11 @@ may omit `step`), and leaves `as_reported_value`, `as_reported_unit`,
 | `as_reported_unit` | `string` (non-empty) | Unit label as printed in the source document (e.g. `"percent_per_year"`). |
 | `as_of` | `string` (`YYYY-MM-DD`) | Valid ISO calendar statement date for point-in-time terms (calendar-checked; invalid dates such as `"2024-02-30"` fail). Refused on `window_value` facts. |
 | `period_end` | `string` (`YYYY-MM-DD`) | Period end date for `period_value` terms (same calendar checks as `as_of`). Refused on `window_value` facts. |
-| `window_start` | `string` (`YYYY-MM-DD`) | Start date of the return window for `window_value` terms (calendar-checked; must not be after `window_end`). |
+| `window_start` | `string` (`YYYY-MM-DD`) | First day of the return window for `window_value` terms: the day after the end of the period before the window's first return (calendar-checked; must not be after `window_end`). |
 | `window_end` | `string` (`YYYY-MM-DD`) | End date of the return window for `window_value` terms (calendar-checked; must not be before `window_start`). |
-| `frequency` | `D` \| `W` \| `M` \| `Q` \| `A` | Cadence for a `period_value` or `window_value` fact (must be listed on the term when the dictionary restricts frequencies). |
-| `return_basis` | `net` \| `gross` | Required on per-period return terms (`canonical_unit` `ratio_per_period`). |
-| `currency` | `string` (`^[A-Z]{3}$`) | ISO 4217 currency for per-period returns. |
+| `frequency` | `D` \| `W` \| `M` \| `Q` \| `A` | Cadence for a `period_value`, `window_value` or `simulated_value` fact (must be listed on the term when the dictionary restricts frequencies). |
+| `return_basis` | `net` \| `gross` | Required on per-period returns and on `window_value` facts. |
+| `currency` | `string` (`^[A-Z]{3}$`) | ISO 4217 currency for per-period returns and `window_value` facts. |
 | `step` | `integer` (`>= 0`) | Zero-based tier index (`0, 1, 2, ...`) for stepped terms; omit for single-step statements. |
 | `step_label` | `string` (non-empty) | Human-readable tier label (e.g. `"Commitment Period"`, `"thereafter"`). |
 | `text_basis` | `"native" \| "ocr" \| "mixed"` | Source text extraction basis. |
@@ -105,7 +106,8 @@ over a window of periodic input facts rather than extracted from a single page:
 - `window_start` and `window_end` are required calendar-checked `YYYY-MM-DD`
   dates with `window_start <= window_end`.
 - `frequency` is required and must be one of the cadences listed on the
-  dictionary term (`M` or `Q`).
+  dictionary term (`M`, `Q`, or `A`).
+- `return_basis` and `currency` are required on every `window_value` fact.
 - `as_of` and `period_end` are refused on `window_value` facts and must be
   omitted.
 - `document_id` stays `document:<64 hex>`, carrying the SHA-256 of the input
@@ -124,9 +126,11 @@ Example `perf.annual_return` fact:
   "ontology_key": "perf.annual_return",
   "entity_ref": "fund:summit_arc_special_situations",
   "document_id": "document:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-  "window_start": "2025-05-31",
+  "window_start": "2025-05-01",
   "window_end": "2026-04-30",
   "frequency": "M",
+  "return_basis": "net",
+  "currency": "USD",
   "value": 0.0842,
   "unit": "ratio_per_year",
   "provenance": {
@@ -162,6 +166,72 @@ Example `perf.annual_return` fact:
 }
 ```
 
+#### Simulated values
+
+Facts for `simulated_value` terms (`sim.annual_return`,
+`sim.annual_volatility`, and `sim.max_drawdown`) describe a simulated
+portfolio, not a fund's history (interop rule A14: a variant of a metric is
+published under a different term, so these are never `perf.*`):
+
+- `simulation` is a required object recording the run so it can be replayed:
+  `config_sha256` (64 lowercase hex, the SHA-256 of the study config),
+  `seed` (integer `>= 0`), `n_simulations` (integer `>= 1`, the number of
+  simulated paths) and `n_months` (integer `>= 1`, months per path).
+- `frequency` is required and must be listed on the dictionary term (`M`).
+- The `entity_ref` type prefix must be listed in the term's `entity_types`
+  (`portfolio`, e.g. `portfolio:<study>.total`).
+- `as_of`, `period_end`, `window_start` and `window_end` are refused.
+- `value` must be `>= 0` when the term's `sign` is `non_negative`
+  (`sim.annual_volatility`, `sim.max_drawdown`). A simulator that reports
+  drawdown as a negative number must flip it to a positive fraction.
+- `document_id` stays `document:<64 hex>`, carrying the SHA-256 of the input
+  fact file the study was calibrated on (`evidence.source_id` matches that
+  digest and `evidence.fact_ref` matches `variable_id`).
+- `evidence.method` must be `"computed"`, and `evidence.locator.fact_refs`
+  (a non-empty list of distinct `var:` identifiers naming the index facts the
+  study was calibrated on) is required in place of `locator.page`.
+
+Example `sim.annual_return` fact:
+
+```json
+{
+  "schema_version": "tracked-variable/v1",
+  "variable_id": "var:sim-ann-ret-reference-sleeve",
+  "ontology_key": "sim.annual_return",
+  "entity_ref": "portfolio:reference_sleeve_study.total",
+  "document_id": "document:bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+  "frequency": "M",
+  "simulation": {
+    "config_sha256": "cccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccccc",
+    "seed": 42,
+    "n_simulations": 1000,
+    "n_months": 12
+  },
+  "value": 0.0715,
+  "unit": "ratio_per_year",
+  "provenance": {
+    "document": {
+      "source_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb"
+    },
+    "mirror": {}
+  },
+  "evidence": {
+    "schema_version": "evidence-object/v1",
+    "evidence_id": "ev:var:sim-ann-ret-reference-sleeve",
+    "fact_ref": "var:sim-ann-ret-reference-sleeve",
+    "source_id": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "method": "computed",
+    "excerpt": null,
+    "locator": {
+      "fact_refs": [
+        "var:index-ret-2025-05",
+        "var:index-ret-2026-04"
+      ]
+    }
+  }
+}
+```
+
 #### Spreadsheet evidence locator
 
 Besides zero-based `locator.page`, `--fact-set` accepts `locator.sheet`
@@ -191,7 +261,7 @@ Every record in a `fact-set/v1` file must carry:
   64-character lowercase SHA-256 hex digest from `document_id`), and either
   zero-based `locator.page`, spreadsheet `locator.sheet` plus one-based
   `locator.row` (for `period_value` facts), or `locator.fact_refs` with
-  `evidence.method == "computed"` (for `window_value` facts).
+  `evidence.method == "computed"` (for `window_value` and `simulated_value` facts).
 - `provenance.mirror` may be `{}` when the producer does not maintain a local
   mirror.
 
@@ -288,21 +358,34 @@ Supported English clause forms (case insensitive, normalized spaces) are exactly
 
 - `The Partnership shall pay the General Partner an annual management fee equal to X% of aggregate Capital Commitments.`
 - The same sentence with ` during the Commitment Period, and Y% of invested capital thereafter.` replacing its final period.
+- Staff-memo bullet form: `Management Fee: X% of capital commitments during the investment period[, including a Dbps first-close discount]. Afterward, Y% of invested capital.` where the optional first-close discount uses 1 to 3 digits `D`.
 
-An optional numbered `N. MANAGEMENT FEE ` heading is accepted. X and Y are
-literal percentages between 0 and 100 inclusive, with at most four decimal places.
-`value_structured.unit` is `percent_per_annum`, **not** a fractional rate. The
-`schedule` retains each rate, basis and period: `Commitment Period`/`thereafter`
-for the two-tier form and `all` for the flat form. `value_text` preserves the
-clause substring. No rate is selected by position from unrelated percentages.
+An optional numbered `N. MANAGEMENT FEE ` heading is accepted for the LPA forms.
+X and Y are literal percentages between 0 and 100 inclusive, with at most four
+decimal places. `value_structured.unit` is `percent_per_annum`, **not** a
+fractional rate. The `schedule` retains each rate, basis and period:
+`Commitment Period`/`thereafter` for the two-tier LPA form, `all` for the flat
+LPA form, and `capital commitments`/`investment period` plus
+`invested capital`/`thereafter` for the staff-memo bullet form. `value_text`
+preserves the matched clause or bullet substring. No rate is selected by
+position from unrelated percentages.
 
-Offline ingest can place several sections in one page segment. Only numbered
-uppercase headings delimit sections. Text before the fee section in that segment
-must be empty or an LPA title of the form `[SYNTHETIC ]LIMITED PARTNERSHIP AGREEMENT
-<Name> L.P.` (one to twelve capitalized name tokens, with spaces/commas). An
-unrecognized preamble is unresolved. The complete original segment quote must
-fit in the ingest evidence excerpt; truncated quotes cannot support an assertion.
-These limits intentionally leave other layouts and wording unresolved.
+Offline ingest can place several sections or bullets in one page segment. Only
+numbered uppercase headings delimit LPA sections. Text before the fee section in
+that segment must be empty or an LPA title of the form `[SYNTHETIC ]LIMITED
+PARTNERSHIP AGREEMENT <Name> L.P.` (one to twelve capitalized name tokens, with
+spaces/commas). An unrecognized preamble is unresolved. For the staff-memo
+bullet form, the matched sentence must be bounded at its start and end by
+segment boundaries or a bullet marker (`•` or `\uf0b7`) separated by a single
+space. When a flattened segment is split on those bullet markers, at most one
+bullet may mention `management fee` (or `management fees`); if more than one
+bullet in the segment mentions a management fee — even when only one matches the
+supported form and another uses differently worded competing language —
+extraction yields **no asserted record** and records an unresolved entry with
+`reason: "multiple_management_fee_candidates"` and candidate `evidence_refs`.
+The complete original segment quote must fit in the ingest evidence excerpt;
+truncated quotes cannot support an assertion. These limits intentionally leave
+other layouts and wording unresolved.
 
 Ranges, conditional/qualified language, competing fee candidates, missing fee
 text and incomplete ingest coverage yield **no asserted record** and an entry
