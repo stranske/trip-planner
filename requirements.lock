@@ -42,7 +42,7 @@ coverage==7.18.0
     # via pytest-cov
 distro==1.9.0
     # via langsmith
-fastapi==0.168.3
+fastapi==0.168.5
     # via trip-planner (pyproject.toml)
 geonamescache==3.0.2
     # via trip-planner (pyproject.toml)
@@ -87,7 +87,7 @@ jsonschema==4.26.0
     # via trip-planner (pyproject.toml)
 jsonschema-specifications==2025.9.1
     # via jsonschema
-langchain-core==1.9.5
+langchain-core==1.9.6
     # via
     #   trip-planner (pyproject.toml)
     #   langchain-openai
@@ -142,9 +142,9 @@ pluggy==1.7.0
     # via
     #   pytest
     #   pytest-cov
-psycopg==3.3.10
+psycopg==3.3.11
     # via trip-planner (pyproject.toml)
-psycopg-binary==3.3.10 ; implementation_name != 'pypy'
+psycopg-binary==3.3.11 ; implementation_name != 'pypy'
     # via psycopg
 pydantic==2.14.4
     # via
@@ -209,7 +209,7 @@ sqlalchemy==2.1.10
     # via
     #   trip-planner (pyproject.toml)
     #   alembic
-starlette==1.11.1
+starlette==1.11.2
     # via
     #   trip-planner (pyproject.toml)
     #   fastapi
@@ -221,12 +221,11 @@ truststore==0.10.5 ; sys_platform != 'emscripten'
     # via
     #   httpcore2
     #   httpx2
-types-pyyaml==6.0.12.20261217
+types-pyyaml==6.0.12.20261223
     # via trip-planner (pyproject.toml)
 typing-extensions==4.16.0
     # via
     #   alembic
-    #   anyio
     #   fastapi
     #   geonamescache
     #   langchain-core
