@@ -37,6 +37,13 @@ test("an aligned map marker supplies the departure name when route labels are ab
   assert.equal(namedRouteOrigin(undefined, routeSequence, labeledMarkers), "Boston, MA");
 });
 
+test("aligned route stops preserve the departure name when the ID loses the original spelling", () => {
+  const sequence = ["dest-origin-destination", "dest-city-chicago", "dest-city-denver"];
+  const names = ["東京", "Chicago", "Denver"];
+
+  assert.equal(namedRouteOrigin(names, sequence), "東京");
+});
+
 test("destination-only route_stops do not replace the explicit origin departure name", () => {
   const destOnlyStops = ["Chicago", "Denver", "Seattle"];
   assert.equal(namedRouteOrigin(destOnlyStops, routeSequence, markers), "Boston");

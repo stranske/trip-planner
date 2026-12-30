@@ -32,13 +32,14 @@ export function namedRouteOrigin(
   );
   const leadingMarker = orderedMarkers.length > routeSequence.length ? orderedMarkers[0] : null;
   const leadingStopId = leadingMarker?.source_id || routeSequence[0];
-  const hasMultipleStops = Math.max(orderedMarkers.length, routeSequence.length) > 1;
+  const stopCount = Math.max(orderedMarkers.length, routeSequence.length);
 
-  if (hasMultipleStops && isOriginStopId(leadingStopId)) {
+  if (stopCount > 1 && isOriginStopId(leadingStopId)) {
     if (
-      routeStops?.length &&
+      routeStops?.[0] &&
       !/^dest[-_]/i.test(routeStops[0]) &&
-      (placeLabelMatchesStop(routeStops[0], leadingStopId) ||
+      (routeStops.length === stopCount ||
+        placeLabelMatchesStop(routeStops[0], leadingStopId) ||
         routeStops.length === routeSequence.length + 1)
     ) {
       return routeStops[0];
