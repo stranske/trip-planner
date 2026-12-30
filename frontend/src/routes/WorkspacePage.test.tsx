@@ -1136,62 +1136,166 @@ describe("WorkspacePage", () => {
     });
   });
 
-  it("ignores a slower active-saved switch when a newer choice already succeeded", async () => {
-    let resolveOsaka!: (workspace: WorkspaceData) => void;
-    const osakaPromise = new Promise<WorkspaceData>((resolve) => {
-      resolveOsaka = resolve;
+  it("prevents overlapping active saved idea switches so a superseded PUT cannot overwrite persisted session state", async () => {
+    // Chosen approach (issue #2198): the workspace client serializes active-saved
+    // switches (disabling all non-active cards and returning early while a switch
+    // is in flight) so a superseded PUT is never left in flight to commit last.
+    const baseWorkspace = workspaceWithThirdSavedIdea();
+    let persistedSavedScenarioId = baseWorkspace.session.current_saved_scenario_id;
+    const pendingPuts: Array<{
+      savedScenarioId: string;
+      commitAndResolve: () => void;
+    }> = [];
+
+    mockedSetWorkspaceActiveSavedScenario.mockImplementation((_tripId, savedScenarioId) => {
+      const request = deferred<WorkspaceData>();
+      pendingPuts.push({
+        savedScenarioId,
+        commitAndResolve: () => {
+          // Mirror backend set_workspace_active_saved_scenario unconditionally
+          // writing session_record.current_saved_scenario_id when the PUT commits.
+          persistedSavedScenarioId = savedScenarioId;
+          request.resolve({
+            ...baseWorkspace,
+            session: {
+              ...baseWorkspace.session,
+              current_saved_scenario_id: persistedSavedScenarioId,
+            },
+          });
+        },
+      });
+      return request.promise;
     });
-    let resolveNara!: (workspace: WorkspaceData) => void;
-    const naraPromise = new Promise<WorkspaceData>((resolve) => {
-      resolveNara = resolve;
-    });
-    mockedSetWorkspaceActiveSavedScenario
-      .mockReturnValueOnce(osakaPromise)
-      .mockReturnValueOnce(naraPromise);
+
     mockedUseLoaderData.mockReturnValue({
-      workspace: Promise.resolve(workspaceWithThirdSavedIdea()),
+      workspace: Promise.resolve(baseWorkspace),
       trips: Promise.resolve(tripComparisonPayload),
     });
     renderWorkspacePage();
     await screen.findByLabelText("Message the planner");
     const user = userEvent.setup();
     await user.click(screen.getByText("Planning details"));
+
     const useButtons = await screen.findAllByRole("button", { name: "Use this idea" });
+    expect(useButtons).toHaveLength(2);
+
+    // Click Osaka first and leave its PUT unresolved.
     await user.click(useButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    });
+    // Every other non-active saved idea must also be disabled while a switch is in flight.
+    expect(useButtons[1]).toBeDisabled();
+
+    // Attempting to click Nara while Osaka is in flight must not send a second PUT.
     await user.click(useButtons[1]);
-    resolveNara({
-      ...workspaceWithThirdSavedIdea(),
-      session: {
-        ...workspaceWithThirdSavedIdea().session,
-        current_saved_scenario_id: "saved-scenario:nara-alt",
-      },
+
+    // If a regression allowed a second PUT, resolve newer first and older second
+    // to prove persisted session state would diverge from the UI.
+    await act(async () => {
+      for (let index = pendingPuts.length - 1; index >= 0; index -= 1) {
+        pendingPuts[index].commitAndResolve();
+      }
     });
+
+    expect(pendingPuts).toHaveLength(1);
+    expect(persistedSavedScenarioId).toBe("saved-scenario:osaka-fallback");
     await waitFor(() => {
       expect(
         screen
-          .getByRole("heading", { name: "Nara day-trip variant" })
+          .getByRole("heading", { name: "Osaka rainy-day fallback" })
           .closest("article")
       ).toHaveClass("scenario-card-active");
     });
-    resolveOsaka({
-      ...workspaceWithThirdSavedIdea(),
-      session: {
-        ...workspaceWithThirdSavedIdea().session,
-        current_saved_scenario_id: "saved-scenario:osaka-fallback",
-      },
+
+    // Once the first switch settles, clicking Nara succeeds and persisted session
+    // state matches the traveller's last clicked saved idea.
+    const naraCard = screen
+      .getByRole("heading", { name: "Nara day-trip variant" })
+      .closest("article");
+    expect(naraCard).not.toBeNull();
+    const naraUseButton = within(naraCard as HTMLElement).getByRole("button", {
+      name: "Use this idea",
     });
+    expect(naraUseButton).toBeEnabled();
+
+    await user.click(naraUseButton);
+    expect(pendingPuts).toHaveLength(2);
+    await act(async () => {
+      pendingPuts[1].commitAndResolve();
+    });
+
+    expect(persistedSavedScenarioId).toBe("saved-scenario:nara-alt");
     await waitFor(() => {
-      expect(
-        screen
-          .getByRole("heading", { name: "Nara day-trip variant" })
-          .closest("article")
-      ).toHaveClass("scenario-card-active");
+      expect(naraCard).toHaveClass("scenario-card-active");
     });
     expect(
       screen
         .getByRole("heading", { name: "Osaka rainy-day fallback" })
         .closest("article")
     ).not.toHaveClass("scenario-card-active");
+  });
+
+  it("blocks same-tick overlapping active saved idea clicks inside handleUseSavedScenario", async () => {
+    const baseWorkspace = workspaceWithThirdSavedIdea();
+    let persistedSavedScenarioId = baseWorkspace.session.current_saved_scenario_id;
+    const pendingPuts: Array<{
+      savedScenarioId: string;
+      commitAndResolve: () => void;
+    }> = [];
+
+    mockedSetWorkspaceActiveSavedScenario.mockImplementation((_tripId, savedScenarioId) => {
+      const request = deferred<WorkspaceData>();
+      pendingPuts.push({
+        savedScenarioId,
+        commitAndResolve: () => {
+          persistedSavedScenarioId = savedScenarioId;
+          request.resolve({
+            ...baseWorkspace,
+            session: {
+              ...baseWorkspace.session,
+              current_saved_scenario_id: persistedSavedScenarioId,
+            },
+          });
+        },
+      });
+      return request.promise;
+    });
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(baseWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+
+    const useButtons = await screen.findAllByRole("button", { name: "Use this idea" });
+    expect(useButtons).toHaveLength(2);
+
+    // Fire two clicks synchronously before React re-renders the disabled state;
+    // handleUseSavedScenario itself must reject the overlapping second switch.
+    act(() => {
+      fireEvent.click(useButtons[0]);
+      fireEvent.click(useButtons[1]);
+    });
+
+    await act(async () => {
+      for (let index = pendingPuts.length - 1; index >= 0; index -= 1) {
+        pendingPuts[index].commitAndResolve();
+      }
+    });
+
+    expect(pendingPuts).toHaveLength(1);
+    expect(persistedSavedScenarioId).toBe("saved-scenario:osaka-fallback");
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("heading", { name: "Osaka rainy-day fallback" })
+          .closest("article")
+      ).toHaveClass("scenario-card-active");
+    });
   });
 
   it("shows an active-saved error only on the card that failed when multiple exist", async () => {

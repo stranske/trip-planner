@@ -912,6 +912,7 @@ function ScenarioSummaryCard({
   activeVersion,
   isActive,
   useBusy,
+  useDisabled,
   useError,
   onUse,
 }: {
@@ -919,6 +920,7 @@ function ScenarioSummaryCard({
   activeVersion: SavedScenarioRecord["versions"][number] | undefined;
   isActive: boolean;
   useBusy: boolean;
+  useDisabled: boolean;
   useError: string | null;
   onUse: () => void;
 }) {
@@ -929,7 +931,12 @@ function ScenarioSummaryCard({
       <p>{activeVersion?.summary ?? "No saved summary yet."}</p>
       {isActive ? null : (
         <>
-          <button type="button" className="secondary-button" disabled={useBusy} onClick={onUse}>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={useBusy || useDisabled}
+            onClick={onUse}
+          >
             {useBusy ? "Saving…" : "Use this idea"}
           </button>
           {useError ? <p className="form-error">{useError}</p> : null}
@@ -1734,6 +1741,7 @@ function WorkspacePageContent({
   const decisionAnswerRequestVersionRef = useRef(0);
   const activeSavedScenarioRequestVersionRef = useRef(0);
   const activeSavedScenarioAppliedVersionRef = useRef(0);
+  const activeSavedScenarioInFlightRef = useRef(false);
   const workspaceEpochRef = useRef(0);
   const rejectedPresentationIdsRef = useRef<Set<string>>(new Set());
   const answeredDecisionIdsDuringRecoveryRef = useRef<Set<string>>(new Set());
@@ -1772,6 +1780,7 @@ function WorkspacePageContent({
       isMountedRef.current = false;
       staleFeedbackRecoveryVersion.current += 1;
       staleFeedbackRecoveryInFlightRef.current = false;
+      activeSavedScenarioInFlightRef.current = false;
     };
   }, []);
   useEffect(() => {
@@ -1799,6 +1808,7 @@ function WorkspacePageContent({
       planningModeRequestVersionRef.current += 1;
       decisionAnswerRequestVersionRef.current += 1;
       activeSavedScenarioRequestVersionRef.current += 1;
+      activeSavedScenarioInFlightRef.current = false;
       staleFeedbackConflictVersionRef.current += 1;
       rejectedPresentationIdsRef.current.clear();
       answeredDecisionIdsDuringRecoveryRef.current.clear();
@@ -2111,11 +2121,16 @@ function WorkspacePageContent({
   }
 
   async function handleUseSavedScenario(savedScenarioId: string) {
-    if (savedScenarioId === currentWorkspace.session.current_saved_scenario_id) {
+    if (
+      activeSavedScenarioInFlightRef.current ||
+      activeSavedScenarioBusyId !== null ||
+      savedScenarioId === currentWorkspaceRef.current.session.current_saved_scenario_id
+    ) {
       return;
     }
     const requestVersion = ++activeSavedScenarioRequestVersionRef.current;
     const startWorkspaceEpoch = workspaceEpochRef.current;
+    activeSavedScenarioInFlightRef.current = true;
     setActiveSavedScenarioError(null);
     setActiveSavedScenarioBusyId(savedScenarioId);
     try {
@@ -2155,11 +2170,13 @@ function WorkspacePageContent({
       }
     } finally {
       if (
-        isMountedRef.current &&
         activeSavedScenarioRequestVersionRef.current === requestVersion &&
         workspaceEpochRef.current === startWorkspaceEpoch
       ) {
-        setActiveSavedScenarioBusyId(null);
+        activeSavedScenarioInFlightRef.current = false;
+        if (isMountedRef.current) {
+          setActiveSavedScenarioBusyId(null);
+        }
       }
     }
   }
@@ -3601,6 +3618,7 @@ function WorkspacePageContent({
                 savedScenario.saved_scenario_id ===
                 currentWorkspace.session.current_saved_scenario_id;
               const useBusy = activeSavedScenarioBusyId === savedScenario.saved_scenario_id;
+              const useDisabled = activeSavedScenarioBusyId !== null;
 
               return (
                 <ScenarioSummaryCard
@@ -3609,6 +3627,7 @@ function WorkspacePageContent({
                   activeVersion={activeVersion}
                   isActive={isActive}
                   useBusy={useBusy}
+                  useDisabled={useDisabled}
                   useError={
                     useBusy || isActive
                       ? null
