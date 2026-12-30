@@ -280,7 +280,32 @@ function displayStops(scenario: { route_sequence: string[]; route_stops?: string
     : scenario.route_sequence.map((stop) => readableInternalStop(stop, []));
 }
 
-function namedRouteOrigin(routeStops: string[] | undefined, routeSequence: string[]): string | null {
+function isOriginStopId(stop: string | undefined): boolean {
+  return Boolean(stop && /^dest[-_]origin[-_]/i.test(stop));
+}
+
+function namedRouteOrigin(
+  routeStops: string[] | undefined,
+  routeSequence: string[],
+  placeMarkers?: MapPlaceMarker[] | null
+): string | null {
+  const orderedMarkers = [...(placeMarkers ?? [])].sort(
+    (left, right) => left.route_index - right.route_index
+  );
+  const leadingMarker = orderedMarkers.length > routeSequence.length ? orderedMarkers[0] : null;
+  const leadingStopId = leadingMarker?.source_id || routeSequence[0];
+  const hasMultipleStops = Math.max(orderedMarkers.length, routeSequence.length) > 1;
+
+  if (hasMultipleStops && isOriginStopId(leadingStopId)) {
+    if (routeStops?.length && !/^dest[-_]/i.test(routeStops[0])) {
+      return routeStops[0];
+    }
+    if (leadingMarker?.label && !/^dest[-_]/i.test(leadingMarker.label)) {
+      return leadingMarker.label;
+    }
+    return readableInternalStop(leadingStopId, []);
+  }
+
   if (!routeStops?.length || /^dest[-_]/i.test(routeStops[0])) {
     return null;
   }
@@ -369,9 +394,13 @@ function timelineStopLabels(
     }
   }
 
+  const alignedWithExplicitOrigin =
+    isOriginStopId(routeSequence[0]) && routeStops?.length === routeSequence.length;
   return routeSequence.map((stop, index) =>
     labelsByRouteIndex.get(index) ??
-    (!origin && routeStops?.[index] ? routeStops[index] : readableInternalStop(stop, destinationLabels))
+    ((!origin || alignedWithExplicitOrigin) && routeStops?.[index]
+      ? routeStops[index]
+      : readableInternalStop(stop, destinationLabels))
   );
 }
 
@@ -511,7 +540,7 @@ function buildTimelineStops(
     orderedMarkers.map((marker) => [marker.source_id, marker])
   );
 
-  const checkpoints =
+  const rawCheckpoints =
     orderedMarkers.length > routeSequence.length
       ? orderedMarkers.map((marker) => ({
           stopId: marker.source_id || routeSequence[marker.route_index] || marker.id,
@@ -533,14 +562,36 @@ function buildTimelineStops(
           };
         });
 
+  const removedOrigin =
+    rawCheckpoints.length > 1 && isOriginStopId(rawCheckpoints[0].stopId)
+      ? rawCheckpoints[0]
+      : null;
+  const checkpoints = removedOrigin ? rawCheckpoints.slice(1) : rawCheckpoints;
+
   if (checkpoints.length === 0) {
     return [];
   }
 
+  const checkpointSegments =
+    removedOrigin && routeSegments
+      ? routeSegments.filter((segment, index) => {
+          if (removedOrigin.markerId != null && segment.from_marker_id != null) {
+            return segment.from_marker_id !== removedOrigin.markerId;
+          }
+          if (segment.from_stop_id != null) {
+            return segment.from_stop_id !== removedOrigin.stopId;
+          }
+          if (segment.from_route_index != null) {
+            return segment.from_route_index !== removedOrigin.routeIndex;
+          }
+          return index > 0;
+        })
+      : routeSegments;
+
   const duration = tripDuration;
   const stopIds = checkpoints.map((checkpoint) => checkpoint.stopId);
   const weights =
-    timelineWeightsFromSegments(stopIds, routeSegments) ?? checkpoints.map(() => 1);
+    timelineWeightsFromSegments(stopIds, checkpointSegments) ?? checkpoints.map(() => 1);
   const spans = allocateDaySpans(duration, weights);
   let nextDay = 1;
 
@@ -2134,7 +2185,8 @@ function WorkspacePageContent({
     [];
   const timelineDepartureOrigin = namedRouteOrigin(
     selectedRuntimeScenario?.route_stops,
-    timelineRouteSequence
+    timelineRouteSequence,
+    selectedRuntimeScenario?.map_view?.place_markers
   );
   const timelineStops = buildTimelineStops(
     timelineRouteSequence,
