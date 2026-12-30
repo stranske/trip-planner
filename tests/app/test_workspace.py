@@ -4002,8 +4002,9 @@ def test_workspace_reject_only_route_survives_reload(client: TestClient, action_
 
 
 @pytest.mark.parametrize("rejection_surface", ["planner", "route_comparison"])
+@pytest.mark.parametrize("accept_surface", ["feedback", "client_tool"])
 def test_workspace_stale_accept_preserves_committed_rejection(
-    client: TestClient, rejection_surface: str
+    client: TestClient, rejection_surface: str, accept_surface: str
 ) -> None:
     created = client.post(
         "/api/trips",
@@ -4034,10 +4035,24 @@ def test_workspace_stale_accept_preserves_committed_rejection(
     assert rejected.status_code == 200, rejected.text
     assert rejected.json()["planner_panel_state"]["option_set"]["options"] == []
 
-    stale_accept = client.post(
-        feedback_url,
-        json=_planner_feedback_body(second_tab.json(), action_type="accept"),
-    )
+    feedback_body = _planner_feedback_body(second_tab.json(), action_type="accept")
+    presentation_id = feedback_body["presentation_id"]
+    if accept_surface == "client_tool":
+        stale_accept = client.post(
+            f"/api/planner/{created.json()['trip']['trip_id']}/turns",
+            json={
+                "message": "Accept this route",
+                "observed_presentation_id": presentation_id,
+                "tool_calls": [
+                    {
+                        "tool_name": "record_option_feedback",
+                        "arguments": {**feedback_body, "option_id": option_id},
+                    }
+                ],
+            },
+        )
+    else:
+        stale_accept = client.post(feedback_url, json=feedback_body)
     reloaded = client.get(url)
     assert reloaded.status_code == 200, reloaded.text
     payload = reloaded.json()
@@ -4045,7 +4060,19 @@ def test_workspace_stale_accept_preserves_committed_rejection(
     assert option_id in presentation["rejected_option_ids"]
     assert presentation["selected_option_id"] is None
     assert payload["route_comparison"]["lead_scenario_id"] is None
-    assert stale_accept.status_code == 409, stale_accept.text
+    if accept_surface == "feedback":
+        assert stale_accept.status_code == 409, stale_accept.text
+    else:
+        assert stale_accept.status_code == 200, stale_accept.text
+        reply = stale_accept.json()["messages"][-1]
+        assert "Review the updated options" in reply["content"]
+        (call,) = [
+            call for call in reply["tool_calls"] if call["tool_name"] == "record_option_feedback"
+        ]
+        assert call["status"] == "error"
+        assert call["mutates_state"] is False
+        assert call["error_code"] == call["output"]["error_code"] == "stale_presentation"
+        assert call["output"]["rejected_presentation_id"] == presentation_id
 
 
 def test_workspace_option_feedback_reuses_recent_presentation_ids(client: TestClient) -> None:
