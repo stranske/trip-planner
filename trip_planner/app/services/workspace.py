@@ -3582,6 +3582,11 @@ def submit_workspace_option_feedback(
         if session.recent_option_presentations
         else _default_workspace_presentation(trip_id, session.updated_at)
     )
+    if action_type == "accept" and _workspace_option_is_rejected(
+        [presentation_snapshot], presentation, trip_id=trip_id, option_id=option_id
+    ):
+        raise WorkspaceStalePresentationError("Option was rejected. Refresh first.")
+
     already_selected = presentation_snapshot.get("selected_option_id") == option_id
     presentation.surfaced_option_ids = valid_option_ids
     presentation.option_set_id = option_set_id

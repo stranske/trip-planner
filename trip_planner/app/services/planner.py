@@ -2143,14 +2143,29 @@ def _prepare_planner_turn_runtime(
         *(tool_calls or []),
         *_implicit_notebook_tool_calls(normalized_message),
     ]:
-        result = execute_planner_tool_call(
-            db_session,
-            user=user,
-            trip_id=trip_id,
-            tool_name=str(tool_call.get("tool_name") or ""),
-            arguments=tool_call.get("arguments") or {},
-        )
-        executed_tool_calls.append(result.to_dict())
+        tool_name = str(tool_call.get("tool_name") or "")
+        arguments = tool_call.get("arguments") or {}
+        try:
+            result = execute_planner_tool_call(
+                db_session, user=user, trip_id=trip_id, tool_name=tool_name, arguments=arguments
+            )
+        except WorkspaceStalePresentationError as error:
+            presentation_id = str(arguments["presentation_id"]).strip()
+            executed_tool_calls.append(
+                _tool_call_error(
+                    tool_name,
+                    str(error),
+                    error_code="stale_presentation",
+                    output_extra={
+                        "reason": "stale_presentation",
+                        "observed_presentation_id": normalized_observed_presentation_id,
+                        "submitted_presentation_id": presentation_id,
+                        "rejected_presentation_id": presentation_id,
+                    },
+                )
+            )
+        else:
+            executed_tool_calls.append(result.to_dict())
 
     try:
         workspace_payload = get_cached_workspace_payload(db_session, user=user, trip_id=trip_id)
