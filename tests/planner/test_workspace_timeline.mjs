@@ -49,6 +49,13 @@ test("destination-only route_stops do not replace the explicit origin departure 
   assert.equal(namedRouteOrigin(destOnlyStops, routeSequence, markers), "Boston");
 });
 
+test("a map marker with a shifted destination label does not rename the departure", () => {
+  const destOnlyStops = routeStops.slice(1);
+  const shiftedMarkers = destOnlyStops.map((label, index) => ({ ...markers[index], label }));
+
+  assert.equal(namedRouteOrigin(destOnlyStops, routeSequence, shiftedMarkers), "Boston");
+});
+
 test("the departure is excluded from checkpoints and all eight days go to destinations", () => {
   const labels = timelineStopLabels(routeSequence, routeStops);
   const stops = buildTimelineStops(routeSequence, 8, segments, labels, markers);

@@ -35,6 +35,17 @@ export function namedRouteOrigin(
   const stopCount = Math.max(orderedMarkers.length, routeSequence.length);
 
   if (stopCount > 1 && isOriginStopId(leadingStopId)) {
+    const markerLabel =
+      leadingMarker?.label ??
+      orderedMarkers.find((marker) => marker.source_id === leadingStopId)?.label;
+    // Map payloads can pair destination-only labels with IDs starting at the origin.
+    if (
+      routeStops?.length === routeSequence.length - 1 &&
+      orderedMarkers.length === routeStops.length &&
+      markerLabel === routeStops[0]
+    ) {
+      return readableInternalStop(leadingStopId, []);
+    }
     if (
       routeStops?.[0] &&
       !/^dest[-_]/i.test(routeStops[0]) &&
@@ -44,9 +55,6 @@ export function namedRouteOrigin(
     ) {
       return routeStops[0];
     }
-    const markerLabel =
-      leadingMarker?.label ??
-      orderedMarkers.find((marker) => marker.source_id === leadingStopId)?.label;
     if (markerLabel && !/^dest[-_]/i.test(markerLabel)) {
       return markerLabel;
     }
