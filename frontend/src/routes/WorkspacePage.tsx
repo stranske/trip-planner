@@ -912,6 +912,7 @@ function ScenarioSummaryCard({
   activeVersion,
   isActive,
   useBusy,
+  useDisabled,
   useError,
   onUse,
 }: {
@@ -919,6 +920,7 @@ function ScenarioSummaryCard({
   activeVersion: SavedScenarioRecord["versions"][number] | undefined;
   isActive: boolean;
   useBusy: boolean;
+  useDisabled: boolean;
   useError: string | null;
   onUse: () => void;
 }) {
@@ -929,7 +931,12 @@ function ScenarioSummaryCard({
       <p>{activeVersion?.summary ?? "No saved summary yet."}</p>
       {isActive ? null : (
         <>
-          <button type="button" className="secondary-button" disabled={useBusy} onClick={onUse}>
+          <button
+            type="button"
+            className="secondary-button"
+            disabled={useBusy || useDisabled}
+            onClick={onUse}
+          >
             {useBusy ? "Saving…" : "Use this idea"}
           </button>
           {useError ? <p className="form-error">{useError}</p> : null}
@@ -1305,6 +1312,84 @@ function mergeActiveSavedScenarioSwitch(
       updated_at: switched.session.updated_at,
     },
   };
+}
+
+type ActiveSavedScenarioSwitchListener = {
+  onStart: (savedScenarioId: string) => void;
+  onSuccess: (nextWorkspace: WorkspaceData) => void;
+  onError: (savedScenarioId: string, error: unknown) => void;
+  onSettled: () => void;
+};
+
+type ActiveSavedScenarioSwitchEntry = {
+  savedScenarioId: string;
+};
+
+// Keep in-flight active-saved-idea switches per trip outside component state so
+// unmounting/remounting or workspace prop refreshes cannot drop the guard while
+// an earlier PUT is still pending on the server.
+const activeSavedScenarioSwitchesByTrip = new Map<string, ActiveSavedScenarioSwitchEntry>();
+const activeSavedScenarioListenersByTrip = new Map<
+  string,
+  Set<ActiveSavedScenarioSwitchListener>
+>();
+
+function getInFlightActiveSavedScenarioId(tripId: string): string | null {
+  return activeSavedScenarioSwitchesByTrip.get(tripId)?.savedScenarioId ?? null;
+}
+
+function subscribeActiveSavedScenarioSwitch(
+  tripId: string,
+  listener: ActiveSavedScenarioSwitchListener
+): () => void {
+  let listeners = activeSavedScenarioListenersByTrip.get(tripId);
+  if (!listeners) {
+    listeners = new Set();
+    activeSavedScenarioListenersByTrip.set(tripId, listeners);
+  }
+  listeners.add(listener);
+  return () => {
+    const currentListeners = activeSavedScenarioListenersByTrip.get(tripId);
+    if (!currentListeners) {
+      return;
+    }
+    currentListeners.delete(listener);
+    if (currentListeners.size === 0) {
+      activeSavedScenarioListenersByTrip.delete(tripId);
+    }
+  };
+}
+
+async function runActiveSavedScenarioSwitch(
+  tripId: string,
+  savedScenarioId: string
+): Promise<void> {
+  if (activeSavedScenarioSwitchesByTrip.has(tripId)) {
+    return;
+  }
+  const entry: ActiveSavedScenarioSwitchEntry = { savedScenarioId };
+  activeSavedScenarioSwitchesByTrip.set(tripId, entry);
+  for (const listener of [...(activeSavedScenarioListenersByTrip.get(tripId) ?? [])]) {
+    listener.onStart(savedScenarioId);
+  }
+  try {
+    const nextWorkspace = await setWorkspaceActiveSavedScenario(tripId, savedScenarioId);
+    if (activeSavedScenarioSwitchesByTrip.get(tripId) === entry) {
+      activeSavedScenarioSwitchesByTrip.delete(tripId);
+    }
+    for (const listener of [...(activeSavedScenarioListenersByTrip.get(tripId) ?? [])]) {
+      listener.onSuccess(nextWorkspace);
+      listener.onSettled();
+    }
+  } catch (error) {
+    if (activeSavedScenarioSwitchesByTrip.get(tripId) === entry) {
+      activeSavedScenarioSwitchesByTrip.delete(tripId);
+    }
+    for (const listener of [...(activeSavedScenarioListenersByTrip.get(tripId) ?? [])]) {
+      listener.onError(savedScenarioId, error);
+      listener.onSettled();
+    }
+  }
 }
 
 function mergeStalePlannerRefresh(
@@ -1706,7 +1791,9 @@ function WorkspacePageContent({
   const [routeOptionError, setRouteOptionError] = useState<string | null>(null);
   const [routeOptionBusyLabel, setRouteOptionBusyLabel] = useState<string | null>(null);
   const [routeOptionSuccess, setRouteOptionSuccess] = useState<string | null>(null);
-  const [activeSavedScenarioBusyId, setActiveSavedScenarioBusyId] = useState<string | null>(null);
+  const [activeSavedScenarioBusyId, setActiveSavedScenarioBusyId] = useState<string | null>(() =>
+    getInFlightActiveSavedScenarioId(workspace.trip_record.trip.trip_id)
+  );
   const [activeSavedScenarioError, setActiveSavedScenarioError] = useState<{
     savedScenarioId: string;
     message: string;
@@ -1732,7 +1819,6 @@ function WorkspacePageContent({
   const planningModeRequestVersionRef = useRef(0);
   const planningModeBusyOwner = useRef(0);
   const decisionAnswerRequestVersionRef = useRef(0);
-  const activeSavedScenarioRequestVersionRef = useRef(0);
   const activeSavedScenarioAppliedVersionRef = useRef(0);
   const workspaceEpochRef = useRef(0);
   const rejectedPresentationIdsRef = useRef<Set<string>>(new Set());
@@ -1774,6 +1860,52 @@ function WorkspacePageContent({
       staleFeedbackRecoveryInFlightRef.current = false;
     };
   }, []);
+
+  useEffect(() => {
+    const tripId = workspace.trip_record.trip.trip_id;
+    setActiveSavedScenarioBusyId(getInFlightActiveSavedScenarioId(tripId));
+    return subscribeActiveSavedScenarioSwitch(tripId, {
+      onStart: (savedScenarioId) => {
+        if (!isMountedRef.current) {
+          return;
+        }
+        setActiveSavedScenarioError(null);
+        setActiveSavedScenarioBusyId(savedScenarioId);
+      },
+      onSuccess: (nextWorkspace) => {
+        if (!isMountedRef.current) {
+          return;
+        }
+        activeSavedScenarioAppliedVersionRef.current += 1;
+        currentWorkspaceRef.current = mergeActiveSavedScenarioSwitch(
+          currentWorkspaceRef.current,
+          nextWorkspace
+        );
+        setCurrentWorkspace((current) => {
+          const merged = mergeActiveSavedScenarioSwitch(current, nextWorkspace);
+          currentWorkspaceRef.current = merged;
+          return merged;
+        });
+        setSelectedScenarioId(resolveMapScenarioId(currentWorkspaceRef.current));
+      },
+      onError: (savedScenarioId, error) => {
+        if (!isMountedRef.current) {
+          return;
+        }
+        setActiveSavedScenarioError({
+          savedScenarioId,
+          message:
+            error instanceof Error ? error.message : "Could not save that choice.",
+        });
+      },
+      onSettled: () => {
+        if (!isMountedRef.current) {
+          return;
+        }
+        setActiveSavedScenarioBusyId(getInFlightActiveSavedScenarioId(tripId));
+      },
+    });
+  }, [workspace.trip_record.trip.trip_id]);
   useEffect(() => {
     // A delayed response belongs to the workspace that requested it. Leaving or
     // reloading that workspace must not navigate the browser to its old form.
@@ -1798,7 +1930,6 @@ function WorkspacePageContent({
       invalidatePendingFeedbackResponses();
       planningModeRequestVersionRef.current += 1;
       decisionAnswerRequestVersionRef.current += 1;
-      activeSavedScenarioRequestVersionRef.current += 1;
       staleFeedbackConflictVersionRef.current += 1;
       rejectedPresentationIdsRef.current.clear();
       answeredDecisionIdsDuringRecoveryRef.current.clear();
@@ -1806,7 +1937,9 @@ function WorkspacePageContent({
       invalidateStaleFeedbackRecovery(true);
       setPlannerError(null);
       setPlannerBusyLabel(null);
-      setActiveSavedScenarioBusyId(null);
+      setActiveSavedScenarioBusyId(
+        getInFlightActiveSavedScenarioId(workspace.trip_record.trip.trip_id)
+      );
       setActiveSavedScenarioError(null);
     }
     currentWorkspaceRef.current = workspace;
@@ -2111,57 +2244,14 @@ function WorkspacePageContent({
   }
 
   async function handleUseSavedScenario(savedScenarioId: string) {
-    if (savedScenarioId === currentWorkspace.session.current_saved_scenario_id) {
+    const tripId = currentWorkspaceRef.current.trip_record.trip.trip_id;
+    if (
+      getInFlightActiveSavedScenarioId(tripId) !== null ||
+      savedScenarioId === currentWorkspaceRef.current.session.current_saved_scenario_id
+    ) {
       return;
     }
-    const requestVersion = ++activeSavedScenarioRequestVersionRef.current;
-    const startWorkspaceEpoch = workspaceEpochRef.current;
-    setActiveSavedScenarioError(null);
-    setActiveSavedScenarioBusyId(savedScenarioId);
-    try {
-      const nextWorkspace = await setWorkspaceActiveSavedScenario(
-        trip.trip_id,
-        savedScenarioId
-      );
-      if (
-        !isMountedRef.current ||
-        activeSavedScenarioRequestVersionRef.current !== requestVersion ||
-        workspaceEpochRef.current !== startWorkspaceEpoch
-      ) {
-        return;
-      }
-      activeSavedScenarioAppliedVersionRef.current += 1;
-      currentWorkspaceRef.current = mergeActiveSavedScenarioSwitch(
-        currentWorkspaceRef.current,
-        nextWorkspace
-      );
-      setCurrentWorkspace((current) => {
-        const merged = mergeActiveSavedScenarioSwitch(current, nextWorkspace);
-        currentWorkspaceRef.current = merged;
-        return merged;
-      });
-      setSelectedScenarioId(resolveMapScenarioId(currentWorkspaceRef.current));
-    } catch (error) {
-      if (
-        isMountedRef.current &&
-        activeSavedScenarioRequestVersionRef.current === requestVersion &&
-        workspaceEpochRef.current === startWorkspaceEpoch
-      ) {
-        setActiveSavedScenarioError({
-          savedScenarioId,
-          message:
-            error instanceof Error ? error.message : "Could not save that choice.",
-        });
-      }
-    } finally {
-      if (
-        isMountedRef.current &&
-        activeSavedScenarioRequestVersionRef.current === requestVersion &&
-        workspaceEpochRef.current === startWorkspaceEpoch
-      ) {
-        setActiveSavedScenarioBusyId(null);
-      }
-    }
+    await runActiveSavedScenarioSwitch(tripId, savedScenarioId);
   }
 
   async function handlePlanningModeChange(mode: PlanningMode) {
@@ -3601,6 +3691,7 @@ function WorkspacePageContent({
                 savedScenario.saved_scenario_id ===
                 currentWorkspace.session.current_saved_scenario_id;
               const useBusy = activeSavedScenarioBusyId === savedScenario.saved_scenario_id;
+              const useDisabled = activeSavedScenarioBusyId !== null;
 
               return (
                 <ScenarioSummaryCard
@@ -3609,6 +3700,7 @@ function WorkspacePageContent({
                   activeVersion={activeVersion}
                   isActive={isActive}
                   useBusy={useBusy}
+                  useDisabled={useDisabled}
                   useError={
                     useBusy || isActive
                       ? null
