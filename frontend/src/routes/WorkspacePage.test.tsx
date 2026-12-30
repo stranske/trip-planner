@@ -1298,6 +1298,234 @@ describe("WorkspacePage", () => {
     });
   });
 
+  it("keeps the active saved switch guard across unmount and remount so a pending earlier PUT cannot overwrite a later choice", async () => {
+    const baseWorkspace = workspaceWithThirdSavedIdea();
+    let persistedSavedScenarioId = baseWorkspace.session.current_saved_scenario_id;
+    const pendingPuts: Array<{
+      savedScenarioId: string;
+      commitAndResolve: () => void;
+    }> = [];
+
+    mockedSetWorkspaceActiveSavedScenario.mockImplementation((_tripId, savedScenarioId) => {
+      const request = deferred<WorkspaceData>();
+      pendingPuts.push({
+        savedScenarioId,
+        commitAndResolve: () => {
+          persistedSavedScenarioId = savedScenarioId;
+          request.resolve({
+            ...baseWorkspace,
+            session: {
+              ...baseWorkspace.session,
+              current_saved_scenario_id: persistedSavedScenarioId,
+            },
+          });
+        },
+      });
+      return request.promise;
+    });
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(baseWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    const firstMount = renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+
+    const firstUseButtons = await screen.findAllByRole("button", { name: "Use this idea" });
+    await user.click(firstUseButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    });
+    expect(pendingPuts).toHaveLength(1);
+
+    // Leave the workspace before the first PUT settles, then remount with stale loader data.
+    firstMount.unmount();
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({ ...baseWorkspace }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    await user.click(screen.getByText("Planning details"));
+
+    expect(await screen.findByRole("button", { name: "Saving…" })).toBeDisabled();
+    const naraCard = screen
+      .getByRole("heading", { name: "Nara day-trip variant" })
+      .closest("article");
+    expect(naraCard).not.toBeNull();
+    const naraButtonOnRemount = within(naraCard as HTMLElement).getByRole("button", {
+      name: "Use this idea",
+    });
+    expect(naraButtonOnRemount).toBeDisabled();
+
+    // Neither a user click nor a direct click event may start an overlapping PUT while A is pending.
+    await user.click(naraButtonOnRemount);
+    fireEvent.click(naraButtonOnRemount);
+    expect(pendingPuts).toHaveLength(1);
+
+    // Resolve any pending PUTs newest-first so an overlapping PUT would overwrite persisted state.
+    await act(async () => {
+      for (let index = pendingPuts.length - 1; index >= 0; index -= 1) {
+        pendingPuts[index].commitAndResolve();
+      }
+    });
+
+    expect(pendingPuts).toHaveLength(1);
+    expect(persistedSavedScenarioId).toBe("saved-scenario:osaka-fallback");
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("heading", { name: "Osaka rainy-day fallback" })
+          .closest("article")
+      ).toHaveClass("scenario-card-active");
+    });
+
+    // Once A has settled, the remounted page allows selecting B and persists B cleanly.
+    const enabledNaraButton = within(naraCard as HTMLElement).getByRole("button", {
+      name: "Use this idea",
+    });
+    expect(enabledNaraButton).toBeEnabled();
+    await user.click(enabledNaraButton);
+    expect(pendingPuts).toHaveLength(2);
+    await act(async () => {
+      pendingPuts[1].commitAndResolve();
+    });
+
+    expect(persistedSavedScenarioId).toBe("saved-scenario:nara-alt");
+    await waitFor(() => {
+      expect(naraCard).toHaveClass("scenario-card-active");
+    });
+  });
+
+  it("keeps the active saved switch guard when the workspace prop refreshes for the same trip while a PUT is in flight", async () => {
+    const baseWorkspace = workspaceWithThirdSavedIdea();
+    let persistedSavedScenarioId = baseWorkspace.session.current_saved_scenario_id;
+    const pendingPuts: Array<{
+      savedScenarioId: string;
+      commitAndResolve: () => void;
+    }> = [];
+
+    mockedSetWorkspaceActiveSavedScenario.mockImplementation((_tripId, savedScenarioId) => {
+      const request = deferred<WorkspaceData>();
+      pendingPuts.push({
+        savedScenarioId,
+        commitAndResolve: () => {
+          persistedSavedScenarioId = savedScenarioId;
+          request.resolve({
+            ...baseWorkspace,
+            session: {
+              ...baseWorkspace.session,
+              current_saved_scenario_id: persistedSavedScenarioId,
+            },
+          });
+        },
+      });
+      return request.promise;
+    });
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(baseWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    const view = renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+
+    const useButtons = await screen.findAllByRole("button", { name: "Use this idea" });
+    await user.click(useButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    });
+
+    // Simulate a same-trip loader revalidation delivering a fresh workspace object reference.
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...baseWorkspace,
+        session: { ...baseWorkspace.session },
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    view.rerender(
+      <TestMemoryRouter>
+        <WorkspacePage />
+      </TestMemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    });
+    const naraCard = screen
+      .getByRole("heading", { name: "Nara day-trip variant" })
+      .closest("article");
+    expect(naraCard).not.toBeNull();
+    const naraButton = within(naraCard as HTMLElement).getByRole("button", {
+      name: "Use this idea",
+    });
+    expect(naraButton).toBeDisabled();
+    fireEvent.click(naraButton);
+    expect(pendingPuts).toHaveLength(1);
+
+    await act(async () => {
+      pendingPuts[0].commitAndResolve();
+    });
+
+    expect(persistedSavedScenarioId).toBe("saved-scenario:osaka-fallback");
+    await waitFor(() => {
+      expect(
+        screen
+          .getByRole("heading", { name: "Osaka rainy-day fallback" })
+          .closest("article")
+      ).toHaveClass("scenario-card-active");
+    });
+  });
+
+  it("clears the active saved switch busy state and surfaces errors after a remount", async () => {
+    const baseWorkspace = workspaceWithThirdSavedIdea();
+    const switchRequest = deferred<WorkspaceData>();
+    mockedSetWorkspaceActiveSavedScenario.mockReturnValueOnce(switchRequest.promise);
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(baseWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    const firstMount = renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    const user = userEvent.setup();
+    await user.click(screen.getByText("Planning details"));
+
+    const useButtons = await screen.findAllByRole("button", { name: "Use this idea" });
+    await user.click(useButtons[0]);
+    await waitFor(() => {
+      expect(screen.getByRole("button", { name: "Saving…" })).toBeDisabled();
+    });
+
+    firstMount.unmount();
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({ ...baseWorkspace }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await screen.findByLabelText("Message the planner");
+    await user.click(screen.getByText("Planning details"));
+    expect(await screen.findByRole("button", { name: "Saving…" })).toBeDisabled();
+
+    await act(async () => {
+      switchRequest.reject(new Error("Could not switch to Osaka."));
+    });
+
+    expect(await screen.findByText("Could not switch to Osaka.")).toBeInTheDocument();
+    const reenabledButtons = await screen.findAllByRole("button", { name: "Use this idea" });
+    expect(reenabledButtons).toHaveLength(2);
+    for (const button of reenabledButtons) {
+      expect(button).toBeEnabled();
+    }
+  });
+
   it("shows an active-saved error only on the card that failed when multiple exist", async () => {
     mockedSetWorkspaceActiveSavedScenario.mockImplementation((_, savedScenarioId) => {
       if (savedScenarioId === "saved-scenario:osaka-fallback") {
