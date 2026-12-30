@@ -49,6 +49,19 @@ test("destination-only route_stops do not replace the explicit origin departure 
   assert.equal(namedRouteOrigin(destOnlyStops, routeSequence, markers), "Boston");
 });
 
+test("a destination with an overlapping name does not replace an omitted departure label", () => {
+  const sequence = ["dest-origin-west-new-york", "dest-city-new-york", "dest-city-boston"];
+  const destinationNames = ["New York", "Boston"];
+  const routeMarkers = sequence.map((source_id, index) => ({
+    ...markers[index],
+    source_id,
+    label: ["West New York, NJ", ...destinationNames][index],
+  }));
+
+  assert.equal(namedRouteOrigin(destinationNames, sequence, routeMarkers), "West New York, NJ");
+  assert.equal(namedRouteOrigin(destinationNames, sequence), "West New York");
+});
+
 test("a map marker with a shifted destination label does not rename the departure", () => {
   const destOnlyStops = routeStops.slice(1);
   const shiftedMarkers = destOnlyStops.map((label, index) => ({ ...markers[index], label }));
