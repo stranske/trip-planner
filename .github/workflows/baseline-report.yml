@@ -36,8 +36,9 @@ jobs:
       - name: Install dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -e .
-          pip install "app-baseline-kit @ git+https://github.com/stranske/Workflows.git#subdirectory=packages/app-baseline-kit"
+          # The dev extra carries numpy (needed by the num_regression fixture)
+          # and app-baseline-kit.
+          pip install -e ".[dev]"
 
       - name: Run baseline suite (regenerates the coverage report)
         env:
