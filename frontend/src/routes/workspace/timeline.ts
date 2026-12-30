@@ -137,9 +137,14 @@ export function timelineStopLabels(
   routeSequence: string[],
   routeStops: string[] | undefined
 ): string[] {
-  if (isOriginStopId(routeSequence[0]) && routeStops?.length === routeSequence.length) {
-    // Explicit-origin payloads align labels and IDs by position, even when names overlap.
-    return routeSequence.map((stop, index) => routeStops[index] || readableInternalStop(stop, []));
+  if (isOriginStopId(routeSequence[0]) && routeStops) {
+    const labelOffset = routeSequence.length - routeStops.length;
+    if (labelOffset === 0 || labelOffset === 1) {
+      // Destination labels align by position even when the departure label is omitted.
+      return routeSequence.map(
+        (stop, index) => routeStops[index - labelOffset] || readableInternalStop(stop, [])
+      );
+    }
   }
   const origin = namedRouteOrigin(routeStops, routeSequence);
   const destinationLabels = routeStops ? (origin ? routeStops.slice(1) : routeStops) : [];

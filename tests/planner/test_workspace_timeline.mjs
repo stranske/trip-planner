@@ -49,6 +49,21 @@ test("destination-only route_stops do not replace the explicit origin departure 
   assert.equal(namedRouteOrigin(destOnlyStops, routeSequence, markers), "Boston");
 });
 
+test("destination-only route stops preserve day-plan labels when IDs lose the original spelling", () => {
+  const sequence = ["dest-origin-boston", "dest-city-montr-al", "dest-city-toronto"];
+  const names = ["Montréal", "Toronto"];
+  const labels = timelineStopLabels(sequence, names);
+  const stops = buildTimelineStops(sequence, 4, undefined, labels);
+
+  assert.deepEqual(
+    stops.map(({ label, startDay, endDay }) => [label, startDay, endDay]),
+    [
+      ["Montréal", 1, 2],
+      ["Toronto", 3, 4],
+    ],
+  );
+});
+
 test("a destination with an overlapping name does not replace an omitted departure label", () => {
   const sequence = ["dest-origin-west-new-york", "dest-city-new-york", "dest-city-boston"];
   const destinationNames = ["New York", "Boston"];
