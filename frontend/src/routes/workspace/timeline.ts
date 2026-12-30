@@ -120,6 +120,10 @@ export function timelineStopLabels(
   routeSequence: string[],
   routeStops: string[] | undefined
 ): string[] {
+  if (isOriginStopId(routeSequence[0]) && routeStops?.length === routeSequence.length) {
+    // Explicit-origin payloads align labels and IDs by position, even when names overlap.
+    return routeSequence.map((stop, index) => routeStops[index] || readableInternalStop(stop, []));
+  }
   const origin = namedRouteOrigin(routeStops, routeSequence);
   const destinationLabels = routeStops ? (origin ? routeStops.slice(1) : routeStops) : [];
   const labelsByRouteIndex = new Map<number, string>();
@@ -135,11 +139,9 @@ export function timelineStopLabels(
     }
   }
 
-  const alignedWithExplicitOrigin =
-    isOriginStopId(routeSequence[0]) && routeStops?.length === routeSequence.length;
   return routeSequence.map((stop, index) =>
     labelsByRouteIndex.get(index) ??
-    ((!origin || alignedWithExplicitOrigin) && routeStops?.[index]
+    (!origin && routeStops?.[index]
       ? routeStops[index]
       : readableInternalStop(stop, destinationLabels))
   );

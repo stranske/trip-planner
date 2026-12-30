@@ -79,3 +79,18 @@ test("a long departure leg does not change how days are allocated to destination
     ],
   );
 });
+
+test("aligned day-plan labels stay with their own stops when city names overlap", () => {
+  const sequence = ["dest-origin-boston", "dest-city-london", "dest-city-city-of-london"];
+  const names = ["Boston", "London", "City of London"];
+  const labels = timelineStopLabels(sequence, names);
+  const stops = buildTimelineStops(sequence, 4, undefined, labels);
+
+  assert.deepEqual(
+    stops.map(({ stopId, label, startDay, endDay }) => [stopId, label, startDay, endDay]),
+    [
+      ["dest-city-london", "London", 1, 2],
+      ["dest-city-city-of-london", "City of London", 3, 4],
+    ],
+  );
+});
