@@ -4001,6 +4001,53 @@ def test_workspace_reject_only_route_survives_reload(client: TestClient, action_
     assert rejected_event["event_kind"] == "option_rejected"
 
 
+@pytest.mark.parametrize("rejection_surface", ["planner", "route_comparison"])
+def test_workspace_stale_accept_preserves_committed_rejection(
+    client: TestClient, rejection_surface: str
+) -> None:
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Kyoto revisit",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 5, "primary_regions": ["Kyoto"]},
+        },
+    )
+    assert created.status_code == 201, created.text
+    url = f"/api/workspace/{created.json()['trip']['trip_id']}"
+    first_tab = client.get(url)
+    second_tab = client.get(url)
+    assert first_tab.status_code == second_tab.status_code == 200
+    (option,) = second_tab.json()["planner_panel_state"]["option_set"]["options"]
+    option_id = option["option_id"]
+    feedback_url = f"{url}/planner/options/{option_id}/feedback"
+
+    if rejection_surface == "planner":
+        rejected = client.post(
+            feedback_url,
+            json=_planner_feedback_body(first_tab.json(), action_type="reject"),
+        )
+    else:
+        rejected = client.post(
+            f"{url}/route-options/{option_id}/action", json={"action_type": "reject"}
+        )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["planner_panel_state"]["option_set"]["options"] == []
+
+    stale_accept = client.post(
+        feedback_url,
+        json=_planner_feedback_body(second_tab.json(), action_type="accept"),
+    )
+    reloaded = client.get(url)
+    assert reloaded.status_code == 200, reloaded.text
+    payload = reloaded.json()
+    presentation = payload["session"]["recent_option_presentations"][0]
+    assert option_id in presentation["rejected_option_ids"]
+    assert presentation["selected_option_id"] is None
+    assert payload["route_comparison"]["lead_scenario_id"] is None
+    assert stale_accept.status_code == 409, stale_accept.text
+
+
 def test_workspace_option_feedback_reuses_recent_presentation_ids(client: TestClient) -> None:
     created = client.post(
         "/api/trips",
