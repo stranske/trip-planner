@@ -1,0 +1,66 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  buildTimelineStops,
+  namedRouteOrigin,
+  timelineStopLabels,
+} from "../../frontend/src/routes/workspace/timeline.ts";
+
+const routeSequence = [
+  "dest-origin-boston",
+  "dest-city-chicago",
+  "dest-city-denver",
+  "dest-city-seattle",
+];
+const routeStops = ["Boston", "Chicago", "Denver", "Seattle"];
+const markers = routeSequence.map((stopId, index) => ({
+  id: `route-stop:${index + 1}`,
+  source_id: stopId,
+  label: routeStops[index],
+  route_index: index,
+}));
+const segments = [256, 264, 277].map((duration, index) => ({
+  from_marker_id: markers[index].id,
+  to_marker_id: markers[index + 1].id,
+  duration_minutes: duration,
+}));
+
+test("an explicit first stop supplies the separate departure label", () => {
+  assert.equal(namedRouteOrigin(routeStops, routeSequence, markers), "Boston");
+  assert.equal(namedRouteOrigin(routeStops, routeSequence), "Boston");
+  assert.equal(namedRouteOrigin(routeStops.slice(1), routeSequence.slice(1)), null);
+});
+
+test("an aligned map marker supplies the departure name when route labels are absent", () => {
+  const labeledMarkers = [{ ...markers[0], label: "Boston, MA" }, ...markers.slice(1)];
+  assert.equal(namedRouteOrigin(undefined, routeSequence, labeledMarkers), "Boston, MA");
+});
+
+test("the departure is excluded from checkpoints and all eight days go to destinations", () => {
+  const labels = timelineStopLabels(routeSequence, routeStops);
+  const stops = buildTimelineStops(routeSequence, 8, segments, labels, markers);
+  const dayPlan = (checkpoints) =>
+    checkpoints.map(({ label, startDay, endDay }) => [label, startDay, endDay]);
+
+  assert.deepEqual(
+    stops.map(({ stopId, markerId, routeIndex }) => [stopId, markerId, routeIndex]),
+    [
+      ["dest-city-chicago", "route-stop:2", 1],
+      ["dest-city-denver", "route-stop:3", 2],
+      ["dest-city-seattle", "route-stop:4", 3],
+    ],
+  );
+  assert.deepEqual(dayPlan(stops), [
+    ["Chicago", 1, 2],
+    ["Denver", 3, 5],
+    ["Seattle", 6, 8],
+  ]);
+
+  const fallbackStops = buildTimelineStops(routeSequence, 8, undefined, labels);
+  assert.deepEqual(dayPlan(fallbackStops), [
+    ["Chicago", 1, 3],
+    ["Denver", 4, 6],
+    ["Seattle", 7, 8],
+  ]);
+});
