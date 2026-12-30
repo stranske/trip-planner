@@ -35,7 +35,12 @@ export function namedRouteOrigin(
   const hasMultipleStops = Math.max(orderedMarkers.length, routeSequence.length) > 1;
 
   if (hasMultipleStops && isOriginStopId(leadingStopId)) {
-    if (routeStops?.length && !/^dest[-_]/i.test(routeStops[0])) {
+    if (
+      routeStops?.length &&
+      !/^dest[-_]/i.test(routeStops[0]) &&
+      (placeLabelMatchesStop(routeStops[0], leadingStopId) ||
+        routeStops.length === routeSequence.length + 1)
+    ) {
       return routeStops[0];
     }
     const markerLabel =

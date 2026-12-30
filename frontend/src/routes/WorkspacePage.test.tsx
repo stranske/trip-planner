@@ -2452,6 +2452,17 @@ describe("WorkspacePage", () => {
     );
 
     cleanup();
+    loadScenario({
+      ...multiStopScenario,
+      route_stops: ["Chicago", "Denver", "Seattle"],
+    });
+    renderWorkspacePage();
+    await selectWorkspaceTab("Map");
+    expect(await screen.findByTestId("timeline-departure-origin")).toHaveTextContent(
+      "Departure from Boston"
+    );
+
+    cleanup();
     loadScenario({ ...multiStopScenario, map_view: undefined });
     renderWorkspacePage();
     await selectWorkspaceTab("Map");

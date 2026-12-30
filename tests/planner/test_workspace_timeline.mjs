@@ -37,6 +37,11 @@ test("an aligned map marker supplies the departure name when route labels are ab
   assert.equal(namedRouteOrigin(undefined, routeSequence, labeledMarkers), "Boston, MA");
 });
 
+test("destination-only route_stops do not replace the explicit origin departure name", () => {
+  const destOnlyStops = ["Chicago", "Denver", "Seattle"];
+  assert.equal(namedRouteOrigin(destOnlyStops, routeSequence, markers), "Boston");
+});
+
 test("the departure is excluded from checkpoints and all eight days go to destinations", () => {
   const labels = timelineStopLabels(routeSequence, routeStops);
   const stops = buildTimelineStops(routeSequence, 8, segments, labels, markers);
