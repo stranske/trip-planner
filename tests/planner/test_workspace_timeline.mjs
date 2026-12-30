@@ -64,3 +64,18 @@ test("the departure is excluded from checkpoints and all eight days go to destin
     ["Seattle", 7, 8],
   ]);
 });
+
+test("a long departure leg does not change how days are allocated to destinations", () => {
+  const longerDeparture = [{ ...segments[0], duration_minutes: 900 }, ...segments.slice(1)];
+  const labels = timelineStopLabels(routeSequence, routeStops);
+  const stops = buildTimelineStops(routeSequence, 8, longerDeparture, labels, markers);
+
+  assert.deepEqual(
+    stops.map(({ label, startDay, endDay }) => [label, startDay, endDay]),
+    [
+      ["Chicago", 1, 2],
+      ["Denver", 3, 5],
+      ["Seattle", 6, 8],
+    ],
+  );
+});
