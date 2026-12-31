@@ -20,6 +20,7 @@ import {
   saveWorkspaceBudget,
   setNotebookFocus,
   setWorkspaceActiveSavedScenario,
+  submitInTripPlannerEvent,
   submitPlannerTurn,
   submitPlannerOptionFeedback,
   submitRouteOptionAction,
@@ -51,6 +52,7 @@ vi.mock("../api/workspace", async () => {
     submitPlannerOptionFeedback: vi.fn(),
     submitRouteOptionAction: vi.fn(),
     submitPlannerTurn: vi.fn(),
+    submitInTripPlannerEvent: vi.fn(),
     updateWorkspacePlanningMode: vi.fn(),
     saveWorkspaceBudget: vi.fn(),
     setWorkspaceActiveSavedScenario: vi.fn(),
@@ -84,6 +86,7 @@ const mockedSubmitTppPortalHandoff = vi.mocked(submitTppPortalHandoff);
 const mockedSubmitPlannerOptionFeedback = vi.mocked(submitPlannerOptionFeedback);
 const mockedSubmitRouteOptionAction = vi.mocked(submitRouteOptionAction);
 const mockedSubmitPlannerTurn = vi.mocked(submitPlannerTurn);
+const mockedSubmitInTripPlannerEvent = vi.mocked(submitInTripPlannerEvent);
 const mockedUpdateWorkspacePlanningMode = vi.mocked(updateWorkspacePlanningMode);
 const mockedSaveWorkspaceBudget = vi.mocked(saveWorkspaceBudget);
 const mockedSetWorkspaceActiveSavedScenario = vi.mocked(setWorkspaceActiveSavedScenario);
@@ -970,6 +973,7 @@ describe("WorkspacePage", () => {
     mockedSyncWorkspacePolicy.mockReset();
     mockedSubmitRouteOptionAction.mockReset();
     mockedSubmitPlannerTurn.mockReset();
+    mockedSubmitInTripPlannerEvent.mockReset();
     mockedUpdateWorkspacePlanningMode.mockReset();
     mockedSaveWorkspaceBudget.mockReset();
     mockedRecordWorkspaceSpendEvent.mockReset();
@@ -3866,6 +3870,190 @@ describe("WorkspacePage", () => {
     });
     expect(screen.getByRole("radio", { name: /Delegated/ })).toBeEnabled();
     expect(screen.getByRole("radio", { name: /Collaborative/ })).toBeChecked();
+  });
+
+  it("submits an in-trip disruption and shows the revised saved idea", async () => {
+    const user = userEvent.setup();
+    const inTripWorkspace = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        selected_planning_mode: "in-trip" as const,
+      },
+    };
+    const revision = {
+      saved_scenario_id: "saved-scenario:in-trip:revision-1",
+      current_version_id: "saved-scenario:in-trip:revision-1-v1",
+      versions: [
+        {
+          version_id: "saved-scenario:in-trip:revision-1-v1",
+          title: "In-trip revision after museum closure",
+          label: "in_trip_revision",
+          summary: "Proposed adjustment after a closure.",
+          snapshot_refs: { itinerary_scenario_id: "scenario:trip-leisure-kyoto-draft:9" },
+        },
+      ],
+    };
+    const reloadedWorkspace = {
+      ...inTripWorkspace,
+      saved_scenarios: [...inTripWorkspace.saved_scenarios, revision],
+    };
+    const plannerSessionReply = {
+      trip_id: "trip-leisure-kyoto-draft",
+      session_state_id: "session-state:kyoto-spring",
+      conversation_id: "planner-conversation:test",
+      resumed_at: null,
+      session: inTripWorkspace.session,
+      planner_panel_state: inTripWorkspace.planner_panel_state,
+      planner_memory: inTripWorkspace.planner_memory,
+      available_tools: [],
+      activity_log: [],
+      messages: [],
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    mockedUpdateWorkspacePlanningMode.mockResolvedValue(inTripWorkspace);
+    mockedSubmitInTripPlannerEvent.mockResolvedValue(plannerSessionReply);
+    mockedFetchWorkspace.mockResolvedValue(reloadedWorkspace);
+
+    renderWorkspacePage();
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "How should the planner work?" })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("radio", { name: /In-trip/ }));
+
+    const inTripForm = () => within(screen.getByTestId("in-trip-event-form"));
+    await waitFor(() => {
+      expect(inTripForm().getByTestId("in-trip-event-submit")).toBeInTheDocument();
+    });
+    await user.type(
+      inTripForm().getByLabelText("What happened"),
+      "A museum closed so the afternoon plan needs to change."
+    );
+    await user.click(inTripForm().getByTestId("in-trip-event-submit"));
+
+    await waitFor(() => {
+      expect(mockedSubmitInTripPlannerEvent).toHaveBeenCalledTimes(1);
+    });
+    expect(mockedSubmitInTripPlannerEvent.mock.calls[0][0]).toBe("trip-leisure-kyoto-draft");
+    expect(mockedSubmitInTripPlannerEvent.mock.calls[0][1].session_state_id).toBe(
+      "session-state:kyoto-spring"
+    );
+    expect(mockedSubmitInTripPlannerEvent.mock.calls[0][1].summary).toContain("museum closed");
+
+    await user.click(screen.getByText("Planning details"));
+    await waitFor(() => {
+      expect(screen.getByText("In-trip revision after museum closure")).toBeInTheDocument();
+    });
+    expect(screen.getAllByRole("button", { name: "Use this idea" }).length).toBeGreaterThan(0);
+  });
+
+  it("does not show the in-trip disruption form outside in-trip mode", async () => {
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "How should the planner work?" })).toBeInTheDocument();
+    });
+    expect(screen.queryByTestId("in-trip-event-form")).not.toBeInTheDocument();
+  });
+
+  it("reuses the same trigger event id when retrying an in-trip disruption", async () => {
+    const user = userEvent.setup();
+    const inTripWorkspace = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        selected_planning_mode: "in-trip" as const,
+      },
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    mockedUpdateWorkspacePlanningMode.mockResolvedValue(inTripWorkspace);
+    mockedSubmitInTripPlannerEvent
+      .mockRejectedValueOnce(new ApiClientError("Temporary outage", { path: "/in-trip", status: 503 }))
+      .mockResolvedValueOnce({
+        trip_id: "trip-leisure-kyoto-draft",
+        session_state_id: "session-state:kyoto-spring",
+        conversation_id: "planner-conversation:test",
+        resumed_at: null,
+        session: inTripWorkspace.session,
+        planner_panel_state: inTripWorkspace.planner_panel_state,
+        planner_memory: inTripWorkspace.planner_memory,
+        available_tools: [],
+        activity_log: [],
+        messages: [],
+      });
+    mockedFetchWorkspace.mockResolvedValue(inTripWorkspace);
+
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "How should the planner work?" })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("radio", { name: /In-trip/ }));
+    await waitFor(() =>
+      expect(within(screen.getByTestId("in-trip-event-form")).getByTestId("in-trip-event-submit")).toBeInTheDocument()
+    );
+
+    const summary = "Ferry cancelled; need a new transfer plan.";
+    const form = () => within(screen.getByTestId("in-trip-event-form"));
+    await user.type(form().getByLabelText("What happened"), summary);
+    await user.click(form().getByTestId("in-trip-event-submit"));
+    await waitFor(() => {
+      expect(form().getByRole("alert")).toHaveTextContent("Temporary outage");
+    });
+    await user.click(form().getByTestId("in-trip-event-submit"));
+    await waitFor(() => {
+      expect(mockedSubmitInTripPlannerEvent).toHaveBeenCalledTimes(2);
+    });
+    const firstId = mockedSubmitInTripPlannerEvent.mock.calls[0][1].trigger_event_id;
+    const secondId = mockedSubmitInTripPlannerEvent.mock.calls[1][1].trigger_event_id;
+    expect(firstId).toBe(secondId);
+  });
+
+  it("shows server errors from the in-trip disruption form", async () => {
+    const user = userEvent.setup();
+    const inTripWorkspace = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        selected_planning_mode: "in-trip" as const,
+      },
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    mockedUpdateWorkspacePlanningMode.mockResolvedValue(inTripWorkspace);
+    mockedSubmitInTripPlannerEvent.mockRejectedValue(
+      new ApiClientError(
+        "The saved scenario must reference a scenario search. Reference ID: abc.",
+        { path: "/api/planner/trip/in-trip-events", status: 400 }
+      )
+    );
+
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "How should the planner work?" })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("radio", { name: /In-trip/ }));
+    const form = () => within(screen.getByTestId("in-trip-event-form"));
+    await waitFor(() => expect(form().getByTestId("in-trip-event-submit")).toBeInTheDocument());
+    await user.type(form().getByLabelText("What happened"), "Unexpected venue closure downtown.");
+    await user.click(form().getByTestId("in-trip-event-submit"));
+
+    await waitFor(() => {
+      expect(form().getByRole("alert")).toHaveTextContent(
+        "The saved scenario must reference a scenario search."
+      );
+    });
   });
 
   it("shows a decision answer when its activity displaces the oldest event", async () => {
