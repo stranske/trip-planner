@@ -224,4 +224,84 @@ describe("WorkspaceBudgetPanel", () => {
     expect(lodgingRow).toHaveTextContent("$50.00");
     expect(lodgingRow).toHaveTextContent("-$50.00");
   });
+
+  it("keeps untouched scenario budgets in the save payload for multi-variant plans", async () => {
+    const user = userEvent.setup();
+    const onSaveBudget = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      tripMode: "leisure",
+      busyLabel: null,
+      errorMessage: null,
+      onSaveBudget,
+      onRecordSpend: vi.fn().mockResolvedValue(undefined),
+    };
+    const multiVariantState: BudgetWorkspaceState = {
+      ...budgetState,
+      budget_plan: {
+        ...budgetState.budget_plan!,
+        scenario_budgets: [
+          {
+            ...budgetState.budget_plan!.scenario_budgets[0],
+            scenario_budget_id: "scenario-budget:kyoto-active",
+            title: "Active Kyoto baseline",
+            allocations: [
+              {
+                category_key: "lodging",
+                label: "Lodging",
+                planned_amount: 1200,
+                currency: "USD",
+                flexibility: "flexible",
+                notes: [],
+              },
+            ],
+          },
+          {
+            scenario_budget_id: "scenario-budget:kyoto-sibling",
+            saved_scenario_id: "saved-scenario:fallback",
+            title: "Sibling fallback",
+            summary: "Sibling budget",
+            tags: ["fallback"],
+            notes: [],
+            allocations: [
+              {
+                category_key: "lodging",
+                label: "Lodging",
+                planned_amount: 900,
+                currency: "USD",
+                flexibility: "flexible",
+                notes: [],
+              },
+            ],
+          },
+        ],
+        current_scenario_budget_id: "scenario-budget:kyoto-active",
+      },
+      summary: {
+        ...budgetState.summary,
+        current_scenario_budget_id: "scenario-budget:kyoto-active",
+        current_scenario_title: "Active Kyoto baseline",
+      },
+    };
+
+    render(<WorkspaceBudgetPanel budgetState={multiVariantState} {...props} />);
+
+    const lodgingCap = screen.getByRole("spinbutton", { name: "Lodging cap" });
+    await user.clear(lodgingCap);
+    await user.type(lodgingCap, "1300");
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+
+    expect(onSaveBudget).toHaveBeenCalledTimes(1);
+    const payload = onSaveBudget.mock.calls[0][0];
+    expect(payload.scenario_budgets).toHaveLength(2);
+    const sibling = payload.scenario_budgets.find(
+      (scenario: { scenario_budget_id: string }) =>
+        scenario.scenario_budget_id === "scenario-budget:kyoto-sibling"
+    );
+    const active = payload.scenario_budgets.find(
+      (scenario: { scenario_budget_id: string }) =>
+        scenario.scenario_budget_id === "scenario-budget:kyoto-active"
+    );
+    expect(sibling?.allocations[0].planned_amount).toBe(900);
+    expect(active?.allocations[0].planned_amount).toBe(1300);
+  });
 });
