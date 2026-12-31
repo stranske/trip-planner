@@ -220,7 +220,7 @@ class _FakeHTTPResponse:
             return self._body.encode("utf-8")
         return json.dumps(self._body).encode("utf-8")
 
-    def __enter__(self) -> "_FakeHTTPResponse":
+    def __enter__(self) -> _FakeHTTPResponse:
         return self
 
     def __exit__(self, exc_type, exc, tb) -> Literal[False]:

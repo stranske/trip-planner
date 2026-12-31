@@ -379,7 +379,7 @@ def test_price_verdict_helper_disconnect_leaves_proposal_state(client, monkeypat
     connected invalidation tests assert is None). Read-time stale marking may still
     clear approval_ready; the transactional delete is what this helper owns.
     """
-    import trip_planner.app.services.trip_prices as trip_prices
+    from trip_planner.app.services import trip_prices
 
     monkeypatch.setattr(trip_prices, "_invalidate_price_verdict", lambda *args, **kwargs: None)
     trip_id = _create_trip(client)

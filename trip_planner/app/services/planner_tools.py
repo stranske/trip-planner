@@ -1136,7 +1136,9 @@ def _planner_update_scenario_budgets(
     currency: str,
     trip_title: str,
 ) -> tuple[list[dict[str, Any]], str]:
-    existing_variants = list((budget_payload.get("budget_plan") or {}).get("scenario_budgets") or [])
+    existing_variants = list(
+        (budget_payload.get("budget_plan") or {}).get("scenario_budgets") or []
+    )
     target_saved_id = saved_scenario["saved_scenario_id"] if saved_scenario is not None else None
     scenario_title = (
         _saved_scenario_current_version_title(saved_scenario)
@@ -1147,8 +1149,7 @@ def _planner_update_scenario_budgets(
         (
             variant
             for variant in existing_variants
-            if target_saved_id is not None
-            and variant.get("saved_scenario_id") == target_saved_id
+            if target_saved_id is not None and variant.get("saved_scenario_id") == target_saved_id
         ),
         None,
     )
@@ -1187,16 +1188,13 @@ def _planner_update_scenario_budgets(
     replaced = False
     for variant in existing_variants:
         matches_target = (
-            variant.get("saved_scenario_id") == target_saved_id
-            and target_saved_id is not None
+            variant.get("saved_scenario_id") == target_saved_id and target_saved_id is not None
         ) or variant["scenario_budget_id"] == scenario_budget_id
         if matches_target:
             scenario_budgets.append(updated_entry)
             replaced = True
         else:
-            scenario_budgets.append(
-                _persisted_scenario_budget_request(variant, currency=currency)
-            )
+            scenario_budgets.append(_persisted_scenario_budget_request(variant, currency=currency))
     if not replaced:
         scenario_budgets.append(updated_entry)
     return scenario_budgets, scenario_budget_id

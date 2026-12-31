@@ -3,7 +3,11 @@ import os
 from fastapi import APIRouter, Request
 
 from trip_planner.app.database_status import DatabaseStatus
-from trip_planner.app.schemas.health import DatabaseHealth, HealthStatus, RailTimetableHealth
+from trip_planner.app.schemas.health import (
+    DatabaseHealth,
+    HealthStatus,
+    RailTimetableHealth,
+)
 from trip_planner.persistence import db
 from trip_planner.sources import rail_schedule
 

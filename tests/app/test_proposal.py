@@ -3187,9 +3187,9 @@ def test_failed_evaluation_error_and_retry_fields_are_persisted_and_reloadable(
 def test_proposal_state_persists_across_create_app_restart(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    import trip_planner.app.services.policy as policy_service
     from tests.app.tpp_intercept import _blocked_response
     from trip_planner.integrations.tpp import TPPResponseEnvelope
-    import trip_planner.app.services.policy as policy_service
 
     monkeypatch.setenv("TRIP_PLANNER_DATABASE_URL", f"sqlite:///{tmp_path / 'restart.db'}")
     monkeypatch.setenv("TRIP_PLANNER_ALLOW_FIXTURE_TPP_RESPONSES", "true")

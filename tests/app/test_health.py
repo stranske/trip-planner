@@ -1,7 +1,6 @@
 import csv
 
 import pytest
-
 from fastapi.testclient import TestClient
 
 from trip_planner.app import database_status
@@ -92,9 +91,8 @@ def test_health_reports_the_rail_timetable_in_three_distinct_states(monkeypatch,
 
     from zipfile import ZipFile
 
-    from trip_planner.sources import rail_schedule
-
     from trip_planner.persistence.db import reset_database_state
+    from trip_planner.sources import rail_schedule
 
     monkeypatch.setenv("TRIP_PLANNER_DATABASE_URL", f"sqlite:///{tmp_path / 'health.db'}")
     reset_database_state()

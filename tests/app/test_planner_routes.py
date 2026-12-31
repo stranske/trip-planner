@@ -1454,9 +1454,9 @@ def test_planner_budget_edit_targets_selected_saved_idea_after_reorder(
     assert third.status_code == 201, third.text
     reordered = tpp_client.get(f"/api/workspace/{trip_id}").json()["saved_scenarios"]
     ordered_ids = [item["saved_scenario_id"] for item in reordered]
-    assert ordered_ids.index(third.json()["saved_scenario"]["saved_scenario_id"]) < ordered_ids.index(
-        first_id
-    )
+    assert ordered_ids.index(
+        third.json()["saved_scenario"]["saved_scenario_id"]
+    ) < ordered_ids.index(first_id)
 
     with get_session_factory()() as db_session:
         record = db_session.get(PersistedSavedScenario, second_id)
@@ -1579,7 +1579,9 @@ def test_two_variant_panel_and_planner_edits_preserve_sibling_budget(
     assert second_after["scenario_budget_id"] == second_variant["scenario_budget_id"]
     assert after_planner["summary"]["planned_total"] == 950
     first_spend_after_planner = next(
-        event for event in after_planner["spend_events"] if event["spend_event_id"] == first_spend_id
+        event
+        for event in after_planner["spend_events"]
+        if event["spend_event_id"] == first_spend_id
     )
     second_spend_after_planner = next(
         event
