@@ -252,6 +252,18 @@ def save_workspace_proposal(
             status_code=error.status_code,
             message="The proposal service could not complete the request.",
         ) from error
+    except WorkspacePolicyMissingForSubmissionError as error:
+        raise public_http_error(
+            error,
+            status_code=400,
+            message="Sync this trip's travel policy before submitting for approval.",
+        ) from error
+    except WorkspacePolicyStaleForSubmissionError as error:
+        raise public_http_error(
+            error,
+            status_code=409,
+            message="Refresh this trip's travel policy before submitting for approval.",
+        ) from error
     except WorkspaceProposalRouteUnavailableError as error:
         raise public_http_error(error, status_code=400, message=str(error)) from error
     except ValueError as error:
