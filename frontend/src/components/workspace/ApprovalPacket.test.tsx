@@ -369,3 +369,80 @@ describe("price evidence validity", () => {
     expect(documentText()).not.toContain("Passed the travel policy check");
   });
 });
+
+
+describe("policy revision validity", () => {
+  it("never prints an unqualified pass from version A beside version B's lower trip limit", () => {
+    const data = workspace({
+      summary: {
+        evaluation_result_status: "stale",
+        submission_outcome: "stale",
+        approval_ready: false,
+        recheck_required: true,
+        recheck_reason: "policy_changed",
+        historical_evaluation_status: "compliant",
+      },
+    });
+    data.policy_state = {
+      organization_id: "org-acme",
+      sync_status: "current",
+      constraint_set: { policy_id: "policy-standard-2026-02", budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 900 } },
+      freshness: { status: "current", fresh_until: "2099-02-17T11:58:00Z" },
+    };
+    data.proposal_state!.policy_recheck = {
+      required: true,
+      reason: "policy_changed",
+      historical_evaluation_status: "compliant",
+      evaluated_policy_trip_limit: { amount: 5000, rule_id: "BUD-001" },
+    };
+    render(<ApprovalPacket workspace={data} prices={PRICED} onPrint={vi.fn()} />);
+
+    expect(screen.getByTestId("approval-packet-policy-limit")).toHaveTextContent(
+      "Travel policy limit $900 (rule BUD-001): this trip is $198 over it."
+    );
+    expect(screen.getByTestId("approval-packet-verdict")).toHaveTextContent("Needs a new policy check");
+    expect(screen.getByTestId("approval-packet-verdict")).toHaveTextContent("$5,000");
+    expect(screen.getByTestId("approval-packet-verdict")).toHaveTextContent(/historical/i);
+    expect(documentText()).not.toContain("Passed the travel policy check");
+  });
+
+  it("qualifies a compliant verdict when the evaluated limit differs from the current policyTripLimit", () => {
+    const data = workspace({
+      summary: {
+        evaluation_result_status: "compliant",
+        approval_ready: true,
+        evaluated_policy_trip_limit: { amount: 5000, rule_id: "BUD-001" },
+      },
+    });
+    data.policy_state = {
+      organization_id: "org-acme",
+      sync_status: "current",
+      constraint_set: { policy_id: "policy-standard-2026-02", budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 900 } },
+      freshness: { status: "current", fresh_until: "2099-02-17T11:58:00Z" },
+    };
+    render(<ApprovalPacket workspace={data} prices={PRICED} onPrint={vi.fn()} />);
+
+    expect(screen.getByTestId("approval-packet-verdict")).toHaveTextContent("Needs a new policy check");
+    expect(documentText()).not.toContain("Passed the travel policy check");
+  });
+
+  it("does not print an unqualified pass while the saved travel policy is expired", () => {
+    const data = workspace({
+      summary: {
+        evaluation_result_status: "compliant",
+        approval_ready: true,
+        evaluated_policy_trip_limit: { amount: 5000, rule_id: "BUD-001" },
+      },
+    });
+    data.policy_state = {
+      organization_id: "org-acme",
+      sync_status: "stale",
+      constraint_set: { policy_id: "policy-standard-2026-02", budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 5000 } },
+      freshness: { status: "stale", fresh_until: "2026-02-16T11:58:00Z" },
+    };
+    render(<ApprovalPacket workspace={data} prices={PRICED} onPrint={vi.fn()} />);
+
+    expect(screen.getByTestId("approval-packet-verdict")).toHaveTextContent("Needs a new policy check");
+    expect(documentText()).not.toContain("Passed the travel policy check");
+  });
+});

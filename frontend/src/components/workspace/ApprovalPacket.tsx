@@ -30,14 +30,93 @@ type PolicyResult = {
   reasons: Array<{ code: string; text: string; whatToDo: string | null }>;
 };
 
+function evaluatedPolicyTripLimit(
+  proposal: NonNullable<WorkspaceData["proposal_state"]>
+): { amount: number; ruleId: string } | null {
+  const explicit =
+    proposal.policy_recheck?.evaluated_policy_trip_limit ??
+    proposal.summary.evaluated_policy_trip_limit;
+  if (
+    explicit != null &&
+    typeof explicit.amount === "number" &&
+    Number.isFinite(explicit.amount) &&
+    explicit.amount > 0
+  ) {
+    return {
+      amount: explicit.amount,
+      ruleId: typeof explicit.rule_id === "string" && explicit.rule_id ? explicit.rule_id : "policy limit",
+    };
+  }
+  const budgetRules = proposal.proposal?.policy_context?.rules?.budget_rules;
+  if (budgetRules == null || typeof budgetRules !== "object") {
+    return null;
+  }
+  const amount = budgetRules.max_trip_total_usd;
+  if (typeof amount !== "number" || !Number.isFinite(amount) || amount <= 0) {
+    return null;
+  }
+  return {
+    amount,
+    ruleId: typeof budgetRules.rule_id === "string" && budgetRules.rule_id ? budgetRules.rule_id : "policy limit",
+  };
+}
+
+function isPolicyExpiredOrInvalidated(
+  policyState: WorkspaceData["policy_state"] | null | undefined
+): boolean {
+  if (policyState == null) {
+    return false;
+  }
+  if (policyState.sync_status === "stale" || policyState.sync_status === "invalidated") {
+    return true;
+  }
+  const freshness = policyState.freshness;
+  return (
+    freshness?.status === "stale" ||
+    freshness?.status === "invalidated" ||
+    Boolean(freshness?.invalidated_at)
+  );
+}
+
 function describePolicyResult(workspace: WorkspaceData): PolicyResult {
   const proposal = workspace.proposal_state;
   if (proposal == null) {
     return { label: "Needs a new policy check — re-run the policy check before approval", reasons: [] };
   }
   const summary = proposal.summary;
+  const policyRecheck = proposal.policy_recheck;
+  const currentLimit = policyTripLimit(workspace);
+  const evaluatedLimit = evaluatedPolicyTripLimit(proposal);
+  const limitMismatch =
+    currentLimit != null &&
+    evaluatedLimit != null &&
+    (currentLimit.amount !== evaluatedLimit.amount || currentLimit.ruleId !== evaluatedLimit.ruleId);
+
+  if (
+    policyRecheck?.required === true ||
+    summary.recheck_required === true ||
+    summary.recheck_reason === "policy_changed" ||
+    limitMismatch
+  ) {
+    if (evaluatedLimit != null) {
+      return {
+        label: `Needs a new policy check — the earlier verdict was under a previous policy limit (${formatMoney({ currency: "USD", typical_amount: evaluatedLimit.amount })}) and is historical; re-run the policy check before approval`,
+        reasons: [],
+      };
+    }
+    return {
+      label: "Needs a new policy check — the travel policy changed after the earlier verdict, which is now historical; re-run the policy check before approval",
+      reasons: [],
+    };
+  }
   if (summary.evaluation_result_status === "stale" || summary.submission_outcome === "stale") {
     return { label: "Needs a new policy check — re-run the policy check before approval", reasons: [] };
+  }
+  if (isPolicyExpiredOrInvalidated(workspace.policy_state)) {
+    return {
+      label: "Needs a new policy check — the saved travel policy has expired and must be refreshed before relying on an earlier verdict",
+      reasons: [],
+    };
   }
   const verdictStatus =
     proposal.evaluation?.evaluation_result?.status ?? summary.evaluation_result_status ?? null;

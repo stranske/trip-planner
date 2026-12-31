@@ -725,6 +725,17 @@ export type WorkspaceData = {
     proposal: {
       proposal_id: string;
       approval_notes?: string[];
+      policy_context?: {
+        organization_id?: string;
+        policy_id?: string;
+        policy_version?: string;
+        rules?: {
+          budget_rules?: {
+            max_trip_total_usd?: number;
+            rule_id?: string;
+          } & Record<string, unknown>;
+        } & Record<string, unknown>;
+      } | null;
       comparables?: Array<{
         category: string;
         label: string;
@@ -802,12 +813,28 @@ export type WorkspaceData = {
       follow_up_status?: string;
       follow_up_title?: string;
       follow_up_summary?: string;
+      recheck_required?: boolean;
+      recheck_reason?: string;
+      historical_evaluation_status?: string | null;
+      evaluated_policy_trip_limit?: {
+        amount: number;
+        rule_id: string;
+      } | null;
       /** Public follow-up: carries TPP's own failure message for each rule code. */
       follow_up?: {
         failure_reasons?: Array<{ code: string; message: string; severity?: string }>;
         guidance?: string[];
       };
     };
+    policy_recheck?: {
+      required: boolean;
+      reason: string;
+      historical_evaluation_status?: string | null;
+      evaluated_policy_trip_limit?: {
+        amount: number;
+        rule_id: string;
+      } | null;
+    } | null;
     portal_handoff?: {
       schema_version?: string;
       source_snapshot_hash?: string;

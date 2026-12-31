@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import logging
 import os
+from copy import deepcopy
 from datetime import UTC, datetime
 from decimal import Decimal
 from typing import Any, TypeGuard
@@ -64,6 +65,7 @@ from trip_planner.integrations.tpp.portal_receipt_client import OwnerPortalRecei
 from trip_planner.integrations.tpp.reoptimization import REOPTIMIZATION_SOURCE_LABELS
 from trip_planner.itinerary.search import itinerary_bundle_id_from_scenario_id
 from trip_planner.persistence.models.account import UserAccount
+from trip_planner.persistence.models.policy import PersistedPolicyState
 from trip_planner.persistence.models.proposal import PersistedProposalState
 from trip_planner.persistence.models.trip import PersistedTrip
 from trip_planner.persistence.models.trip_price import PersistedTripPrice
@@ -144,6 +146,298 @@ def _get_latest_proposal_state(
         .where(PersistedProposalState.user_id == user_id)
         .order_by(PersistedProposalState.updated_at.desc())
     )
+
+
+_UNSET_POLICY_STATE: Any = object()
+
+
+def _get_latest_policy_record(
+    db_session: Session,
+    *,
+    trip_id: str,
+    user_id: str,
+) -> PersistedPolicyState | None:
+    return db_session.scalar(
+        select(PersistedPolicyState)
+        .where(PersistedPolicyState.trip_id == trip_id)
+        .where(PersistedPolicyState.user_id == user_id)
+        .order_by(PersistedPolicyState.updated_at.desc())
+    )
+
+
+def _normalize_policy_requirement_items(items: Any) -> list[dict[str, str]]:
+    if not isinstance(items, list):
+        return []
+    normalized: list[dict[str, str]] = []
+    for item in items:
+        raw = item.to_dict() if hasattr(item, "to_dict") else item
+        if not isinstance(raw, dict):
+            continue
+        normalized.append(
+            {
+                "code": str(raw.get("code") or ""),
+                "summary": str(raw.get("summary") or ""),
+                "severity": str(raw.get("severity") or ""),
+            }
+        )
+    return normalized
+
+
+def _mapping_copy(source: dict[str, Any], key: str) -> dict[str, Any]:
+    value = source.get(key)
+    return deepcopy(dict(value)) if isinstance(value, dict) else {}
+
+
+def _list_copy(source: dict[str, Any], key: str) -> list[Any]:
+    value = source.get(key)
+    return list(value) if isinstance(value, list) else []
+
+
+def _policy_rules_evidence(
+    constraint_set: dict[str, Any],
+    org_context: dict[str, Any],
+) -> dict[str, Any]:
+    return {
+        "required_booking_channels": _list_copy(constraint_set, "required_booking_channels"),
+        "airfare_rules": _mapping_copy(constraint_set, "airfare_rules"),
+        "lodging_rules": _mapping_copy(constraint_set, "lodging_rules"),
+        "ground_transport_rules": _mapping_copy(constraint_set, "ground_transport_rules"),
+        "meal_rules": _mapping_copy(constraint_set, "meal_rules"),
+        "budget_rules": _mapping_copy(constraint_set, "budget_rules"),
+        "approval_rules": _list_copy(constraint_set, "approval_rules"),
+        "documentation_rules": _list_copy(constraint_set, "documentation_rules"),
+        "allowed_exception_types": _list_copy(constraint_set, "allowed_exception_types"),
+        "comparable_requirements": _mapping_copy(org_context, "comparable_requirements"),
+        "class_of_service_limits": _mapping_copy(org_context, "class_of_service_limits"),
+        "booking_requirements": _normalize_policy_requirement_items(
+            org_context.get("booking_requirements")
+        ),
+        "blocking_issues": _normalize_policy_requirement_items(org_context.get("blocking_issues")),
+        "approval_triggers": _list_copy(org_context, "approval_triggers"),
+    }
+
+
+def _policy_record_fields(
+    policy_record: PersistedPolicyState | dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], str, str, str]:
+    if isinstance(policy_record, dict):
+        constraint_set = _mapping_copy(policy_record, "constraint_set")
+        org_context = _mapping_copy(policy_record, "organization_context")
+        organization_id = str(
+            policy_record.get("organization_id") or constraint_set.get("organization_id") or ""
+        )
+        policy_id = str(policy_record.get("policy_id") or constraint_set.get("policy_id") or "")
+        policy_version = str(
+            policy_record.get("policy_version") or constraint_set.get("policy_version") or ""
+        )
+        return constraint_set, org_context, organization_id, policy_id, policy_version
+    constraint_set = dict(policy_record.constraint_set or {})
+    org_context = dict(policy_record.organization_context or {})
+    organization_id = str(
+        policy_record.organization_id or constraint_set.get("organization_id") or ""
+    )
+    policy_id = str(policy_record.policy_id or constraint_set.get("policy_id") or "")
+    policy_version = str(policy_record.policy_version or constraint_set.get("policy_version") or "")
+    return constraint_set, org_context, organization_id, policy_id, policy_version
+
+
+def policy_context_evidence(
+    policy_record: PersistedPolicyState | dict[str, Any] | None,
+) -> dict[str, Any] | None:
+    """Stable snapshot of the policy identity and rules a proposal verdict covers.
+
+    Freshness windows, sync timestamps, and request identifiers are excluded so a
+    freshness-only policy refresh preserves an existing verdict.
+    """
+
+    if policy_record is None:
+        return None
+    constraint_set, org_context, organization_id, policy_id, policy_version = _policy_record_fields(
+        policy_record
+    )
+    if not organization_id and not policy_id and not policy_version:
+        return None
+    return {
+        "organization_id": organization_id,
+        "policy_id": policy_id,
+        "policy_version": policy_version,
+        "rules": _policy_rules_evidence(constraint_set, org_context),
+    }
+
+
+def _retained_evaluation_history(
+    existing: PersistedProposalState | None,
+) -> list[dict[str, Any]]:
+    """Keep prior evaluated proposal snapshots when a trip is resubmitted."""
+
+    if existing is None:
+        return []
+    history = [
+        deepcopy(entry)
+        for entry in (existing.proposal_payload.get("evaluation_history") or [])
+        if isinstance(entry, dict)
+    ]
+    evaluation_result = dict((existing.evaluation_record or {}).get("evaluation_result") or {})
+    if evaluation_result:
+        history.append(
+            {
+                "proposal_id": existing.proposal_id,
+                "proposal_version": existing.proposal_version,
+                "execution_id": existing.execution_id,
+                "evaluation_status": existing.evaluation_status,
+                "evaluation_result": deepcopy(evaluation_result),
+                "policy_context": deepcopy(existing.proposal_payload.get("policy_context")),
+            }
+        )
+    return history
+
+
+def _policy_context_matches_current(
+    db_session: Session,
+    *,
+    proposal_state: PersistedProposalState,
+    policy_state: Any = _UNSET_POLICY_STATE,
+) -> tuple[bool, dict[str, Any] | None, dict[str, Any] | None]:
+    evaluated_policy = proposal_state.proposal_payload.get("policy_context")
+    if not isinstance(evaluated_policy, dict):
+        return True, None, None
+    current_source = (
+        _get_latest_policy_record(
+            db_session,
+            trip_id=proposal_state.trip_id,
+            user_id=proposal_state.user_id,
+        )
+        if policy_state is _UNSET_POLICY_STATE
+        else policy_state
+    )
+    current_policy = policy_context_evidence(current_source)
+    return evaluated_policy == current_policy, deepcopy(evaluated_policy), current_policy
+
+
+PUBLIC_PROPOSAL_SUMMARY_KEYS: frozenset[str] = frozenset(
+    {
+        "submission_summary",
+        "submission_outcome",
+        "submission_blocking_codes",
+        "evaluation_result_status",
+        "approval_ready",
+        "comparable_count",
+        "highlights",
+        "follow_up_status",
+        "follow_up_title",
+        "follow_up_summary",
+        "follow_up",
+        "recheck_required",
+        "recheck_reason",
+        "historical_evaluation_status",
+    }
+)
+
+
+def public_policy_trip_limit(policy_context: Any) -> dict[str, Any] | None:
+    """Extract only the public numeric trip limit and rule id from a policy context."""
+
+    if not isinstance(policy_context, dict):
+        return None
+    rules = policy_context.get("rules")
+    budget_rules = (
+        rules.get("budget_rules") if isinstance(rules, dict) else policy_context.get("budget_rules")
+    )
+    if not isinstance(budget_rules, dict):
+        return None
+    amount = budget_rules.get("max_trip_total_usd")
+    if isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount <= 0:
+        return None
+    rule_id = budget_rules.get("rule_id")
+    return {
+        "amount": amount,
+        "rule_id": rule_id if isinstance(rule_id, str) and rule_id else "policy limit",
+    }
+
+
+def public_workspace_policy_recheck(proposal_state: dict[str, Any]) -> dict[str, Any] | None:
+    """Expose policy-recheck status for the public workspace without raw diagnostics."""
+
+    recheck = proposal_state.get("policy_recheck")
+    if not isinstance(recheck, dict) or not recheck.get("required"):
+        return None
+    public_recheck: dict[str, Any] = {
+        "required": True,
+        "reason": str(recheck.get("reason") or "policy_changed"),
+    }
+    historical_status = recheck.get("historical_evaluation_status")
+    if isinstance(historical_status, str) and historical_status:
+        public_recheck["historical_evaluation_status"] = historical_status
+    evaluated_limit = public_policy_trip_limit(recheck.get("evaluated_policy_context"))
+    if evaluated_limit is not None:
+        public_recheck["evaluated_policy_trip_limit"] = evaluated_limit
+    return public_recheck
+
+
+def _mark_proposal_state_recheck_for_policy_change(
+    serialized: dict[str, Any],
+    *,
+    evaluated_policy: dict[str, Any],
+    current_policy: dict[str, Any] | None,
+) -> dict[str, Any]:
+    prior_evaluation = dict(serialized.get("evaluation") or {})
+    prior_evaluation_result = dict(prior_evaluation.get("evaluation_result") or {})
+    prior_status = (
+        prior_evaluation_result.get("status")
+        or serialized["summary"].get("evaluation_result_status")
+        or None
+    )
+    serialized["evaluation"] = {}
+    if prior_evaluation_result or prior_status:
+        serialized["historical_evaluation"] = {
+            "is_historical": True,
+            "status": prior_status,
+            "reason": "policy_changed",
+            "evaluation_result": prior_evaluation_result or None,
+            "policy_context": evaluated_policy,
+        }
+    serialized["policy_recheck"] = {
+        "required": True,
+        "reason": "policy_changed",
+        "historical_evaluation_status": prior_status,
+        "evaluated_policy_context": evaluated_policy,
+        "current_policy_context": current_policy,
+    }
+    guidance = (
+        "Travel policy changed after the earlier check. "
+        "The prior verdict is historical and does not apply to the current policy; "
+        "re-run the policy check before approval."
+    )
+    follow_up = {
+        "status": "stale",
+        "path": "policy_recheck",
+        "title": "Needs a new policy check",
+        "summary": guidance,
+        "guidance": [guidance],
+    }
+    serialized["follow_up"] = follow_up
+    serialized["summary"].update(
+        follow_up=follow_up,
+        follow_up_status="stale",
+        follow_up_title=follow_up["title"],
+        follow_up_summary=guidance,
+        highlights=[guidance],
+        approval_ready=False,
+        evaluation_result_status="stale",
+        submission_requires_polling=False,
+        submission_outcome="stale",
+        recheck_required=True,
+        recheck_reason="policy_changed",
+        historical_evaluation_status=prior_status,
+    )
+    handoff = serialized.get("portal_handoff")
+    if handoff:
+        handoff.update(
+            receipt_status="stale",
+            manager_submission_status="unknown",
+            manager_decision=None,
+        )
+    return serialized
 
 
 _TPP_EXPENSE_CATEGORY_MAP = {
@@ -1774,6 +2068,7 @@ def get_workspace_proposal_payload(
     user: AuthenticatedUser,
     trip_id: str,
     trip_prices: list[PersistedTripPrice] | None = None,
+    policy_state: Any = _UNSET_POLICY_STATE,
 ) -> dict[str, Any]:
     trip_record = _get_owned_trip_record(db_session, user=user, trip_id=trip_id)
     proposal_state = _get_latest_proposal_state(db_session, trip_id=trip_id, user_id=user.user_id)
@@ -1811,6 +2106,8 @@ def get_workspace_proposal_payload(
                 evaluation_result_status="stale",
                 submission_requires_polling=False,
                 submission_outcome="stale",
+                recheck_required=True,
+                recheck_reason="prices_changed",
             )
             handoff = serialized.get("portal_handoff")
             if handoff:
@@ -1820,6 +2117,18 @@ def get_workspace_proposal_payload(
                     manager_decision=None,
                 )
             return {"proposal_state": serialized, "summary": serialized["summary"]}
+    policy_matches, evaluated_policy, current_policy = _policy_context_matches_current(
+        db_session,
+        proposal_state=proposal_state,
+        policy_state=policy_state,
+    )
+    if not policy_matches and evaluated_policy is not None:
+        _mark_proposal_state_recheck_for_policy_change(
+            serialized,
+            evaluated_policy=evaluated_policy,
+            current_policy=current_policy,
+        )
+        return {"proposal_state": serialized, "summary": serialized["summary"]}
     handoff = serialized.get("portal_handoff")
     if handoff and handoff.get("receipt_status") == "current":
         current_snapshot = _portal_handoff_snapshot(
@@ -2013,6 +2322,14 @@ def save_workspace_proposal_submission(
     )
     stored_proposal_payload = proposal.to_dict()
     stored_proposal_payload["price_evidence"] = policy_price_evidence(trip_prices)
+    current_policy_context = policy_context_evidence(
+        _get_latest_policy_record(db_session, trip_id=trip_id, user_id=user.user_id)
+    )
+    if current_policy_context is not None:
+        stored_proposal_payload["policy_context"] = current_policy_context
+    evaluation_history = _retained_evaluation_history(existing)
+    if evaluation_history:
+        stored_proposal_payload["evaluation_history"] = evaluation_history
     if source_version is not None:
         stored_proposal_payload["source_version"] = source_version
 
@@ -2267,7 +2584,8 @@ def prepare_workspace_proposal_handoff(
         user=user,
         trip_prices=trip_prices,
     )
-    if snapshot_hash(current_snapshot) != stored.get("source_snapshot_hash"):
+    policy_matches, _, _ = _policy_context_matches_current(db_session, proposal_state=record)
+    if not policy_matches or snapshot_hash(current_snapshot) != stored.get("source_snapshot_hash"):
         raise WorkspaceProposalHandoffStaleError(
             "Trip facts, prices, or the saved policy result changed. Run the policy check again."
         )
@@ -2344,7 +2662,13 @@ def prepare_workspace_proposal_handoff(
         user=user,
         trip_prices=read_trip_prices_for_owner(db_session, user_id=user.user_id, trip_id=trip_id),
     )
-    if snapshot_hash(latest_snapshot) != stored["source_snapshot_hash"]:
+    latest_policy_matches, _, _ = _policy_context_matches_current(
+        db_session, proposal_state=latest_record
+    )
+    if (
+        not latest_policy_matches
+        or snapshot_hash(latest_snapshot) != stored["source_snapshot_hash"]
+    ):
         raise WorkspaceProposalHandoffStaleError(
             "Trip facts changed while preparing the handoff. Run the policy check again."
         )
