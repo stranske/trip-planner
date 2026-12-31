@@ -185,12 +185,13 @@ export function WorkspaceBudgetPanel({
     event.preventDefault();
     setValidationMessage(null);
 
+    const planCurrency = budgetForm.currency.trim().toUpperCase();
     const allocations = budgetForm.allocations
       .map((item) => ({
         category_key: item.category_key,
         label: item.label,
         planned_amount: Number(item.planned_amount),
-        currency: budgetForm.currency,
+        currency: planCurrency,
         flexibility:
           budgetState.summary.category_summaries.find(
             (summary) => summary.category_key === item.category_key
@@ -227,7 +228,7 @@ export function WorkspaceBudgetPanel({
             category_key: item.category_key,
             label: item.label,
             planned_amount: item.planned_amount,
-            currency: item.currency,
+            currency: planCurrency,
             flexibility: item.flexibility,
             notes: item.notes ?? [],
           })),
@@ -235,7 +236,7 @@ export function WorkspaceBudgetPanel({
 
     await onSaveBudget({
       title: budgetForm.title.trim(),
-      currency: budgetForm.currency.trim().toUpperCase(),
+      currency: planCurrency,
       current_scenario_budget_id: activeScenario?.scenario_budget_id ?? null,
       tags: budgetState.budget_plan?.tags ?? [],
       notes: budgetState.budget_plan?.notes ?? [],
