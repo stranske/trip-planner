@@ -45,6 +45,7 @@ import {
   type PlannerSessionResponse,
   type PlannerStructuredBlock,
   type InTripChangeScope,
+  type InTripTriggerEventPayload,
   type InTripTriggerKind,
   type InTripTriggerSeverity,
   type PlanningMode,
@@ -1671,8 +1672,10 @@ function WorkspacePageContent({
   const isMountedRef = useRef(true);
   const proposalRefreshVersion = useRef(0);
   const portalHandoffAttempt = useRef<{ cancelled: boolean } | null>(null);
-  const inTripTriggerEventIdRef = useRef<string | null>(null);
-  const inTripObservedAtRef = useRef<string | null>(null);
+  const inTripRequestRef = useRef<{
+    payload: InTripTriggerEventPayload;
+    rejected: boolean;
+  } | null>(null);
   const plannerConversationTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const previousWorkspaceRef = useRef(workspace);
   const isCompactLayout = useCompactWorkspaceLayout();
@@ -2133,26 +2136,37 @@ function WorkspacePageContent({
     await runActiveSavedScenarioSwitch(tripId, savedScenarioId);
   }
 
-  function clearInTripDraftIdempotencyKey() {
-    inTripTriggerEventIdRef.current = null;
-    inTripObservedAtRef.current = null;
+  function clearInTripRequest() {
+    inTripRequestRef.current = null;
   }
 
-  function inTripTriggerEventIdForDraft(): string {
-    if (inTripTriggerEventIdRef.current === null) {
-      inTripTriggerEventIdRef.current = `trigger:${crypto.randomUUID()}`;
-      inTripObservedAtRef.current = new Date().toISOString();
+  function inTripRequestForDraft(
+    tripId: string,
+    sessionStateId: string,
+    summary: string
+  ): InTripTriggerEventPayload {
+    const retained =
+      inTripRequestRef.current?.payload.trip_id === tripId ? inTripRequestRef.current : null;
+    // A lost response may hide a saved event, so replay exactly what was sent first.
+    if (retained !== null && !retained.rejected) {
+      return retained.payload;
     }
-    return inTripTriggerEventIdRef.current;
-  }
-
-  function inTripObservedAtForDraft(): string {
-    const eventId = inTripTriggerEventIdForDraft();
-    const observedAt = inTripObservedAtRef.current;
-    if (observedAt === null) {
-      throw new Error(`Missing observed_at for in-trip draft ${eventId}`);
-    }
-    return observedAt;
+    // After a 400 the traveller may have fixed the workspace, so read it again. Keeping the
+    // event ID means the server still cannot save this draft twice.
+    const payload: InTripTriggerEventPayload = {
+      trigger_event_id: retained?.payload.trigger_event_id ?? `trigger:${crypto.randomUUID()}`,
+      trip_id: tripId,
+      session_state_id: sessionStateId,
+      trigger_kind: inTripKind,
+      severity: inTripSeverity,
+      change_scope: inTripScope,
+      observed_at: retained?.payload.observed_at ?? new Date().toISOString(),
+      summary,
+      affected_saved_scenario_id: currentWorkspace.session.current_saved_scenario_id,
+      affected_checkpoint_id: currentWorkspace.planner_memory.current_checkpoint_id,
+    };
+    inTripRequestRef.current = { payload, rejected: false };
+    return payload;
   }
 
   function resetInTripDisruptionForm() {
@@ -2179,23 +2193,14 @@ function WorkspacePageContent({
       return;
     }
     const tripId = trip.trip_id;
-    const triggerEventId = inTripTriggerEventIdForDraft();
+    const payload = inTripRequestForDraft(tripId, sessionStateId, summary);
+    let eventAccepted = false;
     setInTripBusy(true);
     setInTripError(null);
     setInTripNotice(null);
     try {
-      const nextPlannerSession = await submitInTripPlannerEvent(tripId, {
-        trigger_event_id: triggerEventId,
-        trip_id: tripId,
-        session_state_id: sessionStateId,
-        trigger_kind: inTripKind,
-        severity: inTripSeverity,
-        change_scope: inTripScope,
-        observed_at: inTripObservedAtForDraft(),
-        summary,
-        affected_saved_scenario_id: currentWorkspace.session.current_saved_scenario_id,
-        affected_checkpoint_id: currentWorkspace.planner_memory.current_checkpoint_id,
-      });
+      const nextPlannerSession = await submitInTripPlannerEvent(tripId, payload);
+      eventAccepted = true;
       const refreshedWorkspace = await fetchWorkspace(tripId);
       if (
         !isMountedRef.current ||
@@ -2204,7 +2209,7 @@ function WorkspacePageContent({
       ) {
         return;
       }
-      clearInTripDraftIdempotencyKey();
+      clearInTripRequest();
       const installsFreshPanel = canInstallPlannerSessionPanel(
         refreshedWorkspace,
         nextPlannerSession,
@@ -2237,6 +2242,13 @@ function WorkspacePageContent({
         );
       });
     } catch (error) {
+      if (
+        !eventAccepted &&
+        getApiClientErrorStatus(error) === 400 &&
+        inTripRequestRef.current?.payload === payload
+      ) {
+        inTripRequestRef.current.rejected = true;
+      }
       if (isMountedRef.current) {
         setInTripError(getErrorMessage(error, "The in-trip event could not be applied."));
       }
@@ -3713,7 +3725,7 @@ function WorkspacePageContent({
                   value={inTripSummary}
                   disabled={inTripBusy}
                   onChange={(changeEvent) => {
-                    clearInTripDraftIdempotencyKey();
+                    clearInTripRequest();
                     setInTripSummary(changeEvent.target.value);
                   }}
                 />
@@ -3726,7 +3738,7 @@ function WorkspacePageContent({
                   value={inTripKind}
                   disabled={inTripBusy}
                   onChange={(changeEvent) => {
-                    clearInTripDraftIdempotencyKey();
+                    clearInTripRequest();
                     setInTripKind(changeEvent.target.value as InTripTriggerKind);
                   }}
                 >
@@ -3745,7 +3757,7 @@ function WorkspacePageContent({
                   value={inTripSeverity}
                   disabled={inTripBusy}
                   onChange={(changeEvent) => {
-                    clearInTripDraftIdempotencyKey();
+                    clearInTripRequest();
                     setInTripSeverity(changeEvent.target.value as InTripTriggerSeverity);
                   }}
                 >
@@ -3764,7 +3776,7 @@ function WorkspacePageContent({
                   value={inTripScope}
                   disabled={inTripBusy}
                   onChange={(changeEvent) => {
-                    clearInTripDraftIdempotencyKey();
+                    clearInTripRequest();
                     setInTripScope(changeEvent.target.value as InTripChangeScope);
                   }}
                 >

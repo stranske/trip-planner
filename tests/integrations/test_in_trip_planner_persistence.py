@@ -1,6 +1,7 @@
 """The typed planner entry point keeps one canonical decision, scenario, and turn."""
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -199,7 +200,13 @@ def test_typed_closure_rolls_back_after_flush_and_checks_decision_id_limit(tmp_p
 
             with monkeypatch.context() as fail:
                 fail.setattr(planner_in_trip, "_record_planner_action", fail_action)
-                assert writer.post(event_path, json=event.to_dict()).status_code == 400
+                failed = writer.post(event_path, json=event.to_dict())
+            assert failed.status_code == 400
+            assert "simulate failure" not in failed.text
+            assert re.fullmatch(
+                r"The in-trip event could not be applied\. Reference ID: [0-9a-f]{32}\.",
+                failed.json()["detail"],
+            )
             assert reached_action
             after = _checked(writer.get(workspace_path))
             assert after["saved_scenarios"] == before["saved_scenarios"]
