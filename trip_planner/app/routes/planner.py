@@ -94,7 +94,5 @@ def process_in_trip_event(
     except InTripEventConflictError as error:
         raise HTTPException(status_code=409, detail=str(error)) from error
     except ValueError as error:
-        raise public_http_error(
-            error, status_code=400, message="The in-trip event could not be applied."
-        ) from error
+        raise public_http_error(error, status_code=400, message=str(error)) from error
     return PlannerSessionResponse.model_validate(result)
