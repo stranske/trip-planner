@@ -16,6 +16,7 @@ from trip_planner.app.services.proposal import (
     WorkspaceProposalHandoffStaleError,
     _get_latest_proposal_state,
     _get_owned_trip_record,
+    _policy_context_matches_current,
     _portal_handoff_snapshot,
     _public_portal_handoff,
     _require_unchanged_portal_traveler,
@@ -164,8 +165,14 @@ def prepare_owner_portal_handoff(
         user=user,
         trip_prices=read_trip_prices_for_owner(db_session, user_id=user.user_id, trip_id=trip_id),
     )
-    if snapshot_hash(current_snapshot) != source_hash:
-        raise WorkspaceProposalHandoffStaleError("Trip facts changed during portal preparation.")
+    policy_matches, _, _ = _policy_context_matches_current(
+        db_session,
+        proposal_state=current_record,
+    )
+    if not policy_matches or snapshot_hash(current_snapshot) != source_hash:
+        raise WorkspaceProposalHandoffStaleError(
+            "Trip facts or travel policy changed during portal preparation."
+        )
     retained = db_session.execute(
         update(PersistedProposalState)
         .where(PersistedProposalState.proposal_state_id == record_id)

@@ -38,7 +38,12 @@ from trip_planner.app.services.policy import (
     get_workspace_policy_payload,
     policy_ranking_constraint_set,
 )
-from trip_planner.app.services.proposal import get_workspace_proposal_payload
+from trip_planner.app.services.proposal import (
+    PUBLIC_PROPOSAL_SUMMARY_KEYS,
+    get_workspace_proposal_payload,
+    public_policy_trip_limit,
+    public_workspace_policy_recheck,
+)
 from trip_planner.app.services.scenario_policy_preview import (
     attach_policy_preview_to_row,
 )
@@ -1759,59 +1764,39 @@ def _public_workspace_follow_up(follow_up: Any) -> dict[str, Any] | None:
 def _public_workspace_proposal_state(proposal_state: Any) -> dict[str, Any] | None:
     if not isinstance(proposal_state, dict) or not proposal_state:
         return None
-
-    proposal = proposal_state.get("proposal") if isinstance(proposal_state, dict) else {}
+    proposal = proposal_state.get("proposal")
     proposal = proposal if isinstance(proposal, dict) else {}
     public_proposal: dict[str, Any] = {}
-    approval_notes = proposal.get("approval_notes")
-    if isinstance(approval_notes, list) and approval_notes:
-        public_proposal["approval_notes"] = list(approval_notes)
-    comparables = proposal.get("comparables")
-    if isinstance(comparables, list) and comparables:
-        public_proposal["comparables"] = deepcopy(comparables)
+    if isinstance(proposal.get("approval_notes"), list) and proposal["approval_notes"]:
+        public_proposal["approval_notes"] = list(proposal["approval_notes"])
+    if isinstance(proposal.get("comparables"), list) and proposal["comparables"]:
+        public_proposal["comparables"] = deepcopy(proposal["comparables"])
 
     summary = proposal_state.get("summary")
     summary = summary if isinstance(summary, dict) else {}
-    public_summary_keys = {
-        "submission_summary",
-        # The verdict itself — its outcome, the rule codes it names and its status — is what
-        # the traveller acts on and what the packet prints. These are enums and rule ids, not
-        # diagnostics. Without them every reload showed a reviewed trip as "not evaluated".
-        # Raw transport fields (`submission_status`, `evaluation_status`, execution ids) stay
-        # debug-only, as decided in #1130 / #1152: `submission_outcome` carries the part of
-        # them a traveller needs.
-        "submission_outcome",
-        "submission_blocking_codes",
-        "evaluation_result_status",
-        "approval_ready",
-        "comparable_count",
-        "highlights",
-        "follow_up_status",
-        "follow_up_title",
-        "follow_up_summary",
-        "follow_up",
-    }
     public_summary = {
         key: deepcopy(value)
         for key, value in summary.items()
-        if key in public_summary_keys and value is not None
+        if key in PUBLIC_PROPOSAL_SUMMARY_KEYS and value is not None
     }
-    # The public payload nulls `evaluation.evaluation_result` so raw diagnostics never
-    # leave the service. Callers still need to know whether a verdict was saved at all,
-    # otherwise the workspace cannot tell "approval ready with a stored verdict" apart
-    # from "nothing evaluated yet" and ends up claiming compliance while blocking export.
+    evaluated_limit = public_policy_trip_limit(proposal.get("policy_context"))
+    if evaluated_limit is not None:
+        public_summary["evaluated_policy_trip_limit"] = evaluated_limit
+    # Public payloads null `evaluation.evaluation_result`, so attest verdict presence here.
     public_summary["has_saved_verdict"] = _proposal_state_has_saved_verdict(proposal_state)
 
     handoff = proposal_state.get("portal_handoff")
-    public_handoff = deepcopy(handoff) if isinstance(handoff, dict) and handoff else None
-
-    return {
+    public_state: dict[str, Any] = {
         "proposal": public_proposal,
         "evaluation": {"evaluation_result": None},
         "summary": public_summary,
         "follow_up": _public_workspace_follow_up(proposal_state.get("follow_up")),
-        "portal_handoff": public_handoff,
+        "portal_handoff": deepcopy(handoff) if isinstance(handoff, dict) and handoff else None,
     }
+    public_recheck = public_workspace_policy_recheck(proposal_state)
+    if public_recheck is not None:
+        public_state["policy_recheck"] = public_recheck
+    return public_state
 
 
 def _proposal_state_has_saved_verdict(proposal_state: Any) -> bool:
@@ -2860,7 +2845,11 @@ def _assemble_persisted_workspace_context(
         policy_context=policy_context,
         proposal_context=(
             get_workspace_proposal_payload(
-                db_session, user=user, trip_id=trip_id, trip_prices=price_rows
+                db_session,
+                user=user,
+                trip_id=trip_id,
+                trip_prices=price_rows,
+                policy_state=(policy_context or {}).get("policy_state"),
             )
             if record.mode == "business" or include_debug
             else None

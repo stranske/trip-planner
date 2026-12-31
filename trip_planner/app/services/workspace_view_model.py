@@ -195,6 +195,19 @@ def _submitted_step(summary: dict[str, Any]) -> _Step | None:
 
     verdict = str(summary.get("evaluation_result_status") or "").lower()
     outcome = str(summary.get("submission_outcome") or "").lower()
+    if summary.get("recheck_required") or verdict == "stale" or outcome == "stale":
+        detail = str(
+            summary.get("follow_up_summary")
+            or "The earlier policy check is no longer current. Re-run the policy check before approval."
+        )
+        return (
+            "Needs a new policy check.",
+            "Run the policy check again",
+            detail,
+            "Open the policy check",
+            False,
+            "approval",
+        )
     if verdict == "compliant":
         return (
             "This trip passed the travel policy check.",
@@ -307,9 +320,19 @@ def _not_ready_reason(*, missing: list[str], priced: int, proposal_state: Any) -
         return f"Approval is not ready yet: this trip still needs {_humanise(missing)}."
     if priced == 0:
         return "Approval is not ready yet: no prices have been entered."
+    summary = _proposal_summary(proposal_state)
     if (
-        not _proposal_summary(proposal_state).get("submission_outcome")
-        or _proposal_summary(proposal_state).get("submission_outcome") == "not_submitted"
+        summary.get("recheck_required")
+        or str(summary.get("evaluation_result_status") or "").lower() == "stale"
+        or str(summary.get("submission_outcome") or "").lower() == "stale"
+    ):
+        return "Approval is not ready yet: " + str(
+            summary.get("follow_up_summary")
+            or "the earlier policy check is no longer current; re-run the policy check."
+        )
+    if (
+        not summary.get("submission_outcome")
+        or summary.get("submission_outcome") == "not_submitted"
     ):
         return "Approval is not ready yet: the trip has not been submitted to the policy check."
     return "Approval is not ready yet: the policy check has not returned a result."
