@@ -36,7 +36,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts import check_docs_drift  # noqa: E402
+from scripts import check_docs_drift
 
 _OSERROR_VALUE_RUNTIME_JSON_ERRORS = (OSError, ValueError, RuntimeError, json.JSONDecodeError)
 _OSERROR_SUBPROCESS_ERRORS = (OSError, subprocess.TimeoutExpired)
