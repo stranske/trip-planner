@@ -34,7 +34,7 @@ class DatabaseStatus:
     def check(self) -> DatabaseStatus:
         try:
             self.initialise()
-        except Exception as error:  # noqa: BLE001 - any failure means "not ready"
+        except Exception as error:
             logger.exception("Database initialisation failed; the service is degraded.")
             self.ready = False
             self.reason = f"{type(error).__name__}: database initialisation failed"

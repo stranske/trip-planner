@@ -1079,6 +1079,173 @@ def _read_budget_state(
     )
 
 
+def _saved_scenario_current_version_title(saved_scenario: dict[str, Any]) -> str:
+    current_version_id = saved_scenario["current_version_id"]
+    for version in saved_scenario["versions"]:
+        if version["version_id"] == current_version_id:
+            return str(version["title"])
+    return str(saved_scenario["versions"][0]["title"])
+
+
+def _resolve_active_saved_scenario(workspace_payload: dict[str, Any]) -> dict[str, Any] | None:
+    saved_scenarios = list(workspace_payload.get("saved_scenarios") or [])
+    if not saved_scenarios:
+        return None
+    session = workspace_payload.get("session") or {}
+    current_saved_id = session.get("current_saved_scenario_id")
+    if current_saved_id:
+        for item in saved_scenarios:
+            if item.get("saved_scenario_id") == current_saved_id:
+                return item
+    return saved_scenarios[0]
+
+
+def _persisted_scenario_budget_request(
+    scenario: dict[str, Any],
+    *,
+    currency: str,
+) -> dict[str, Any]:
+    return {
+        "scenario_budget_id": scenario["scenario_budget_id"],
+        "saved_scenario_id": scenario.get("saved_scenario_id"),
+        "title": scenario["title"],
+        "summary": scenario.get("summary", ""),
+        "tags": list(scenario.get("tags", [])),
+        "notes": list(scenario.get("notes", [])),
+        "allocations": [
+            {
+                "category_key": item["category_key"],
+                "label": item["label"],
+                "planned_amount": item["planned_amount"],
+                "currency": item.get("currency", currency),
+                "flexibility": item.get("flexibility", "flexible"),
+                "notes": list(item.get("notes", [])),
+            }
+            for item in scenario.get("allocations", [])
+        ],
+    }
+
+
+def _planner_unlinked_budget_variant(
+    existing_variants: list[dict[str, Any]],
+    *,
+    current_scenario_budget_id: str | None,
+) -> dict[str, Any] | None:
+    unlinked = [
+        variant for variant in existing_variants if variant.get("saved_scenario_id") is None
+    ]
+    if not unlinked:
+        return None
+    if len(unlinked) == 1:
+        return unlinked[0]
+    if current_scenario_budget_id:
+        for variant in unlinked:
+            if variant["scenario_budget_id"] == current_scenario_budget_id:
+                return variant
+    return unlinked[0]
+
+
+def _unused_planner_scenario_budget_id(
+    trip_id: str,
+    existing_variants: list[dict[str, Any]],
+) -> str:
+    existing_ids = {variant["scenario_budget_id"] for variant in existing_variants}
+    candidate = f"scenario-budget:{trip_id}:planner"
+    if candidate not in existing_ids:
+        return candidate
+    suffix = 2
+    while True:
+        candidate = f"scenario-budget:{trip_id}:planner-{suffix}"
+        if candidate not in existing_ids:
+            return candidate
+        suffix += 1
+
+
+def _planner_update_scenario_budgets(
+    *,
+    trip_id: str,
+    budget_payload: dict[str, Any],
+    saved_scenario: dict[str, Any] | None,
+    total_amount: float,
+    categories: list[str],
+    currency: str,
+    trip_title: str,
+) -> tuple[list[dict[str, Any]], str]:
+    existing_plan = budget_payload.get("budget_plan") or {}
+    existing_variants = list(existing_plan.get("scenario_budgets") or [])
+    current_scenario_budget_id = existing_plan.get("current_scenario_budget_id")
+    target_saved_id = saved_scenario["saved_scenario_id"] if saved_scenario is not None else None
+    scenario_title = (
+        _saved_scenario_current_version_title(saved_scenario)
+        if saved_scenario is not None
+        else trip_title
+    )
+    matching_candidates = [
+        variant
+        for variant in existing_variants
+        if target_saved_id is not None and variant.get("saved_scenario_id") == target_saved_id
+    ]
+    matching_variant: dict[str, Any] | None = None
+    if matching_candidates:
+        if current_scenario_budget_id:
+            matching_variant = next(
+                (
+                    variant
+                    for variant in matching_candidates
+                    if variant["scenario_budget_id"] == current_scenario_budget_id
+                ),
+                None,
+            )
+        if matching_variant is None:
+            matching_variant = matching_candidates[0]
+    if matching_variant is None and target_saved_id is None and len(existing_variants) == 1:
+        matching_variant = existing_variants[0]
+    if matching_variant is None and target_saved_id is not None:
+        matching_variant = _planner_unlinked_budget_variant(
+            existing_variants,
+            current_scenario_budget_id=current_scenario_budget_id,
+        )
+
+    scenario_budget_id = (
+        matching_variant["scenario_budget_id"]
+        if matching_variant is not None
+        else _unused_planner_scenario_budget_id(trip_id, existing_variants)
+    )
+    updated_entry = {
+        "scenario_budget_id": scenario_budget_id,
+        "saved_scenario_id": target_saved_id,
+        "title": scenario_title,
+        "summary": (
+            matching_variant.get("summary", "Planner-generated budget baseline.")
+            if matching_variant is not None
+            else "Planner-generated budget baseline."
+        ),
+        "tags": list(
+            matching_variant.get("tags", ["planner-tool"])
+            if matching_variant is not None
+            else ["planner-tool"]
+        ),
+        "notes": list(
+            matching_variant.get("notes", ["Created from the explicit planner tool boundary."])
+            if matching_variant is not None
+            else ["Created from the explicit planner tool boundary."]
+        ),
+        "allocations": _category_allocations(total_amount, categories, currency),
+    }
+
+    scenario_budgets: list[dict[str, Any]] = []
+    replaced = False
+    for variant in existing_variants:
+        if variant["scenario_budget_id"] == scenario_budget_id:
+            scenario_budgets.append(updated_entry)
+            replaced = True
+        else:
+            scenario_budgets.append(_persisted_scenario_budget_request(variant, currency=currency))
+    if not replaced:
+        scenario_budgets.append(updated_entry)
+    return scenario_budgets, scenario_budget_id
+
+
 def _update_budget_plan(
     db_session: Session,
     user: AuthenticatedUser,
@@ -1095,35 +1262,28 @@ def _update_budget_plan(
     currency = str(raw_currency).strip().upper()
     if len(currency) != 3 or not currency.isalpha():
         raise ValueError("currency must be a 3-letter alphabetic currency code")
-    saved_scenario = (workspace_payload.get("saved_scenarios") or [None])[0]
-    scenario_budget_id = f"scenario-budget:{trip_id}:planner"
-    scenario_title = (
-        saved_scenario["versions"][0]["title"]
-        if saved_scenario is not None
-        else workspace_payload["trip_record"]["trip"]["title"]
+    saved_scenario = _resolve_active_saved_scenario(workspace_payload)
+    trip_title = str(workspace_payload["trip_record"]["trip"]["title"])
+    scenario_budgets, current_scenario_budget_id = _planner_update_scenario_budgets(
+        trip_id=trip_id,
+        budget_payload=budget_payload,
+        saved_scenario=saved_scenario,
+        total_amount=total_amount,
+        categories=categories,
+        currency=currency,
+        trip_title=trip_title,
     )
+    existing_plan = budget_payload.get("budget_plan") or {}
     result = upsert_workspace_budget_plan(
         db_session,
         user=user,
         trip_id=trip_id,
         title=title,
         currency=currency,
-        current_scenario_budget_id=scenario_budget_id,
-        tags=["planner-tool"],
+        current_scenario_budget_id=current_scenario_budget_id,
+        tags=list(existing_plan.get("tags") or ["planner-tool"]),
         notes=["Updated by the planner tool runtime."],
-        scenario_budgets=[
-            {
-                "scenario_budget_id": scenario_budget_id,
-                "saved_scenario_id": (
-                    saved_scenario["saved_scenario_id"] if saved_scenario else None
-                ),
-                "title": scenario_title,
-                "summary": "Planner-generated budget baseline.",
-                "tags": ["planner-tool"],
-                "notes": ["Created from the explicit planner tool boundary."],
-                "allocations": _category_allocations(total_amount, categories, currency),
-            }
-        ],
+        scenario_budgets=scenario_budgets,
         summary=f"Planner set the working budget to {currency} {total_amount:.2f}.",
     )
     output = {

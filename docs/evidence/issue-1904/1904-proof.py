@@ -4,11 +4,11 @@ Usage: python docs/evidence/issue-1904/1904-proof.py /tmp/issue-1904-replay
 Original immutable capture identities are in validation.json.
 """
 
+import hashlib
+import json
 import pathlib
 import subprocess
 import sys
-import hashlib
-import json
 import xml.etree.ElementTree as ET
 
 
@@ -43,9 +43,9 @@ def main():
             "argv": args,
             "exit": r.returncode,
             "tests": len(cases),
-            "failures": sum((c.find("failure") is not None for c in cases)),
-            "errors": sum((c.find("error") is not None for c in cases)),
-            "skips": sum((c.find("skipped") is not None for c in cases)),
+            "failures": sum(c.find("failure") is not None for c in cases),
+            "errors": sum(c.find("error") is not None for c in cases),
+            "skips": sum(c.find("skipped") is not None for c in cases),
         }
 
     rows = []

@@ -20,7 +20,10 @@ from typing import Any
 
 from trip_planner.persistence.models.trip import PersistedTrip
 from trip_planner.sources.adapters import duffel_flight
-from trip_planner.sources.adapters.duffel_flight import DuffelFlightAdapter, JsonTransport
+from trip_planner.sources.adapters.duffel_flight import (
+    DuffelFlightAdapter,
+    JsonTransport,
+)
 from trip_planner.sources.snapshots import SourceQuery
 
 TOKEN_ENV = "TRIP_PLANNER_DUFFEL_TOKEN"

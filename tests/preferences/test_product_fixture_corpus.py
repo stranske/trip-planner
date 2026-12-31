@@ -144,7 +144,7 @@ def test_packaged_fixture_corpus_validates_resource_payload(monkeypatch) -> None
         def __init__(self, payload: dict) -> None:
             self.payload = payload
 
-        def joinpath(self, _name: str) -> "FakeResource":
+        def joinpath(self, _name: str) -> FakeResource:
             return self
 
         def read_text(self, *, encoding: str) -> str:

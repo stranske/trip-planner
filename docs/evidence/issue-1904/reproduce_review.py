@@ -5,10 +5,10 @@ Usage: python docs/evidence/issue-1904/reproduce_review.py /tmp/issue-1904-revie
 
 import hashlib
 import json
-from pathlib import Path
 import subprocess
 import sys
 import xml.etree.ElementTree as ET
+from pathlib import Path
 
 
 def main():

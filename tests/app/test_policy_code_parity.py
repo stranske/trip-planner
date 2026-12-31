@@ -17,7 +17,7 @@ def _typescript_entries() -> dict[str, tuple[str, str]]:
     entries: dict[str, tuple[str, str]] = {}
     pattern = re.compile(
         r'^\s{2}"?([A-Za-z0-9_-]+)"?: \{\s*meaning:\s*"(.*?)",\s*whatToDo:\s*"(.*?)",?\s*\},',
-        re.S | re.M,
+        re.DOTALL | re.MULTILINE,
     )
     for code, meaning, what_to_do in pattern.findall(text):
         entries[code] = (" ".join(meaning.split()), " ".join(what_to_do.split()))

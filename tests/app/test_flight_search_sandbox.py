@@ -298,6 +298,7 @@ def test_search_releases_the_session_before_provider_calls(
     client: TestClient, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     from sqlalchemy.orm import object_session
+
     from trip_planner.app.routes import flight_search as route
 
     original = route.search_trip_flights

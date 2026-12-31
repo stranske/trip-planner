@@ -37,7 +37,7 @@ def main(argv: list[str] | None = None) -> int:
             delete=False,
         ) as download:
             partial = Path(download.name)
-            with urlopen(args.url, timeout=120) as response:  # noqa: S310 - fixed public URL
+            with urlopen(args.url, timeout=120) as response:
                 download.write(response.read())
         schedule = rail_schedule._load(partial)
         partial.replace(args.target)

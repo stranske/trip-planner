@@ -185,12 +185,13 @@ export function WorkspaceBudgetPanel({
     event.preventDefault();
     setValidationMessage(null);
 
+    const planCurrency = budgetForm.currency.trim().toUpperCase();
     const allocations = budgetForm.allocations
       .map((item) => ({
         category_key: item.category_key,
         label: item.label,
         planned_amount: Number(item.planned_amount),
-        currency: budgetForm.currency,
+        currency: planCurrency,
         flexibility:
           budgetState.summary.category_summaries.find(
             (summary) => summary.category_key === item.category_key
@@ -204,23 +205,42 @@ export function WorkspaceBudgetPanel({
       return;
     }
 
+    const editedScenario = {
+      scenario_budget_id: activeScenario?.scenario_budget_id ?? null,
+      saved_scenario_id: activeScenario?.saved_scenario_id ?? null,
+      title: budgetForm.scenarioTitle.trim(),
+      summary: activeScenario?.summary ?? "",
+      tags: activeScenario?.tags ?? [],
+      notes: activeScenario?.notes ?? [],
+      allocations,
+    };
+    const untouchedScenarios =
+      budgetState.budget_plan?.scenario_budgets
+        .filter((scenario) => scenario.scenario_budget_id !== activeScenario?.scenario_budget_id)
+        .map((scenario) => ({
+          scenario_budget_id: scenario.scenario_budget_id,
+          saved_scenario_id: scenario.saved_scenario_id ?? null,
+          title: scenario.title,
+          summary: scenario.summary ?? "",
+          tags: scenario.tags ?? [],
+          notes: scenario.notes ?? [],
+          allocations: scenario.allocations.map((item) => ({
+            category_key: item.category_key,
+            label: item.label,
+            planned_amount: item.planned_amount,
+            currency: planCurrency,
+            flexibility: item.flexibility,
+            notes: item.notes ?? [],
+          })),
+        })) ?? [];
+
     await onSaveBudget({
       title: budgetForm.title.trim(),
-      currency: budgetForm.currency.trim().toUpperCase(),
+      currency: planCurrency,
       current_scenario_budget_id: activeScenario?.scenario_budget_id ?? null,
       tags: budgetState.budget_plan?.tags ?? [],
       notes: budgetState.budget_plan?.notes ?? [],
-      scenario_budgets: [
-        {
-          scenario_budget_id: activeScenario?.scenario_budget_id ?? null,
-          saved_scenario_id: activeScenario?.saved_scenario_id ?? null,
-          title: budgetForm.scenarioTitle.trim(),
-          summary: "",
-          tags: activeScenario?.tags ?? [],
-          notes: activeScenario?.notes ?? [],
-          allocations,
-        },
-      ],
+      scenario_budgets: [...untouchedScenarios, editedScenario],
       summary: budgetForm.summary.trim(),
     });
     setBudgetDirty(false);
