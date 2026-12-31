@@ -173,11 +173,18 @@ def _normalize_policy_requirement_items(items: Any) -> list[dict[str, str]]:
         raw = item.to_dict() if hasattr(item, "to_dict") else item
         if not isinstance(raw, dict):
             continue
+        raw_severity = str(raw.get("severity") or "").strip().lower()
+        if raw_severity == "error":
+            severity = "blocking"
+        elif raw_severity:
+            severity = raw_severity
+        else:
+            severity = "warning"
         normalized.append(
             {
                 "code": str(raw.get("code") or ""),
                 "summary": str(raw.get("summary") or ""),
-                "severity": str(raw.get("severity") or ""),
+                "severity": severity,
             }
         )
     return normalized
@@ -193,10 +200,18 @@ def _list_copy(source: dict[str, Any], key: str) -> list[Any]:
     return list(value) if isinstance(value, list) else []
 
 
+def _normalized_policy_status(org_context: dict[str, Any], blocking_issues: list[Any]) -> str:
+    raw_status = org_context.get("policy_status")
+    if raw_status is not None and str(raw_status):
+        return str(raw_status)
+    return "policy_unavailable" if blocking_issues else "pass"
+
+
 def _policy_rules_evidence(
     constraint_set: dict[str, Any],
     org_context: dict[str, Any],
 ) -> dict[str, Any]:
+    blocking_issues = _normalize_policy_requirement_items(org_context.get("blocking_issues"))
     return {
         "required_booking_channels": _list_copy(constraint_set, "required_booking_channels"),
         "airfare_rules": _mapping_copy(constraint_set, "airfare_rules"),
@@ -207,12 +222,16 @@ def _policy_rules_evidence(
         "approval_rules": _list_copy(constraint_set, "approval_rules"),
         "documentation_rules": _list_copy(constraint_set, "documentation_rules"),
         "allowed_exception_types": _list_copy(constraint_set, "allowed_exception_types"),
+        "policy_status": _normalized_policy_status(org_context, blocking_issues),
+        "approved_channels": _list_copy(org_context, "approved_channels"),
+        "organization_documentation_rules": _list_copy(org_context, "documentation_rules"),
         "comparable_requirements": _mapping_copy(org_context, "comparable_requirements"),
+        "comfort_preferences": _mapping_copy(org_context, "comfort_preferences"),
         "class_of_service_limits": _mapping_copy(org_context, "class_of_service_limits"),
         "booking_requirements": _normalize_policy_requirement_items(
             org_context.get("booking_requirements")
         ),
-        "blocking_issues": _normalize_policy_requirement_items(org_context.get("blocking_issues")),
+        "blocking_issues": blocking_issues,
         "approval_triggers": _list_copy(org_context, "approval_triggers"),
     }
 
@@ -372,6 +391,28 @@ def public_workspace_policy_recheck(proposal_state: dict[str, Any]) -> dict[str,
     if evaluated_limit is not None:
         public_recheck["evaluated_policy_trip_limit"] = evaluated_limit
     return public_recheck
+
+
+def _serialize_proposal_state_with_policy_recheck(
+    db_session: Session,
+    *,
+    proposal_state: PersistedProposalState,
+) -> dict[str, Any]:
+    serialized = _serialize_proposal_state(proposal_state)
+    policy_matches, evaluated_policy, current_policy = _policy_context_matches_current(
+        db_session,
+        proposal_state=proposal_state,
+    )
+    if not policy_matches and evaluated_policy is not None:
+        _mark_proposal_state_recheck_for_policy_change(
+            serialized,
+            evaluated_policy=evaluated_policy,
+            current_policy=current_policy,
+        )
+    return {
+        "proposal_state": serialized,
+        "summary": serialized["summary"],
+    }
 
 
 def _mark_proposal_state_recheck_for_policy_change(
@@ -2522,10 +2563,10 @@ def save_workspace_proposal_evaluation(
     trip_record.updated_at = datetime.now(UTC)
     db_session.commit()
     db_session.refresh(existing)
-    return {
-        "proposal_state": _serialize_proposal_state(existing),
-        "summary": dict(existing.summary),
-    }
+    return _serialize_proposal_state_with_policy_recheck(
+        db_session,
+        proposal_state=existing,
+    )
 
 
 def prepare_workspace_proposal_handoff(
@@ -2750,10 +2791,10 @@ def save_workspace_proposal_follow_up(
     trip_record.updated_at = datetime.now(UTC)
     db_session.commit()
     db_session.refresh(existing)
-    return {
-        "proposal_state": _serialize_proposal_state(existing),
-        "summary": dict(existing.summary),
-    }
+    return _serialize_proposal_state_with_policy_recheck(
+        db_session,
+        proposal_state=existing,
+    )
 
 
 def save_workspace_proposal_reoptimize(
@@ -2811,10 +2852,10 @@ def save_workspace_proposal_reoptimize(
     trip_record.updated_at = datetime.now(UTC)
     db_session.commit()
     db_session.refresh(existing)
-    return {
-        "proposal_state": _serialize_proposal_state(existing),
-        "summary": dict(existing.summary),
-    }
+    return _serialize_proposal_state_with_policy_recheck(
+        db_session,
+        proposal_state=existing,
+    )
 
 
 def refresh_workspace_proposal_status(

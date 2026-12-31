@@ -156,16 +156,25 @@ function describePolicyResult(workspace: WorkspaceData): PolicyResult {
     currentLimit != null &&
     evaluatedLimit != null &&
     (currentLimit.amount !== evaluatedLimit.amount || currentLimit.ruleId !== evaluatedLimit.ruleId);
+  const limitRemoved =
+    workspace.policy_state != null && currentLimit == null && evaluatedLimit != null;
   const policyChangedRecheck =
     policyRecheck?.required === true ||
     summary.recheck_reason === "policy_changed" ||
     limitMismatch ||
+    limitRemoved ||
     policyContextDiffers(workspace.policy_state, proposal);
 
   if (policyChangedRecheck) {
     if (evaluatedLimit != null && (currentLimit == null || limitMismatch)) {
+      const limitDescriptor =
+        currentLimit != null &&
+        currentLimit.amount === evaluatedLimit.amount &&
+        currentLimit.ruleId !== evaluatedLimit.ruleId
+          ? `${formatMoney({ currency: "USD", typical_amount: evaluatedLimit.amount })}, rule ${evaluatedLimit.ruleId}`
+          : formatMoney({ currency: "USD", typical_amount: evaluatedLimit.amount });
       return {
-        label: `Needs a new policy check — the earlier verdict was under a previous policy limit (${formatMoney({ currency: "USD", typical_amount: evaluatedLimit.amount })}) and is historical; re-run the policy check before approval`,
+        label: `Needs a new policy check — the earlier verdict was under a previous policy limit (${limitDescriptor}) and is historical; re-run the policy check before approval`,
         reasons: [],
       };
     }
