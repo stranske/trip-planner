@@ -2223,6 +2223,172 @@ def run_product_journeys(
 # These are product observations, not a replacement for the strict journey gate.
 CONTRACT_VERDICTS = ("WORKS", "PARTIAL", "BROKEN", "FABRICATED")
 
+BROWSER_CANARY_RESULT_SCHEMA_VERSION = 1
+APPROVAL_PACKET_BROWSER_RESULT_NAME = "approval-packet-browser-result.json"
+APPROVAL_PACKET_JOURNEY_ID = "approval-packet-journey"
+
+
+def _git_head_commit() -> str:
+    env_commit = os.environ.get("GITHUB_SHA", "").strip()
+    if env_commit:
+        return env_commit
+    try:
+        completed = subprocess.run(
+            ["git", "rev-parse", "HEAD"],
+            check=True,
+            capture_output=True,
+            text=True,
+            cwd=REPO_ROOT,
+        )
+    except OSError, subprocess.CalledProcessError:
+        return ""
+    return completed.stdout.strip()
+
+
+def _load_browser_canary_result(path: Path) -> tuple[dict[str, Any] | None, str | None]:
+    if not path.is_file():
+        return None, f"Browser canary result file missing: {path}"
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except json.JSONDecodeError as exc:
+        return None, f"Browser canary result is not valid JSON: {exc}"
+    if not isinstance(payload, dict):
+        return None, "Browser canary result must be a JSON object."
+    return payload, None
+
+
+def _approval_packet_pdf_text(pdf_path: Path) -> str:
+    from pypdf import PdfReader
+
+    reader = PdfReader(str(pdf_path))
+    return "".join(page.extract_text() or "" for page in reader.pages)
+
+
+def _verify_approval_packet_pdf(
+    pdf_path: Path,
+    *,
+    trip_title: str,
+    fare_text: str,
+    verdict_text: str,
+    forbidden_text: tuple[str, ...],
+) -> str | None:
+    if not pdf_path.is_file():
+        return f"Verified PDF missing: {pdf_path}"
+    try:
+        text = _approval_packet_pdf_text(pdf_path)
+    except Exception as exc:  # noqa: BLE001 - surface parse/read failures as rejection reasons.
+        return f"Could not read approval packet PDF: {type(exc).__name__}: {exc}"
+    if trip_title not in text:
+        return f"PDF text missing trip title {trip_title!r}."
+    if fare_text not in text:
+        return f"PDF text missing fare snippet {fare_text!r}."
+    if verdict_text not in text:
+        return f"PDF text missing verdict snippet {verdict_text!r}."
+    for fragment in forbidden_text:
+        if fragment in text:
+            return f"PDF text must not include workspace or print chrome {fragment!r}."
+    return None
+
+
+def _assess_tp7_browser_evidence(
+    browser_result: Mapping[str, Any] | None,
+    *,
+    browser_artifact_dir: Path | None,
+    expected_commit: str,
+    expected_ci_run_id: str | None,
+) -> tuple[bool, dict[str, Any]]:
+    detail: dict[str, Any] = {"evidence_level": "offline_backend"}
+    if browser_result is None:
+        detail["reason"] = "No browser canary result supplied."
+        return False, detail
+
+    detail["evidence_level"] = "browser_canary"
+    detail["journey"] = browser_result.get("journey")
+    if browser_result.get("schema_version") != BROWSER_CANARY_RESULT_SCHEMA_VERSION:
+        detail["reason"] = "Browser canary result schema_version is missing or unsupported."
+        return False, detail
+    if browser_result.get("journey") != APPROVAL_PACKET_JOURNEY_ID:
+        detail["reason"] = "Browser canary journey id does not match approval-packet-journey."
+        return False, detail
+
+    result_commit = str(browser_result.get("git_commit") or "").strip()
+    if not result_commit:
+        detail["reason"] = "Browser canary result omits git_commit."
+        return False, detail
+    if expected_commit and result_commit != expected_commit:
+        detail["reason"] = (
+            "Browser canary result git_commit is stale for this run "
+            f"({result_commit} != {expected_commit})."
+        )
+        return False, detail
+
+    result_run = str(browser_result.get("ci_run_id") or "").strip()
+    if expected_ci_run_id and result_run and result_run != expected_ci_run_id:
+        detail["reason"] = (
+            "Browser canary result ci_run_id does not match this workflow run "
+            f"({result_run} != {expected_ci_run_id})."
+        )
+        return False, detail
+
+    outcome = browser_result.get("outcome")
+    if outcome != "pass":
+        detail["reason"] = f"Browser canary outcome is {outcome!r}, not pass."
+        return False, detail
+
+    if browser_result.get("print_invoked") is not True:
+        detail["reason"] = "Browser canary did not record window.print invocation."
+        return False, detail
+
+    assertions = browser_result.get("document_assertions")
+    if not isinstance(assertions, Mapping):
+        detail["reason"] = "Browser canary result omits document_assertions."
+        return False, detail
+
+    required_assertion_keys = (
+        "contains_trip_title",
+        "contains_fare",
+        "contains_verdict",
+        "excludes_print_controls",
+        "excludes_workspace_navigation",
+    )
+    if not all(assertions.get(key) is True for key in required_assertion_keys):
+        detail["reason"] = "Browser canary document_assertions are incomplete or false."
+        detail["document_assertions"] = dict(assertions)
+        return False, detail
+
+    pdf_verified = browser_result.get("pdf_verified")
+    if pdf_verified is not True:
+        detail["reason"] = (
+            "Browser canary did not verify printable PDF text (pdf_verified is false)."
+        )
+        return False, detail
+
+    pdf_name = str(browser_result.get("pdf_filename") or "approval-packet-print.pdf")
+    artifact_dir = browser_artifact_dir or Path(".")
+    pdf_path = artifact_dir / pdf_name
+    pdf_rejection = _verify_approval_packet_pdf(
+        pdf_path,
+        trip_title=str(browser_result.get("trip_title") or ""),
+        fare_text=str(browser_result.get("fare_text") or ""),
+        verdict_text=str(browser_result.get("verdict_text") or ""),
+        forbidden_text=(
+            "Print / Export",
+            "Open approval packet from Policy tab",
+            "Submit for approval",
+        ),
+    )
+    if pdf_rejection is not None:
+        detail["reason"] = pdf_rejection
+        detail["pdf_path"] = str(pdf_path)
+        return False, detail
+
+    detail["reason"] = (
+        "Backend packet readiness and browser-exported approval packet PDF agree for this commit."
+    )
+    detail["pdf_path"] = str(pdf_path)
+    detail["document_assertions"] = dict(assertions)
+    return True, detail
+
 
 def _observe(
     client: TestClient, evidence: dict[str, Any], method: str, path: str, **kwargs: Any
@@ -2558,7 +2724,15 @@ def _probe_proposal(client: TestClient, evidence: dict[str, Any]) -> str:
     return "WORKS" if all(complete) else "PARTIAL"
 
 
-def _probe_packet(client: TestClient, evidence: dict[str, Any]) -> str:
+def _probe_packet(
+    client: TestClient,
+    evidence: dict[str, Any],
+    *,
+    browser_result: Mapping[str, Any] | None = None,
+    browser_artifact_dir: Path | None = None,
+    expected_commit: str | None = None,
+    expected_ci_run_id: str | None = None,
+) -> str:
     trip_id, payload = _submit_probe_proposal(client, evidence, airport="ORD")
     proposal_id = _proposal_payload(trip_id)["proposal_id"]
     execution_id = payload["proposal_state"]["execution_id"]
@@ -2576,12 +2750,38 @@ def _probe_packet(client: TestClient, evidence: dict[str, Any]) -> str:
     )
     workspace = _observe(client, evidence, "GET", f"/api/workspace/{trip_id}")
     evidence["packet_state"] = workspace.get("proposal_state")
-    evidence["print_export_observation"] = (
-        "Not exercised: ApprovalPacket is a browser component, not an HTTP packet route. "
-        "This offline TestClient probe observes persisted packet inputs only."
+    if not workspace.get("proposal_state"):
+        evidence["print_export_observation"] = (
+            "Backend packet readiness failed; browser evidence cannot promote TP7."
+        )
+        evidence["tp7_browser_evidence"] = {
+            "accepted": False,
+            "reason": "Backend proposal_state missing.",
+        }
+        return "BROKEN"
+
+    commit = expected_commit if expected_commit is not None else _git_head_commit()
+    ci_run = (
+        expected_ci_run_id
+        if expected_ci_run_id is not None
+        else os.environ.get("GITHUB_RUN_ID", "").strip() or None
     )
-    # Do not promote backend readiness into proof that a browser printed/exported a document.
-    return "PARTIAL" if workspace.get("proposal_state") else "BROKEN"
+    accepted, browser_detail = _assess_tp7_browser_evidence(
+        browser_result,
+        browser_artifact_dir=browser_artifact_dir,
+        expected_commit=commit,
+        expected_ci_run_id=ci_run,
+    )
+    evidence["tp7_browser_evidence"] = browser_detail
+    if accepted:
+        evidence["print_export_observation"] = browser_detail["reason"]
+        return "WORKS"
+
+    evidence["print_export_observation"] = (
+        "Offline backend packet inputs are ready; browser print/export proof was absent or rejected. "
+        f"{browser_detail.get('reason', 'No reason recorded.')}"
+    )
+    return "PARTIAL"
 
 
 @contextmanager
@@ -2766,9 +2966,15 @@ def _probe_active_saved_scenario(client: TestClient, evidence: dict[str, Any]) -
         )
 
 
-def run_contract_report() -> list[dict[str, Any]]:
+def run_contract_report(
+    *,
+    browser_canary_result: Mapping[str, Any] | None = None,
+    browser_artifact_dir: Path | None = None,
+    expected_commit: str | None = None,
+    expected_ci_run_id: str | None = None,
+) -> list[dict[str, Any]]:
     rows = []
-    probes = (
+    probes: tuple[Any, ...] = (
         _probe_identity,
         _probe_trips,
         _probe_comparison,
@@ -2790,7 +2996,17 @@ def run_contract_report() -> list[dict[str, Any]]:
             for index, probe in enumerate(probes, 1):
                 evidence: dict[str, Any] = {"transport": "TestClient; local TPP fixture envelopes"}
                 try:
-                    verdict = probe(client, evidence)
+                    if probe is _probe_packet:
+                        verdict = probe(
+                            client,
+                            evidence,
+                            browser_result=browser_canary_result,
+                            browser_artifact_dir=browser_artifact_dir,
+                            expected_commit=expected_commit,
+                            expected_ci_run_id=expected_ci_run_id,
+                        )
+                    else:
+                        verdict = probe(client, evidence)
                 except Exception as exc:  # noqa: BLE001 - each probe must report independently.
                     verdict = "BROKEN"
                     evidence["exception"] = {
@@ -2919,6 +3135,14 @@ def main(argv: list[str] | None = None) -> int:
         type=Path,
         help="Write seven product observations; negative verdicts exit zero.",
     )
+    parser.add_argument(
+        "--browser-canary-result",
+        type=Path,
+        help=(
+            "Optional approval-packet browser canary JSON from the same commit/run; "
+            "combines with the offline packet probe for TP7 only."
+        ),
+    )
     args = parser.parse_args(argv)
     if args.contract_report is not None:
         # Keep the existing strict gate behavior outside report mode. A journey failure
@@ -2930,9 +3154,37 @@ def main(argv: list[str] | None = None) -> int:
                 f"Existing product journey failed: {type(exc).__name__}: {exc}",
                 file=sys.stderr,
             )
-        rows = run_contract_report()
+        browser_result: dict[str, Any] | None = None
+        browser_artifact_dir: Path | None = None
+        if args.browser_canary_result is not None:
+            browser_artifact_dir = args.browser_canary_result.parent
+            loaded, rejection = _load_browser_canary_result(args.browser_canary_result)
+            if loaded is not None:
+                browser_result = loaded
+            else:
+                browser_result = {
+                    "schema_version": BROWSER_CANARY_RESULT_SCHEMA_VERSION,
+                    "journey": APPROVAL_PACKET_JOURNEY_ID,
+                    "outcome": "reject",
+                    "reject_reason": rejection,
+                }
+        rows = run_contract_report(
+            browser_canary_result=browser_result,
+            browser_artifact_dir=browser_artifact_dir,
+            expected_commit=_git_head_commit(),
+            expected_ci_run_id=os.environ.get("GITHUB_RUN_ID", "").strip() or None,
+        )
         args.contract_report.parent.mkdir(parents=True, exist_ok=True)
         args.contract_report.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
+        if args.browser_canary_result is not None:
+            print(
+                "product-probe browser-canary: "
+                + (
+                    "accepted for TP7"
+                    if rows[6]["verdict"] == "WORKS"
+                    else f"not promoted ({rows[6]['evidence'].get('tp7_browser_evidence', {}).get('reason', 'TP7 not WORKS')})"
+                )
+            )
         print(contract_headline(rows))
         return 0
     results: list[CheckResult] = []

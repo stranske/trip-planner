@@ -224,3 +224,147 @@ def test_invalid_contract_status_is_reported(status: str) -> None:
 def test_contract_status_parser_rejects_wrong_column_count(row: str) -> None:
     with pytest.raises(AssertionError, match="Expected five columns for TP1"):
         _contract_status_by_id(row)
+
+
+def _valid_browser_canary_result(*, commit: str, ci_run_id: str = "run-1") -> dict[str, object]:
+    return {
+        "schema_version": verifier.BROWSER_CANARY_RESULT_SCHEMA_VERSION,
+        "git_commit": commit,
+        "ci_run_id": ci_run_id,
+        "journey": verifier.APPROVAL_PACKET_JOURNEY_ID,
+        "journey_test_title": "approval-packet-journey",
+        "outcome": "pass",
+        "print_invoked": True,
+        "pdf_verified": True,
+        "pdf_filename": "approval-packet-print.pdf",
+        "trip_title": "Canary Denver client briefing",
+        "fare_text": "$486",
+        "verdict_text": "Passed the travel policy check",
+        "document_assertions": {
+            "contains_trip_title": True,
+            "contains_fare": True,
+            "contains_verdict": True,
+            "excludes_print_controls": True,
+            "excludes_workspace_navigation": True,
+        },
+    }
+
+
+def test_tp7_works_when_backend_ready_and_browser_pdf_verified(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    commit = "abc123"
+    monkeypatch.setattr(verifier, "_verify_approval_packet_pdf", lambda *args, **kwargs: None)
+    rows = verifier.run_contract_report(
+        browser_canary_result=_valid_browser_canary_result(commit=commit),
+        browser_artifact_dir=tmp_path,
+        expected_commit=commit,
+        expected_ci_run_id="run-1",
+    )
+    tp7 = next(row for row in rows if row["id"] == "TP7")
+    assert tp7["verdict"] == "WORKS"
+    assert tp7["evidence"]["tp7_browser_evidence"]["evidence_level"] == "browser_canary"
+
+
+@pytest.mark.parametrize(
+    "browser_result",
+    [
+        None,
+        {"outcome": "fail", "schema_version": 1, "journey": verifier.APPROVAL_PACKET_JOURNEY_ID},
+        {"schema_version": 2, "journey": verifier.APPROVAL_PACKET_JOURNEY_ID, "outcome": "pass"},
+        {
+            "schema_version": 1,
+            "journey": verifier.APPROVAL_PACKET_JOURNEY_ID,
+            "outcome": "pass",
+            "git_commit": "stale",
+            "print_invoked": True,
+            "pdf_verified": True,
+            "document_assertions": {
+                "contains_trip_title": True,
+                "contains_fare": True,
+                "contains_verdict": True,
+                "excludes_print_controls": True,
+                "excludes_workspace_navigation": True,
+            },
+        },
+        {
+            "schema_version": 1,
+            "journey": verifier.APPROVAL_PACKET_JOURNEY_ID,
+            "outcome": "pass",
+            "git_commit": "abc123",
+            "ci_run_id": "other-run",
+            "print_invoked": True,
+            "pdf_verified": False,
+        },
+        {
+            "schema_version": 1,
+            "journey": verifier.APPROVAL_PACKET_JOURNEY_ID,
+            "outcome": "pass",
+            "git_commit": "abc123",
+            "print_invoked": True,
+            "pdf_verified": True,
+            "document_assertions": {
+                "contains_trip_title": True,
+                "contains_fare": True,
+                "contains_verdict": True,
+                "excludes_print_controls": True,
+                "excludes_workspace_navigation": True,
+            },
+        },
+    ],
+    ids=[
+        "missing",
+        "failed",
+        "malformed-schema",
+        "stale-commit",
+        "invocation-only",
+        "pdf-unverified",
+    ],
+)
+def test_tp7_partial_when_browser_evidence_incomplete(
+    monkeypatch: pytest.MonkeyPatch,
+    browser_result: dict[str, object] | None,
+) -> None:
+    commit = "abc123"
+    rows = verifier.run_contract_report(
+        browser_canary_result=browser_result,
+        expected_commit=commit,
+        expected_ci_run_id="run-1",
+    )
+    tp7 = next(row for row in rows if row["id"] == "TP7")
+    assert tp7["verdict"] == "PARTIAL"
+    assert "reason" in tp7["evidence"]["tp7_browser_evidence"]
+
+
+def test_tp7_broken_without_backend_even_when_browser_passes(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    original_observe = verifier._observe
+
+    def observe_without_packet(
+        client: object,
+        evidence: dict[str, object],
+        method: str,
+        path: str,
+        **kwargs: object,
+    ) -> dict[str, object]:
+        if method == "GET" and "/api/workspace/" in path and not path.endswith("/proposal"):
+            return {}
+        return original_observe(client, evidence, method, path, **kwargs)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(verifier, "_observe", observe_without_packet)
+    monkeypatch.setattr(verifier, "_verify_approval_packet_pdf", lambda *args, **kwargs: None)
+    rows = verifier.run_contract_report(
+        browser_canary_result=_valid_browser_canary_result(commit="abc123"),
+        browser_artifact_dir=tmp_path,
+        expected_commit="abc123",
+    )
+    tp7 = next(row for row in rows if row["id"] == "TP7")
+    assert tp7["verdict"] == "BROKEN"
+
+
+def test_offline_contract_report_unchanged_without_browser_result() -> None:
+    rows = verifier.run_contract_report()
+    tp7 = next(row for row in rows if row["id"] == "TP7")
+    assert tp7["verdict"] == "PARTIAL"
+    assert tp7["evidence"]["tp7_browser_evidence"]["evidence_level"] == "offline_backend"
