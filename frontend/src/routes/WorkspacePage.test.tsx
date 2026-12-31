@@ -10465,6 +10465,10 @@ describe("WorkspacePage", () => {
     expect(
       within(previewChips).getByRole("button", { name: "1. Kyoto base with Uji day trip" })
     ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.queryByRole("heading", { name: "Day plan is not ready yet" })
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Trip timeline sequence")).toHaveTextContent(/Uji/i);
   });
 
 });
