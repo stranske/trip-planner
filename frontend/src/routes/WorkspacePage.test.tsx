@@ -3963,7 +3963,10 @@ describe("WorkspacePage", () => {
     expect(screen.queryByTestId("in-trip-event-form")).not.toBeInTheDocument();
   });
 
-  it("reuses the same trigger event id when retrying an in-trip disruption", async () => {
+  it.each([
+    { status: 503, message: "Temporary outage", replaysOriginal: true },
+    { status: 400, message: "Refresh the page and try again.", replaysOriginal: false },
+  ])("retries an unchanged in-trip draft safely after a $status", async ({ status, message, replaysOriginal }) => {
     const user = userEvent.setup();
     const inTripWorkspace = {
       ...workspacePayload,
@@ -3972,13 +3975,21 @@ describe("WorkspacePage", () => {
         selected_planning_mode: "in-trip" as const,
       },
     };
+    const switchedWorkspace = {
+      ...inTripWorkspace,
+      session: {
+        ...inTripWorkspace.session,
+        current_saved_scenario_id: "saved-scenario:osaka-fallback",
+      },
+    };
+    mockedSetWorkspaceActiveSavedScenario.mockResolvedValue(switchedWorkspace);
     mockedUseLoaderData.mockReturnValue({
       workspace: Promise.resolve(workspacePayload),
       trips: Promise.resolve(tripComparisonPayload),
     });
     mockedUpdateWorkspacePlanningMode.mockResolvedValue(inTripWorkspace);
     mockedSubmitInTripPlannerEvent
-      .mockRejectedValueOnce(new ApiClientError("Temporary outage", { path: "/in-trip", status: 503 }))
+      .mockRejectedValueOnce(new ApiClientError(message, { path: "/in-trip", status }))
       .mockResolvedValueOnce({
         trip_id: "trip-leisure-kyoto-draft",
         session_state_id: "session-state:kyoto-spring",
@@ -4007,18 +4018,27 @@ describe("WorkspacePage", () => {
     await user.type(form().getByLabelText("What happened"), summary);
     await user.click(form().getByTestId("in-trip-event-submit"));
     await waitFor(() => {
-      expect(form().getByRole("alert")).toHaveTextContent("Temporary outage");
+      expect(form().getByRole("alert")).toHaveTextContent(message);
+    });
+    await user.click(screen.getByText("Planning details"));
+    await user.click(await screen.findByRole("button", { name: "Use this idea" }));
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Osaka rainy-day fallback" }).closest("article")).toHaveClass(
+        "scenario-card-active"
+      );
     });
     await user.click(form().getByTestId("in-trip-event-submit"));
     await waitFor(() => {
       expect(mockedSubmitInTripPlannerEvent).toHaveBeenCalledTimes(2);
     });
-    const firstId = mockedSubmitInTripPlannerEvent.mock.calls[0][1].trigger_event_id;
-    const secondId = mockedSubmitInTripPlannerEvent.mock.calls[1][1].trigger_event_id;
-    expect(firstId).toBe(secondId);
-    const firstObservedAt = mockedSubmitInTripPlannerEvent.mock.calls[0][1].observed_at;
-    const secondObservedAt = mockedSubmitInTripPlannerEvent.mock.calls[1][1].observed_at;
-    expect(firstObservedAt).toBe(secondObservedAt);
+    const [first, retry] = mockedSubmitInTripPlannerEvent.mock.calls.map(([, body]) => body);
+    expect(first.affected_saved_scenario_id).not.toBe("saved-scenario:osaka-fallback");
+    // A lost response replays the original; a definite rejection picks up the repaired workspace.
+    expect(retry).toEqual(
+      replaysOriginal
+        ? first
+        : { ...first, affected_saved_scenario_id: "saved-scenario:osaka-fallback" }
+    );
   });
 
   it("uses a new trigger event id when the in-trip draft changes after a failed submit", async () => {
