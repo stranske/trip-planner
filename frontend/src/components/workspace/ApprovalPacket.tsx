@@ -161,11 +161,22 @@ function describePolicyResult(workspace: WorkspaceData): PolicyResult {
   const policyChangedRecheck =
     policyRecheck?.required === true ||
     summary.recheck_reason === "policy_changed" ||
+    summary.recheck_reason === "policy_context_missing" ||
     limitMismatch ||
     limitRemoved ||
     policyContextDiffers(workspace.policy_state, proposal);
 
   if (policyChangedRecheck) {
+    if (
+      policyRecheck?.reason === "policy_context_missing" ||
+      summary.recheck_reason === "policy_context_missing"
+    ) {
+      return {
+        label:
+          "Needs a new policy check — the earlier verdict does not record the travel policy it was checked against and is historical; re-run the policy check before approval",
+        reasons: [],
+      };
+    }
     if (evaluatedLimit != null && (currentLimit == null || limitMismatch)) {
       const limitDescriptor =
         currentLimit != null &&

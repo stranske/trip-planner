@@ -2302,3 +2302,241 @@ def test_same_id_organization_context_rule_change_requires_recheck(
     assert state["summary"]["recheck_reason"] == "policy_changed"
     assert state["historical_evaluation"]["is_historical"] is True
     assert state["policy_recheck"]["required"] is True
+
+
+def test_version_only_policy_revision_marks_prior_compliant_verdict_historical_and_requires_recheck(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Changing only policy_version with identical ID, org, and rules must require recheck."""
+    clock = [datetime(2026, 2, 16, 11, 57, 0, tzinfo=UTC)]
+    policy_holder: dict[str, Any] = {
+        "current": {
+            "policy_id": "policy-standard-2026-02",
+            "policy_version": "2026.02",
+            "budget_rules": {"rule_id": "BUD-001", "max_trip_total_usd": 5000},
+            "freshness": {
+                "snapshot_version": "snapshot-a",
+                "captured_at": "2026-02-16T11:50:00Z",
+                "fresh_until": "2026-02-16T11:58:00Z",
+                "status": "current",
+            },
+        }
+    }
+    _install_versioned_policy_and_tpp_submission(
+        monkeypatch,
+        policy_state_holder=policy_holder,
+        clock=clock,
+    )
+
+    trip_id = _business_trip(client)
+    _enter_1098_trip_prices(client, trip_id)
+
+    assert client.post(f"/api/workspace/{trip_id}/policy/sync", json={}).status_code == 200
+    assert client.post(f"/api/workspace/{trip_id}/proposal/submit", json={}).status_code == 200
+    eval_a = client.post(f"/api/workspace/{trip_id}/proposal/refresh")
+    assert eval_a.status_code == 200, eval_a.text
+    assert eval_a.json()["summary"]["approval_ready"] is True
+
+    # Bump only policy_version; keep policy_id, organization_id, and all rules unchanged.
+    clock[0] = datetime(2026, 2, 16, 11, 58, 5, tzinfo=UTC)
+    policy_holder["current"] = {
+        "policy_id": "policy-standard-2026-02",
+        "policy_version": "2026.03",
+        "budget_rules": {"rule_id": "BUD-001", "max_trip_total_usd": 5000},
+        "freshness": {
+            "snapshot_version": "snapshot-b",
+            "captured_at": "2026-02-16T11:58:05Z",
+            "fresh_until": "2026-02-17T11:58:05Z",
+            "status": "current",
+        },
+    }
+    assert client.post(f"/api/workspace/{trip_id}/policy/sync", json={}).status_code == 200
+
+    readback = client.get(f"/api/workspace/{trip_id}/proposal")
+    assert readback.status_code == 200, readback.text
+    state = readback.json()["proposal_state"]
+    assert state["evaluation"] == {}
+    assert state["summary"]["approval_ready"] is False
+    assert state["summary"]["evaluation_result_status"] == "stale"
+    assert state["summary"]["recheck_required"] is True
+    assert state["summary"]["recheck_reason"] == "policy_changed"
+    assert state["summary"]["historical_evaluation_status"] == "compliant"
+    assert state["historical_evaluation"]["is_historical"] is True
+    assert state["policy_recheck"]["required"] is True
+    assert state["policy_recheck"]["evaluated_policy_context"]["policy_version"] == "2026.02"
+    assert state["policy_recheck"]["current_policy_context"]["policy_version"] == "2026.03"
+
+    reopened = client.get(f"/api/workspace/{trip_id}")
+    assert reopened.status_code == 200, reopened.text
+    public_proposal = reopened.json()["proposal_state"]
+    assert public_proposal["summary"]["approval_ready"] is False
+    assert public_proposal["summary"]["has_saved_verdict"] is False
+    assert public_proposal["summary"]["recheck_required"] is True
+    assert public_proposal["policy_recheck"]["required"] is True
+
+
+def test_legacy_proposal_without_policy_context_requires_recheck_and_refuses_handoff(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A proposal saved without policy_context must require recheck and block portal handoff."""
+    from trip_planner.persistence.models.proposal import PersistedProposalState
+
+    clock = [datetime(2026, 2, 16, 11, 57, 0, tzinfo=UTC)]
+    policy_holder: dict[str, Any] = {
+        "current": {
+            "policy_id": "policy-standard-2026-02",
+            "policy_version": "2026.02",
+            "budget_rules": {"rule_id": "BUD-001", "max_trip_total_usd": 5000},
+            "freshness": {
+                "snapshot_version": "snapshot-a",
+                "captured_at": "2026-02-16T11:50:00Z",
+                "fresh_until": "2026-02-16T11:58:00Z",
+                "status": "current",
+            },
+        }
+    }
+    _install_versioned_policy_and_tpp_submission(
+        monkeypatch,
+        policy_state_holder=policy_holder,
+        clock=clock,
+    )
+
+    trip_id = _business_trip(client)
+    _enter_1098_trip_prices(client, trip_id)
+
+    assert client.post(f"/api/workspace/{trip_id}/policy/sync", json={}).status_code == 200
+    assert client.post(f"/api/workspace/{trip_id}/proposal/submit", json={}).status_code == 200
+    eval_a = client.post(f"/api/workspace/{trip_id}/proposal/refresh")
+    assert eval_a.status_code == 200, eval_a.text
+    assert eval_a.json()["summary"]["approval_ready"] is True
+
+    # Simulate a legacy row saved before policy_context was recorded.
+    with get_session_factory()() as db_session:
+        persisted = db_session.query(PersistedProposalState).filter_by(trip_id=trip_id).one()
+        legacy_payload = dict(persisted.proposal_payload)
+        legacy_payload.pop("policy_context", None)
+        persisted.proposal_payload = legacy_payload
+        db_session.commit()
+
+    # Sync version B with a lower $900 trip limit.
+    clock[0] = datetime(2026, 2, 16, 11, 58, 5, tzinfo=UTC)
+    policy_holder["current"] = {
+        "policy_id": "policy-standard-2026-02",
+        "policy_version": "2026.03",
+        "budget_rules": {"rule_id": "BUD-001", "max_trip_total_usd": 900},
+        "freshness": {
+            "snapshot_version": "snapshot-b",
+            "captured_at": "2026-02-16T11:58:05Z",
+            "fresh_until": "2026-02-17T11:58:05Z",
+            "status": "current",
+        },
+    }
+    assert client.post(f"/api/workspace/{trip_id}/policy/sync", json={}).status_code == 200
+
+    readback = client.get(f"/api/workspace/{trip_id}/proposal")
+    assert readback.status_code == 200, readback.text
+    state = readback.json()["proposal_state"]
+    assert state["evaluation"] == {}
+    assert state["summary"]["approval_ready"] is False
+    assert state["summary"]["recheck_required"] is True
+    assert state["summary"]["recheck_reason"] == "policy_context_missing"
+    assert state["historical_evaluation"]["is_historical"] is True
+    assert state["historical_evaluation"]["status"] == "compliant"
+    assert state["policy_recheck"]["required"] is True
+    assert state["policy_recheck"]["reason"] == "policy_context_missing"
+
+    reopened = client.get(f"/api/workspace/{trip_id}")
+    assert reopened.status_code == 200, reopened.text
+    public_proposal = reopened.json()["proposal_state"]
+    assert public_proposal["summary"]["approval_ready"] is False
+    assert public_proposal["summary"]["has_saved_verdict"] is False
+    assert public_proposal["summary"]["recheck_required"] is True
+    assert public_proposal["policy_recheck"] == {
+        "required": True,
+        "reason": "policy_context_missing",
+        "historical_evaluation_status": "compliant",
+    }
+
+    handoff = client.post(f"/api/workspace/{trip_id}/proposal/handoff", json={})
+    assert handoff.status_code == 409, handoff.text
+
+
+def test_combined_price_and_policy_change_retains_historical_policy_recheck(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """When both trip prices and travel policy change, the earlier verdict stays historical."""
+    clock = [datetime(2026, 2, 16, 11, 57, 0, tzinfo=UTC)]
+    policy_holder: dict[str, Any] = {
+        "current": {
+            "policy_id": "policy-standard-2026-02",
+            "policy_version": "2026.02",
+            "budget_rules": {"rule_id": "BUD-001", "max_trip_total_usd": 5000},
+            "freshness": {
+                "snapshot_version": "snapshot-a",
+                "captured_at": "2026-02-16T11:50:00Z",
+                "fresh_until": "2026-02-16T11:58:00Z",
+                "status": "current",
+            },
+        }
+    }
+    _install_versioned_policy_and_tpp_submission(
+        monkeypatch,
+        policy_state_holder=policy_holder,
+        clock=clock,
+    )
+
+    trip_id = _business_trip(client)
+    _enter_1098_trip_prices(client, trip_id)
+
+    assert client.post(f"/api/workspace/{trip_id}/policy/sync", json={}).status_code == 200
+    assert client.post(f"/api/workspace/{trip_id}/proposal/submit", json={}).status_code == 200
+    eval_a = client.post(f"/api/workspace/{trip_id}/proposal/refresh")
+    assert eval_a.status_code == 200, eval_a.text
+    assert eval_a.json()["summary"]["approval_ready"] is True
+
+    # Simulate an overlapping price edit (leaving the saved proposal row in place)
+    # alongside a policy revision so both price evidence and policy context differ.
+    from trip_planner.persistence.models.trip_price import PersistedTripPrice
+
+    with get_session_factory()() as db_session:
+        lodging_price = (
+            db_session.query(PersistedTripPrice)
+            .filter_by(trip_id=trip_id, component="lodging")
+            .one()
+        )
+        lodging_price.amount = 650.0
+        db_session.commit()
+
+    clock[0] = datetime(2026, 2, 16, 11, 58, 5, tzinfo=UTC)
+    policy_holder["current"] = {
+        "policy_id": "policy-standard-2026-02",
+        "policy_version": "2026.03",
+        "budget_rules": {"rule_id": "BUD-001", "max_trip_total_usd": 5000},
+        "freshness": {
+            "snapshot_version": "snapshot-b",
+            "captured_at": "2026-02-16T11:58:05Z",
+            "fresh_until": "2026-02-17T11:58:05Z",
+            "status": "current",
+        },
+    }
+    assert client.post(f"/api/workspace/{trip_id}/policy/sync", json={}).status_code == 200
+
+    readback = client.get(f"/api/workspace/{trip_id}/proposal")
+    assert readback.status_code == 200, readback.text
+    state = readback.json()["proposal_state"]
+    assert state["summary"]["approval_ready"] is False
+    assert state["summary"]["recheck_required"] is True
+    assert state["summary"]["recheck_reason"] == "policy_changed"
+    assert state["summary"]["historical_evaluation_status"] == "compliant"
+    assert state["historical_evaluation"]["is_historical"] is True
+    assert state["policy_recheck"]["required"] is True
+
+    reopened = client.get(f"/api/workspace/{trip_id}")
+    assert reopened.status_code == 200, reopened.text
+    public_proposal = reopened.json()["proposal_state"]
+    assert public_proposal["summary"]["recheck_reason"] == "policy_changed"
+    assert public_proposal["summary"]["historical_evaluation_status"] == "compliant"
+    assert public_proposal["policy_recheck"]["required"] is True

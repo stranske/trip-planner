@@ -770,49 +770,6 @@ function isProposalRecheckRequired(
   );
 }
 
-function staleProposalForPolicyRefresh(
-  proposal: NonNullable<WorkspaceData["proposal_state"]>
-): NonNullable<WorkspaceData["proposal_state"]> {
-  const priorStatus =
-    proposal.evaluation?.evaluation_result?.status ??
-    proposal.summary.evaluation_result_status ??
-    null;
-  const guidance =
-    "Travel policy changed after the earlier check. The prior verdict is historical and does not apply to the current policy; re-run the policy check before approval.";
-  return {
-    ...proposal,
-    evaluation: { evaluation_result: null },
-    policy_recheck: {
-      required: true,
-      reason: "policy_changed",
-      historical_evaluation_status: priorStatus,
-      evaluated_policy_trip_limit: proposal.summary.evaluated_policy_trip_limit ?? null,
-    },
-    follow_up: {
-      status: "stale",
-      path: "policy_recheck",
-      title: "Needs a new policy check",
-      summary: guidance,
-      guidance: [guidance],
-    },
-    summary: {
-      ...proposal.summary,
-      approval_ready: false,
-      has_saved_verdict: false,
-      evaluation_result_status: "stale",
-      submission_outcome: "stale",
-      submission_requires_polling: false,
-      recheck_required: true,
-      recheck_reason: "policy_changed",
-      historical_evaluation_status: priorStatus,
-      follow_up_status: "stale",
-      follow_up_title: "Needs a new policy check",
-      follow_up_summary: guidance,
-      highlights: [guidance],
-    },
-  };
-}
-
 function deriveProposalLifecyclePresentation(
   proposalState: NonNullable<WorkspaceData["proposal_state"]>,
   followUp: NonNullable<WorkspaceData["proposal_state"]>["follow_up"]
@@ -820,9 +777,12 @@ function deriveProposalLifecyclePresentation(
   const summary = proposalState.summary;
   if (isProposalRecheckRequired(proposalState)) {
     const defaultSummary =
-      summary.recheck_reason === "policy_changed" || proposalState.policy_recheck?.required === true
-        ? "Travel policy changed. Re-run the policy check before approval."
-        : "Prices changed. Re-run the policy check before approval.";
+      summary.recheck_reason === "policy_context_missing" ||
+      proposalState.policy_recheck?.reason === "policy_context_missing"
+        ? "The earlier policy check did not record the travel policy it was evaluated against. Re-run the policy check before approval."
+        : summary.recheck_reason === "policy_changed" || proposalState.policy_recheck?.required === true
+          ? "Travel policy changed. Re-run the policy check before approval."
+          : "Prices changed. Re-run the policy check before approval.";
     return {
       state: "pending",
       readinessLabel: "Needs a new policy check",
@@ -1810,6 +1770,9 @@ function WorkspacePageContent({
         if (syncedPolicy == null || isPolicyStateExpired(syncedPolicy)) {
           if (syncedPolicy != null) {
             setCurrentWorkspace((current) => {
+              if (current.proposal_state != null) {
+                return current;
+              }
               const updated = { ...current, policy_state: syncedPolicy };
               currentWorkspaceRef.current = updated;
               return updated;
@@ -1827,23 +1790,23 @@ function WorkspacePageContent({
         if (!isCurrentRefresh()) {
           return;
         }
+        if (refreshedWorkspace == null && currentWorkspaceRef.current.proposal_state != null) {
+          setProposalError(
+            "The travel policy refreshed, but the saved policy check could not be reloaded. Reload the page before relying on the earlier verdict."
+          );
+          return;
+        }
         setCurrentWorkspace((current) => {
-          const nextProposalState =
-            refreshedWorkspace != null
-              ? refreshedWorkspace.proposal_state
-              : current.proposal_state == null
-                ? null
-                : staleProposalForPolicyRefresh(current.proposal_state);
+          if (refreshedWorkspace == null && current.proposal_state != null) {
+            return current;
+          }
           const updated: WorkspaceData = {
             ...current,
             policy_state: refreshedWorkspace?.policy_state ?? syncedPolicy,
-            proposal_state: nextProposalState,
+            proposal_state:
+              refreshedWorkspace != null ? refreshedWorkspace.proposal_state : current.proposal_state,
             view_model:
-              refreshedWorkspace != null
-                ? refreshedWorkspace.view_model
-                : current.proposal_state == null
-                  ? current.view_model
-                  : null,
+              refreshedWorkspace != null ? refreshedWorkspace.view_model : current.view_model,
           };
           currentWorkspaceRef.current = updated;
           return updated;
@@ -2930,29 +2893,50 @@ function WorkspacePageContent({
         if (refreshVersion !== proposalRefreshVersion.current) {
           return;
         }
-        // Merge the synced policy in rather than refetching, so nothing else the
-        // traveller has on screen is replaced underneath them. Never pair a newly
-        // synced policy with an unverified earlier verdict.
-        if (syncedPolicy != null) {
-          submissionWorkspace = {
-            ...submissionWorkspace,
-            policy_state: syncedPolicy,
-            proposal_state:
-              submissionWorkspace.proposal_state == null
-                ? null
-                : staleProposalForPolicyRefresh(submissionWorkspace.proposal_state),
-            view_model:
-              submissionWorkspace.proposal_state == null ? submissionWorkspace.view_model : null,
-          };
-          currentWorkspaceRef.current = submissionWorkspace;
-          setCurrentWorkspace(submissionWorkspace);
-        }
         if (
-          isPolicyStateExpired(submissionWorkspace.policy_state) ||
+          (syncedPolicy != null && isPolicyStateExpired(syncedPolicy)) ||
           (hadExpiredPolicy && syncedPolicy == null)
         ) {
+          if (syncedPolicy != null && submissionWorkspace.proposal_state == null) {
+            submissionWorkspace = { ...submissionWorkspace, policy_state: syncedPolicy };
+            currentWorkspaceRef.current = submissionWorkspace;
+            setCurrentWorkspace(submissionWorkspace);
+          }
           setProposalError(EXPIRED_POLICY_REFRESH_ERROR);
           return;
+        }
+        if (syncedPolicy != null) {
+          if (submissionWorkspace.proposal_state == null) {
+            // Merge the synced policy in rather than refetching, so nothing else the
+            // traveller has on screen is replaced underneath them.
+            submissionWorkspace = { ...submissionWorkspace, policy_state: syncedPolicy };
+            currentWorkspaceRef.current = submissionWorkspace;
+            setCurrentWorkspace(submissionWorkspace);
+          } else {
+            let refreshedWorkspace: WorkspaceData | undefined;
+            try {
+              refreshedWorkspace = await fetchWorkspace(
+                submissionWorkspace.trip_record.trip.trip_id
+              );
+            } catch {
+              refreshedWorkspace = undefined;
+            }
+            if (refreshVersion !== proposalRefreshVersion.current) {
+              return;
+            }
+            if (refreshedWorkspace != null) {
+              submissionWorkspace = {
+                ...submissionWorkspace,
+                policy_state: refreshedWorkspace.policy_state ?? syncedPolicy,
+                proposal_state: refreshedWorkspace.proposal_state,
+                view_model: refreshedWorkspace.view_model,
+              };
+              currentWorkspaceRef.current = submissionWorkspace;
+              setCurrentWorkspace(submissionWorkspace);
+            } else {
+              submissionWorkspace = { ...submissionWorkspace, policy_state: syncedPolicy };
+            }
+          }
         }
         setProposalBusyLabel("Submitting for approval…");
       }
@@ -2980,11 +2964,16 @@ function WorkspacePageContent({
         return;
       }
       startTransition(() => {
-        setCurrentWorkspace((current) => ({
-          ...current,
-          proposal_state: nextProposalState,
-          ...(submittedViewModel !== undefined ? { view_model: submittedViewModel } : {}),
-        }));
+        setCurrentWorkspace((current) => {
+          const updated: WorkspaceData = {
+            ...current,
+            policy_state: submissionWorkspace.policy_state,
+            proposal_state: nextProposalState,
+            ...(submittedViewModel !== undefined ? { view_model: submittedViewModel } : {}),
+          };
+          currentWorkspaceRef.current = updated;
+          return updated;
+        });
       });
       setProposalStatusMessage(policyCheckStatusMessage(nextLifecycle));
     } catch (error) {
@@ -4081,7 +4070,7 @@ function WorkspacePageContent({
                   >
                     Print / Export approval packet
                   </button>
-                  {proposalNeedsRecheck ? (
+                  {proposalNeedsRecheck || isPolicyStateExpired(currentWorkspace.policy_state) ? (
                     <button
                       type="button"
                       className="primary-button"

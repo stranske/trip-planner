@@ -616,4 +616,35 @@ describe("policy revision validity", () => {
     expect(verdict).toHaveTextContent(/historical/i);
     expect(documentText()).not.toContain("Blocked by travel policy");
   });
+
+  it("qualifies an earlier verdict when the server reports policy_context_missing", () => {
+    const data = workspace({
+      summary: {
+        evaluation_result_status: "stale",
+        submission_outcome: "stale",
+        approval_ready: false,
+        recheck_required: true,
+        recheck_reason: "policy_context_missing",
+        historical_evaluation_status: "compliant",
+      },
+    });
+    data.proposal_state!.policy_recheck = {
+      required: true,
+      reason: "policy_context_missing",
+      historical_evaluation_status: "compliant",
+    };
+    data.policy_state = {
+      organization_id: "org-acme",
+      sync_status: "current",
+      constraint_set: { policy_id: "policy-standard-2026-02", budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 900 } },
+      freshness: { status: "current", fresh_until: "2099-02-17T11:58:00Z" },
+    };
+    render(<ApprovalPacket workspace={data} prices={PRICED} onPrint={vi.fn()} />);
+
+    const verdict = screen.getByTestId("approval-packet-verdict");
+    expect(verdict).toHaveTextContent("Needs a new policy check");
+    expect(verdict).toHaveTextContent(/does not record the travel policy it was checked against/i);
+    expect(verdict).toHaveTextContent(/historical/i);
+    expect(documentText()).not.toContain("Passed the travel policy check");
+  });
 });

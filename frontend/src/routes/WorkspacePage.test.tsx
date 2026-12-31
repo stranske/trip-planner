@@ -5938,6 +5938,167 @@ describe("WorkspacePage", () => {
     );
   });
 
+  it("keeps existing state and shows an error instead of fabricating policy change when reload fails after expired-policy sync", async () => {
+    const expiredPolicyA = {
+      organization_id: "org-acme",
+      sync_status: "stale",
+      constraint_set: {
+        policy_id: "policy-standard-2026-02",
+        budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 5000 },
+      },
+      freshness: {
+        status: "stale",
+        fresh_until: "2026-02-16T11:58:00Z",
+      },
+    };
+    const refreshedPolicyB = {
+      organization_id: "org-acme",
+      sync_status: "current",
+      constraint_set: {
+        policy_id: "policy-standard-2026-02",
+        budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 900 },
+      },
+      freshness: {
+        status: "current",
+        fresh_until: "2099-02-17T11:58:00Z",
+      },
+    };
+    const compliantProposalA: NonNullable<WorkspaceData["proposal_state"]> = {
+      ...workspacePayload.proposal_state!,
+      evaluation: { evaluation_result: null },
+      summary: {
+        ...workspacePayload.proposal_state!.summary,
+        approval_ready: true,
+        has_saved_verdict: true,
+        evaluation_result_status: "compliant",
+        submission_outcome: "succeeded",
+        evaluated_policy_trip_limit: { amount: 5000, rule_id: "BUD-001" },
+      },
+    };
+
+    mockedSyncWorkspacePolicy.mockResolvedValue(refreshedPolicyB);
+    mockedFetchWorkspace.mockRejectedValueOnce(new Error("transient network error"));
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+        policy_state: expiredPolicyA,
+        proposal_state: compliantProposalA,
+        view_model: null,
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(mockedSyncWorkspacePolicy).toHaveBeenCalledWith("trip-business-tokyo-summit");
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-business-tokyo-summit");
+    });
+
+    await selectWorkspaceTab("Policy");
+    await waitFor(() => {
+      expect(
+        screen.getByText(/saved policy check could not be reloaded/i)
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Travel policy refreshed.")).toBeNull();
+    expect(screen.queryByText(/Travel policy changed/i)).toBeNull();
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Open approval packet from Policy tab" }));
+    const packet = within(screen.getByTestId("approval-packet-document"));
+    expect(packet.getByTestId("approval-packet-policy-limit")).toHaveTextContent("$5,000");
+    expect(packet.getByTestId("approval-packet-policy-limit")).not.toHaveTextContent("$900");
+    expect(packet.getByTestId("approval-packet-verdict")).not.toHaveTextContent(
+      "Passed the travel policy check"
+    );
+    expect(packet.getByTestId("approval-packet-verdict")).toHaveTextContent(/expired/i);
+  });
+
+  it("keeps a saved compliant verdict when pre-submit expired-policy sync only extends freshness", async () => {
+    const expiredPolicyA = {
+      organization_id: "org-acme",
+      sync_status: "stale",
+      constraint_set: {
+        policy_id: "policy-standard-2026-02",
+        budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 5000 },
+      },
+      freshness: {
+        status: "stale",
+        fresh_until: "2026-02-16T11:58:00Z",
+      },
+    };
+    const renewedPolicyA = {
+      ...expiredPolicyA,
+      sync_status: "current",
+      freshness: {
+        status: "current",
+        fresh_until: "2099-02-17T11:58:00Z",
+      },
+    };
+    const compliantProposalA: NonNullable<WorkspaceData["proposal_state"]> = {
+      ...workspacePayload.proposal_state!,
+      evaluation: { evaluation_result: null },
+      summary: {
+        ...workspacePayload.proposal_state!.summary,
+        approval_ready: true,
+        has_saved_verdict: true,
+        evaluation_result_status: "compliant",
+        submission_outcome: "succeeded",
+        evaluated_policy_trip_limit: { amount: 5000, rule_id: "BUD-001" },
+      },
+    };
+    const refreshedWorkspaceA: WorkspaceData = {
+      ...workspacePayload,
+      trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+      policy_state: renewedPolicyA,
+      proposal_state: compliantProposalA,
+      view_model: null,
+    };
+
+    // First auto-refresh fails so the policy remains expired; user then triggers pre-submit sync.
+    mockedSyncWorkspacePolicy
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(renewedPolicyA);
+    mockedFetchWorkspace.mockResolvedValueOnce(refreshedWorkspaceA);
+    mockedSubmitTripForApproval.mockRejectedValueOnce(new Error("Policy gateway temporarily unavailable."));
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+        policy_state: expiredPolicyA,
+        proposal_state: compliantProposalA,
+        view_model: null,
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+    await selectWorkspaceTab("Policy");
+    await waitFor(() => {
+      expect(
+        screen.getByText(/saved travel policy has expired and could not be refreshed/i)
+      ).toBeInTheDocument();
+    });
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
+    await waitFor(() => {
+      expect(mockedSyncWorkspacePolicy).toHaveBeenCalledTimes(2);
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-business-tokyo-summit");
+      expect(screen.getByText("Policy gateway temporarily unavailable.")).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText(/Travel policy changed/i)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Open approval packet from Policy tab" }));
+    const packet = within(screen.getByTestId("approval-packet-document"));
+    expect(packet.getByTestId("approval-packet-policy-limit")).toHaveTextContent(
+      "Travel policy limit $5,000 (rule BUD-001)"
+    );
+    expect(packet.getByTestId("approval-packet-verdict")).toHaveTextContent(
+      "Passed the travel policy check"
+    );
+  });
+
   it("surfaces an error when approval submission fails", async () => {
     mockedSubmitTripForApproval.mockRejectedValue(new Error("Policy gateway unavailable."));
     mockedUseLoaderData.mockReturnValue({

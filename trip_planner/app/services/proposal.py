@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 from copy import deepcopy
 from datetime import UTC, datetime
@@ -318,8 +319,6 @@ def _policy_context_matches_current(
     policy_state: Any = _UNSET_POLICY_STATE,
 ) -> tuple[bool, dict[str, Any] | None, dict[str, Any] | None]:
     evaluated_policy = proposal_state.proposal_payload.get("policy_context")
-    if not isinstance(evaluated_policy, dict):
-        return True, None, None
     current_source = (
         _get_latest_policy_record(
             db_session,
@@ -330,6 +329,10 @@ def _policy_context_matches_current(
         else policy_state
     )
     current_policy = policy_context_evidence(current_source)
+    if not isinstance(evaluated_policy, dict):
+        if current_policy is None:
+            return True, None, None
+        return False, None, current_policy
     return evaluated_policy == current_policy, deepcopy(evaluated_policy), current_policy
 
 
@@ -365,7 +368,12 @@ def public_policy_trip_limit(policy_context: Any) -> dict[str, Any] | None:
     if not isinstance(budget_rules, dict):
         return None
     amount = budget_rules.get("max_trip_total_usd")
-    if isinstance(amount, bool) or not isinstance(amount, (int, float)) or amount <= 0:
+    if (
+        isinstance(amount, bool)
+        or not isinstance(amount, (int, float))
+        or not math.isfinite(amount)
+        or amount <= 0
+    ):
         return None
     rule_id = budget_rules.get("rule_id")
     return {
@@ -403,7 +411,7 @@ def _serialize_proposal_state_with_policy_recheck(
         db_session,
         proposal_state=proposal_state,
     )
-    if not policy_matches and evaluated_policy is not None:
+    if not policy_matches:
         _mark_proposal_state_recheck_for_policy_change(
             serialized,
             evaluated_policy=evaluated_policy,
@@ -418,7 +426,7 @@ def _serialize_proposal_state_with_policy_recheck(
 def _mark_proposal_state_recheck_for_policy_change(
     serialized: dict[str, Any],
     *,
-    evaluated_policy: dict[str, Any],
+    evaluated_policy: dict[str, Any] | None,
     current_policy: dict[str, Any] | None,
 ) -> dict[str, Any]:
     prior_evaluation = dict(serialized.get("evaluation") or {})
@@ -428,24 +436,29 @@ def _mark_proposal_state_recheck_for_policy_change(
         or serialized["summary"].get("evaluation_result_status")
         or None
     )
+    reason = "policy_changed" if evaluated_policy is not None else "policy_context_missing"
     serialized["evaluation"] = {}
     if prior_evaluation_result or prior_status:
         serialized["historical_evaluation"] = {
             "is_historical": True,
             "status": prior_status,
-            "reason": "policy_changed",
+            "reason": reason,
             "evaluation_result": prior_evaluation_result or None,
             "policy_context": evaluated_policy,
         }
     serialized["policy_recheck"] = {
         "required": True,
-        "reason": "policy_changed",
+        "reason": reason,
         "historical_evaluation_status": prior_status,
         "evaluated_policy_context": evaluated_policy,
         "current_policy_context": current_policy,
     }
     guidance = (
         "Travel policy changed after the earlier check. "
+        "The prior verdict is historical and does not apply to the current policy; "
+        "re-run the policy check before approval."
+        if evaluated_policy is not None
+        else "The earlier policy check did not record the travel policy it was evaluated against. "
         "The prior verdict is historical and does not apply to the current policy; "
         "re-run the policy check before approval."
     )
@@ -468,7 +481,7 @@ def _mark_proposal_state_recheck_for_policy_change(
         submission_requires_polling=False,
         submission_outcome="stale",
         recheck_required=True,
-        recheck_reason="policy_changed",
+        recheck_reason=reason,
         historical_evaluation_status=prior_status,
     )
     handoff = serialized.get("portal_handoff")
@@ -2119,6 +2132,18 @@ def get_workspace_proposal_payload(
             "summary": {"trip_id": trip_id, "status": "missing"},
         }
     serialized = _serialize_proposal_state(proposal_state)
+    policy_matches, evaluated_policy, current_policy = _policy_context_matches_current(
+        db_session,
+        proposal_state=proposal_state,
+        policy_state=policy_state,
+    )
+    if not policy_matches:
+        _mark_proposal_state_recheck_for_policy_change(
+            serialized,
+            evaluated_policy=evaluated_policy,
+            current_policy=current_policy,
+        )
+        return {"proposal_state": serialized, "summary": serialized["summary"]}
     evaluated_prices = proposal_state.proposal_payload.get("price_evidence")
     if evaluated_prices is not None:
         current_prices = (
@@ -2158,18 +2183,6 @@ def get_workspace_proposal_payload(
                     manager_decision=None,
                 )
             return {"proposal_state": serialized, "summary": serialized["summary"]}
-    policy_matches, evaluated_policy, current_policy = _policy_context_matches_current(
-        db_session,
-        proposal_state=proposal_state,
-        policy_state=policy_state,
-    )
-    if not policy_matches and evaluated_policy is not None:
-        _mark_proposal_state_recheck_for_policy_change(
-            serialized,
-            evaluated_policy=evaluated_policy,
-            current_policy=current_policy,
-        )
-        return {"proposal_state": serialized, "summary": serialized["summary"]}
     handoff = serialized.get("portal_handoff")
     if handoff and handoff.get("receipt_status") == "current":
         current_snapshot = _portal_handoff_snapshot(
