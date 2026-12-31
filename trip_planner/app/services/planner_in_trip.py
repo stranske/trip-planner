@@ -35,6 +35,10 @@ class InTripEventRejectedError(ValueError):
     """An expected rejection whose fixed message is safe to show the traveller."""
 
 
+class InTripEventPostCommitError(Exception):
+    """The event was saved but the planner session response could not be built."""
+
+
 def _save_revision(
     db: Session,
     *,

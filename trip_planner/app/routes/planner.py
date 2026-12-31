@@ -13,6 +13,7 @@ from trip_planner.app.services.planner import (
 )
 from trip_planner.app.services.planner_in_trip import (
     InTripEventConflictError,
+    InTripEventPostCommitError,
     InTripEventRejectedError,
 )
 from trip_planner.app.services.workspace import WorkspaceTripNotFoundError
@@ -98,6 +99,18 @@ def process_in_trip_event(
         raise HTTPException(status_code=409, detail=str(error)) from error
     except InTripEventRejectedError as error:
         raise public_http_error(error, status_code=400, message=str(error)) from error
+    except WorkspacePlannerTripNotFoundError as error:
+        raise public_http_error(
+            error,
+            status_code=404,
+            message="The requested planner session was not found.",
+        ) from error
+    except InTripEventPostCommitError as error:
+        raise public_http_error(
+            error,
+            status_code=500,
+            message="The in-trip event could not be applied.",
+        ) from error
     except ValueError as error:
         raise public_http_error(
             error, status_code=400, message="The in-trip event could not be applied."
