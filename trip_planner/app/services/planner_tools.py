@@ -1126,6 +1126,41 @@ def _persisted_scenario_budget_request(
     }
 
 
+def _planner_unlinked_budget_variant(
+    existing_variants: list[dict[str, Any]],
+    *,
+    current_scenario_budget_id: str | None,
+) -> dict[str, Any] | None:
+    unlinked = [
+        variant for variant in existing_variants if variant.get("saved_scenario_id") is None
+    ]
+    if not unlinked:
+        return None
+    if len(unlinked) == 1:
+        return unlinked[0]
+    if current_scenario_budget_id:
+        for variant in unlinked:
+            if variant["scenario_budget_id"] == current_scenario_budget_id:
+                return variant
+    return unlinked[0]
+
+
+def _unused_planner_scenario_budget_id(
+    trip_id: str,
+    existing_variants: list[dict[str, Any]],
+) -> str:
+    existing_ids = {variant["scenario_budget_id"] for variant in existing_variants}
+    candidate = f"scenario-budget:{trip_id}:planner"
+    if candidate not in existing_ids:
+        return candidate
+    suffix = 2
+    while True:
+        candidate = f"scenario-budget:{trip_id}:planner-{suffix}"
+        if candidate not in existing_ids:
+            return candidate
+        suffix += 1
+
+
 def _planner_update_scenario_budgets(
     *,
     trip_id: str,
@@ -1136,31 +1171,45 @@ def _planner_update_scenario_budgets(
     currency: str,
     trip_title: str,
 ) -> tuple[list[dict[str, Any]], str]:
-    existing_variants = list(
-        (budget_payload.get("budget_plan") or {}).get("scenario_budgets") or []
-    )
+    existing_plan = budget_payload.get("budget_plan") or {}
+    existing_variants = list(existing_plan.get("scenario_budgets") or [])
+    current_scenario_budget_id = existing_plan.get("current_scenario_budget_id")
     target_saved_id = saved_scenario["saved_scenario_id"] if saved_scenario is not None else None
     scenario_title = (
         _saved_scenario_current_version_title(saved_scenario)
         if saved_scenario is not None
         else trip_title
     )
-    matching_variant = next(
-        (
-            variant
-            for variant in existing_variants
-            if target_saved_id is not None and variant.get("saved_scenario_id") == target_saved_id
-        ),
-        None,
-    )
+    matching_candidates = [
+        variant
+        for variant in existing_variants
+        if target_saved_id is not None and variant.get("saved_scenario_id") == target_saved_id
+    ]
+    matching_variant: dict[str, Any] | None = None
+    if matching_candidates:
+        if current_scenario_budget_id:
+            matching_variant = next(
+                (
+                    variant
+                    for variant in matching_candidates
+                    if variant["scenario_budget_id"] == current_scenario_budget_id
+                ),
+                None,
+            )
+        if matching_variant is None:
+            matching_variant = matching_candidates[0]
     if matching_variant is None and target_saved_id is None and len(existing_variants) == 1:
         matching_variant = existing_variants[0]
+    if matching_variant is None and target_saved_id is not None:
+        matching_variant = _planner_unlinked_budget_variant(
+            existing_variants,
+            current_scenario_budget_id=current_scenario_budget_id,
+        )
 
-    planner_default_id = f"scenario-budget:{trip_id}:planner"
     scenario_budget_id = (
         matching_variant["scenario_budget_id"]
         if matching_variant is not None
-        else planner_default_id
+        else _unused_planner_scenario_budget_id(trip_id, existing_variants)
     )
     updated_entry = {
         "scenario_budget_id": scenario_budget_id,
@@ -1187,10 +1236,7 @@ def _planner_update_scenario_budgets(
     scenario_budgets: list[dict[str, Any]] = []
     replaced = False
     for variant in existing_variants:
-        matches_target = (
-            variant.get("saved_scenario_id") == target_saved_id and target_saved_id is not None
-        ) or variant["scenario_budget_id"] == scenario_budget_id
-        if matches_target:
+        if variant["scenario_budget_id"] == scenario_budget_id:
             scenario_budgets.append(updated_entry)
             replaced = True
         else:

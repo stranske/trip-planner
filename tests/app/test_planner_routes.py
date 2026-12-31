@@ -1353,11 +1353,20 @@ def _planner_update_budget(
     return response.json()
 
 
-def _lodging_allocation(planned_amount: float) -> dict[str, Any]:
+def _lodging_allocation(
+    planned_amount: float,
+    *,
+    currency: str = "USD",
+    flexibility: str = "flexible",
+    notes: list[str] | None = None,
+) -> dict[str, Any]:
     return {
         "category_key": "lodging",
         "label": "Lodging",
         "planned_amount": planned_amount,
+        "currency": currency,
+        "flexibility": flexibility,
+        "notes": list(notes or []),
     }
 
 
@@ -1368,12 +1377,28 @@ def _budget_variant(
     saved_scenario_id: str,
     title: str,
     planned_amount: int,
+    summary: str = "",
+    tags: list[str] | None = None,
+    notes: list[str] | None = None,
+    allocation_currency: str = "USD",
+    allocation_flexibility: str = "flexible",
+    allocation_notes: list[str] | None = None,
 ) -> dict[str, Any]:
     return {
         "scenario_budget_id": f"variant:{trip_id}:{suffix}",
         "saved_scenario_id": saved_scenario_id,
         "title": title,
-        "allocations": [_lodging_allocation(planned_amount)],
+        "summary": summary,
+        "tags": list(tags or []),
+        "notes": list(notes or []),
+        "allocations": [
+            _lodging_allocation(
+                planned_amount,
+                currency=allocation_currency,
+                flexibility=allocation_flexibility,
+                notes=allocation_notes,
+            )
+        ],
     }
 
 
@@ -1382,6 +1407,10 @@ def _scenario_budget_by_saved_id(payload: dict[str, Any], saved_scenario_id: str
         if scenario.get("saved_scenario_id") == saved_scenario_id:
             return scenario
     raise AssertionError(f"No scenario budget for saved scenario {saved_scenario_id!r}")
+
+
+def _variant_planned_total(variant: dict[str, Any]) -> float:
+    return round(sum(item["planned_amount"] for item in variant["allocations"]), 2)
 
 
 def test_planner_budget_edit_preserves_panel_budget_id_and_spend_link(
@@ -1404,6 +1433,7 @@ def test_planner_budget_edit_preserves_panel_budget_id_and_spend_link(
     )
     assert panel_budget.status_code == 200, panel_budget.text
     panel_payload = panel_budget.json()
+    assert len(panel_payload["budget_plan"]["scenario_budgets"]) == 1
     scenario_budget_id = panel_payload["budget_plan"]["scenario_budgets"][0]["scenario_budget_id"]
 
     spend = client.post(
@@ -1426,7 +1456,9 @@ def test_planner_budget_edit_preserves_panel_budget_id_and_spend_link(
     assert reloaded.status_code == 200
     payload = reloaded.json()
     assert payload["summary"]["planned_total"] == 1500
+    assert len(payload["budget_plan"]["scenario_budgets"]) == 1
     assert payload["budget_plan"]["scenario_budgets"][0]["scenario_budget_id"] == scenario_budget_id
+    assert _variant_planned_total(payload["budget_plan"]["scenario_budgets"][0]) == 1500
     spend_event = next(
         event for event in payload["spend_events"] if event["spend_event_id"] == spend_event_id
     )
@@ -1495,6 +1527,11 @@ def test_two_variant_panel_and_planner_edits_preserve_sibling_budget(
         saved_scenario_id=first_id,
         title="First variant",
         planned_amount=500,
+        summary="First idea cap",
+        tags=["seeded", "first"],
+        notes=["Keep first variant notes"],
+        allocation_flexibility="fixed",
+        allocation_notes=["First lodging note"],
     )
     second_variant = _budget_variant(
         trip_id=trip_id,
@@ -1502,6 +1539,12 @@ def test_two_variant_panel_and_planner_edits_preserve_sibling_budget(
         saved_scenario_id=second_id,
         title="Second variant",
         planned_amount=700,
+        summary="Second idea cap",
+        tags=["seeded", "second"],
+        notes=["Keep second variant notes"],
+        allocation_currency="USD",
+        allocation_flexibility="flexible",
+        allocation_notes=["Second lodging note"],
     )
     seeded = tpp_client.put(
         budget_url,
@@ -1558,7 +1601,16 @@ def test_two_variant_panel_and_planner_edits_preserve_sibling_budget(
     after_panel = tpp_client.get(budget_url).json()
     sibling_after_panel = _scenario_budget_by_saved_id(after_panel, second_id)
     assert sibling_after_panel["scenario_budget_id"] == second_variant["scenario_budget_id"]
+    assert sibling_after_panel["summary"] == second_variant["summary"]
+    assert sibling_after_panel["tags"] == second_variant["tags"]
+    assert sibling_after_panel["notes"] == second_variant["notes"]
     assert sibling_after_panel["allocations"][0]["planned_amount"] == 700
+    assert sibling_after_panel["allocations"][0]["flexibility"] == "flexible"
+    assert sibling_after_panel["allocations"][0]["notes"] == ["Second lodging note"]
+    edited_after_panel = _scenario_budget_by_saved_id(after_panel, first_id)
+    assert edited_after_panel["allocations"][0]["planned_amount"] == 550
+    assert edited_after_panel["summary"] == first_variant["summary"]
+    assert edited_after_panel["tags"] == first_variant["tags"]
     first_spend_after_panel = next(
         event for event in after_panel["spend_events"] if event["spend_event_id"] == first_spend_id
     )
@@ -1577,6 +1629,11 @@ def test_two_variant_panel_and_planner_edits_preserve_sibling_budget(
     assert first_after["scenario_budget_id"] == first_variant["scenario_budget_id"]
     assert first_after["allocations"][0]["planned_amount"] == 550
     assert second_after["scenario_budget_id"] == second_variant["scenario_budget_id"]
+    assert second_after["summary"] == second_variant["summary"]
+    assert second_after["tags"] == second_variant["tags"]
+    assert second_after["notes"] == second_variant["notes"]
+    assert first_after["summary"] == first_variant["summary"]
+    assert first_after["tags"] == first_variant["tags"]
     assert after_planner["summary"]["planned_total"] == 950
     first_spend_after_planner = next(
         event
@@ -1590,6 +1647,81 @@ def test_two_variant_panel_and_planner_edits_preserve_sibling_budget(
     )
     assert first_spend_after_planner["scenario_budget_id"] == first_variant["scenario_budget_id"]
     assert second_spend_after_planner["scenario_budget_id"] == second_variant["scenario_budget_id"]
+
+
+def test_planner_budget_edit_updates_one_duplicate_saved_scenario_variant(
+    tpp_client: TestClient,
+) -> None:
+    trip_id, first_id, _second_id = _prepare_trip_with_saved_ideas(tpp_client)
+    budget_url = f"/api/workspace/{trip_id}/budget"
+    primary = _budget_variant(
+        trip_id=trip_id,
+        suffix="primary",
+        saved_scenario_id=first_id,
+        title="Primary duplicate",
+        planned_amount=400,
+    )
+    duplicate = _budget_variant(
+        trip_id=trip_id,
+        suffix="duplicate",
+        saved_scenario_id=first_id,
+        title="Duplicate linked variant",
+        planned_amount=600,
+    )
+    seeded = tpp_client.put(
+        budget_url,
+        json={
+            "title": "Duplicate saved-idea budgets",
+            "currency": "USD",
+            "scenario_budgets": [primary, duplicate],
+            "current_scenario_budget_id": duplicate["scenario_budget_id"],
+        },
+    )
+    assert seeded.status_code == 200, seeded.text
+
+    _set_active_saved_scenario(tpp_client, trip_id, first_id)
+    _planner_update_budget(tpp_client, trip_id, 900)
+
+    reloaded = tpp_client.get(budget_url).json()
+    assert len(reloaded["budget_plan"]["scenario_budgets"]) == 2
+    duplicate_variant = next(
+        variant
+        for variant in reloaded["budget_plan"]["scenario_budgets"]
+        if variant["scenario_budget_id"] == duplicate["scenario_budget_id"]
+    )
+    primary_variant = next(
+        variant
+        for variant in reloaded["budget_plan"]["scenario_budgets"]
+        if variant["scenario_budget_id"] == primary["scenario_budget_id"]
+    )
+    assert _variant_planned_total(duplicate_variant) == 900
+    assert _variant_planned_total(primary_variant) == 400
+    assert reloaded["summary"]["planned_total"] == 900
+
+
+def test_consecutive_planner_edits_keep_distinct_variant_ids(
+    tpp_client: TestClient,
+) -> None:
+    trip_id, first_id, second_id = _prepare_trip_with_saved_ideas(tpp_client)
+    budget_url = f"/api/workspace/{trip_id}/budget"
+
+    _set_active_saved_scenario(tpp_client, trip_id, first_id)
+    _planner_update_budget(tpp_client, trip_id, 1100)
+    after_first = tpp_client.get(budget_url).json()
+    first_budget = _scenario_budget_by_saved_id(after_first, first_id)
+    assert after_first["summary"]["planned_total"] == 1100
+    assert len(after_first["budget_plan"]["scenario_budgets"]) == 1
+
+    _set_active_saved_scenario(tpp_client, trip_id, second_id)
+    _planner_update_budget(tpp_client, trip_id, 1600)
+    after_second = tpp_client.get(budget_url).json()
+    first_after = _scenario_budget_by_saved_id(after_second, first_id)
+    second_after = _scenario_budget_by_saved_id(after_second, second_id)
+    assert len(after_second["budget_plan"]["scenario_budgets"]) == 2
+    assert first_after["scenario_budget_id"] == first_budget["scenario_budget_id"]
+    assert _variant_planned_total(first_after) == 1100
+    assert second_after["scenario_budget_id"] != first_budget["scenario_budget_id"]
+    assert after_second["summary"]["planned_total"] == 1600
 
 
 def test_planner_resume_returns_prior_conversation_history(client: TestClient) -> None:
