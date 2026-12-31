@@ -269,6 +269,30 @@ function displayStops(scenario: { route_sequence: string[]; route_stops?: string
     : scenario.route_sequence.map((stop) => readableInternalStop(stop, []));
 }
 
+type ScenarioSelectionState = {
+  scenarioId: string | null;
+  isExplicit: boolean;
+};
+
+function isRejectedComparisonScenario(
+  scenario: RuntimeScenarioComparison["scenarios"][number]
+): boolean {
+  return scenario.state === "rejected" || scenario.status === "rejected";
+}
+
+function resolveEligibleComparisonScenario(
+  comparison: RuntimeScenarioComparison
+): RuntimeScenarioComparison["scenarios"][number] | null {
+  const eligible = comparison.scenarios.filter(
+    (scenario) => !isRejectedComparisonScenario(scenario)
+  );
+  return (
+    eligible.find((scenario) => scenario.scenario_id === comparison.lead_scenario_id) ??
+    eligible[0] ??
+    null
+  );
+}
+
 function resolveActiveScenario(workspace: WorkspaceData) {
   const currentSavedScenarioId = workspace.session.current_saved_scenario_id;
   const savedScenario =
@@ -281,7 +305,8 @@ function resolveActiveScenario(workspace: WorkspaceData) {
   const itineraryScenarioId = activeVersion?.snapshot_refs.itinerary_scenario_id;
   const comparison = resolveRouteComparison(workspace);
   const rejectedIds = new Set(
-    comparison.scenarios.filter((scenario) => scenario.state === "rejected")
+    comparison.scenarios
+      .filter((scenario) => isRejectedComparisonScenario(scenario))
       .map((scenario) => scenario.scenario_id)
   );
   const eligibleScenarios = workspace.scenario_search.scenarios.filter(
@@ -306,11 +331,37 @@ function resolveRouteComparison(workspace: WorkspaceData) {
 }
 
 function resolveMapScenarioId(workspace: WorkspaceData): string | null {
+  const comparison = resolveRouteComparison(workspace);
+  const eligibleIds = new Set(
+    comparison.scenarios
+      .filter((scenario) => !isRejectedComparisonScenario(scenario))
+      .map((scenario) => scenario.scenario_id)
+  );
   const activeScenario = resolveActiveScenario(workspace).scenario;
-  if (activeScenario?.scenario_id) {
+  if (
+    activeScenario?.scenario_id &&
+    (comparison.scenarios.length === 0 || eligibleIds.has(activeScenario.scenario_id))
+  ) {
     return activeScenario.scenario_id;
   }
-  return resolveRouteComparison(workspace).lead_scenario_id;
+  return resolveEligibleComparisonScenario(comparison)?.scenario_id ?? null;
+}
+
+function reconcileScenarioSelection(
+  current: ScenarioSelectionState,
+  nextWorkspace: WorkspaceData
+): ScenarioSelectionState {
+  const scenarios = resolveRouteComparison(nextWorkspace).scenarios;
+  if (current.scenarioId !== null) {
+    const matched = scenarios.find((scenario) => scenario.scenario_id === current.scenarioId);
+    if (matched && (current.isExplicit || !isRejectedComparisonScenario(matched))) {
+      return current;
+    }
+  }
+  return {
+    scenarioId: resolveMapScenarioId(nextWorkspace),
+    isExplicit: false,
+  };
 }
 
 function isTimelineStopFocused(
@@ -1522,9 +1573,11 @@ function WorkspacePageContent({
   // Set by the trip setup form after an edit, e.g. to say a policy verdict was removed.
   const setupNotice = (useLocation().state as { setupNotice?: string } | null)?.setupNotice ?? null;
   const [currentWorkspace, setCurrentWorkspace] = useState(workspace);
-  const [selectedScenarioId, setSelectedScenarioId] = useState(() =>
-    resolveMapScenarioId(workspace)
-  );
+  const [scenarioSelection, setScenarioSelection] = useState<ScenarioSelectionState>(() => ({
+    scenarioId: resolveMapScenarioId(workspace),
+    isExplicit: false,
+  }));
+  const selectedScenarioId = scenarioSelection.scenarioId;
   const [selectedMapScope, setSelectedMapScope] = useState<MapViewScope>("regional");
   const [selectedSegmentId, setSelectedSegmentId] = useState<string | null>(null);
   const [selectedTripComparisonId, setSelectedTripComparisonId] = useState<string | null>(
@@ -1660,7 +1713,10 @@ function WorkspacePageContent({
           currentWorkspaceRef.current = merged;
           return merged;
         });
-        setSelectedScenarioId(resolveMapScenarioId(currentWorkspaceRef.current));
+        setScenarioSelection({
+          scenarioId: resolveMapScenarioId(currentWorkspaceRef.current),
+          isExplicit: false,
+        });
       },
       onError: (savedScenarioId, error) => {
         if (!isMountedRef.current) {
@@ -1721,16 +1777,14 @@ function WorkspacePageContent({
     const tripChanged = previousWorkspace.trip_record.trip.trip_id !== workspace.trip_record.trip.trip_id;
     if (tripChanged) {
       setSourceMixTarget(sourceMixTargetFromWorkspace(workspace));
-      setSelectedScenarioId(resolveMapScenarioId(workspace));
+      setScenarioSelection({
+        scenarioId: resolveMapScenarioId(workspace),
+        isExplicit: false,
+      });
       setSelectedMapScope("regional");
       setSelectedSegmentId(null);
     } else {
-      const availableScenarioIds = new Set(
-        resolveRouteComparison(workspace).scenarios.map((scenario) => scenario.scenario_id)
-      );
-      setSelectedScenarioId((current) =>
-        current !== null && availableScenarioIds.has(current) ? current : resolveMapScenarioId(workspace)
-      );
+      setScenarioSelection((current) => reconcileScenarioSelection(current, workspace));
     }
     setPlannerConversationNotice(null);
     setRouteOptionSuccess(null);
@@ -1933,7 +1987,11 @@ function WorkspacePageContent({
     routeComparison.scenarios.find(
       (scenario) => scenario.scenario_id === (selectedScenarioId ?? activeScenario.scenario?.scenario_id)
     ) ??
-    routeComparison.scenarios.find((scenario) => scenario.scenario_id === routeComparison.lead_scenario_id) ??
+    routeComparison.scenarios.find(
+      (scenario) =>
+        !isRejectedComparisonScenario(scenario) &&
+        scenario.scenario_id === routeComparison.lead_scenario_id
+    ) ??
     null;
   const timelineRouteSequence =
     selectedRuntimeScenario?.route_sequence ??
@@ -2048,7 +2106,7 @@ function WorkspacePageContent({
   }
 
   function handleScenarioSelection(scenarioId: string) {
-    setSelectedScenarioId(scenarioId);
+    setScenarioSelection({ scenarioId, isExplicit: true });
     setSelectedSegmentId(null);
   }
 
@@ -2099,6 +2157,7 @@ function WorkspacePageContent({
         setPlannerBusyLabel(null);
         currentWorkspaceRef.current = nextWorkspace;
         setCurrentWorkspace(nextWorkspace);
+        setScenarioSelection((current) => reconcileScenarioSelection(current, nextWorkspace));
       } else {
         currentWorkspaceRef.current = mergePlanningModeMutation(
           currentWorkspaceRef.current,
@@ -2158,6 +2217,7 @@ function WorkspacePageContent({
         setPlannerBusyLabel(null);
         currentWorkspaceRef.current = nextWorkspace;
         setCurrentWorkspace(nextWorkspace);
+        setScenarioSelection((current) => reconcileScenarioSelection(current, nextWorkspace));
       } else {
         if (plannerOptionFeedbackBlockedRef.current || conflictOccurred) {
           answeredDecisionIdsDuringRecoveryRef.current.add(decisionId);
@@ -2223,14 +2283,7 @@ function WorkspacePageContent({
         currentWorkspaceRef.current = merged;
         return merged;
       });
-      const availableScenarioIds = new Set(
-        resolveRouteComparison(refreshedWorkspace).scenarios.map((scenario) => scenario.scenario_id)
-      );
-      setSelectedScenarioId((current) =>
-        current !== null && availableScenarioIds.has(current)
-          ? current
-          : resolveMapScenarioId(refreshedWorkspace)
-      );
+      setScenarioSelection((current) => reconcileScenarioSelection(current, refreshedWorkspace));
       setPlannerError(null);
       setOptionFeedbackBlocked(false);
     } catch (refreshError) {
@@ -2293,9 +2346,24 @@ function WorkspacePageContent({
         invalidateStaleFeedbackRecovery(true);
         currentWorkspaceRef.current = nextWorkspace;
         setCurrentWorkspace(nextWorkspace);
-        if (actionType === "reject" && selectedScenarioId === optionId) {
-          setSelectedScenarioId(resolveMapScenarioId(nextWorkspace));
-        }
+        setScenarioSelection((current) => {
+          if (actionType === "reject") {
+            const rejectedScenario = resolveRouteComparison(nextWorkspace).scenarios.find(
+              (scenario) =>
+                scenario.scenario_id === optionId || scenario.route_option_id === optionId
+            );
+            if (
+              current.scenarioId === optionId ||
+              (rejectedScenario != null && current.scenarioId === rejectedScenario.scenario_id)
+            ) {
+              return {
+                scenarioId: resolveMapScenarioId(nextWorkspace),
+                isExplicit: false,
+              };
+            }
+          }
+          return reconcileScenarioSelection(current, nextWorkspace);
+        });
       }
     } catch (error) {
       const normalizedPresentationId = presentationId?.trim() || null;
@@ -2344,7 +2412,10 @@ function WorkspacePageContent({
       currentWorkspaceRef.current = nextWorkspace;
       startTransition(() => {
         setCurrentWorkspace(nextWorkspace);
-        setSelectedScenarioId(resolveMapScenarioId(nextWorkspace));
+        setScenarioSelection({
+          scenarioId: resolveMapScenarioId(nextWorkspace),
+          isExplicit: false,
+        });
         setRouteOptionSuccess(ROUTE_OPTION_ACTION_SUCCESS[actionType]);
       });
     } catch (error) {
@@ -2584,6 +2655,7 @@ function WorkspacePageContent({
       const refreshed = await fetchWorkspace(trip.trip_id);
       startTransition(() => {
         setCurrentWorkspace(refreshed);
+        setScenarioSelection((current) => reconcileScenarioSelection(current, refreshed));
         setProposalStatusMessage(
           refreshed.proposal_state == null || refreshed.proposal_state.summary.evaluation_result_status === "stale"
             ? "Needs a new policy check — re-run the policy check before approval."
@@ -3793,7 +3865,8 @@ function WorkspacePageContent({
 
             <section className={STATUS_CARD_CLASS}>
               <p className="status-label">Day plan</p>
-              {timelineStops.length === 0 || activeScenario.scenario === null ? (
+              {timelineStops.length === 0 ||
+              (selectedRuntimeScenario === null && activeScenario.scenario === null) ? (
                 <>
                   <h2>Day plan is not ready yet</h2>
                   <p>
@@ -3806,7 +3879,10 @@ function WorkspacePageContent({
               ) : (
                 <>
                   <h2>{isCompactLayout ? "Compact day-by-day review" : "Trip rhythm and day sequence"}</h2>
-                  <p>{selectedRuntimeScenario?.summary ?? activeScenario.scenario.scenario_summary.headline}</p>
+                  <p>
+                    {selectedRuntimeScenario?.summary ??
+                      activeScenario.scenario?.scenario_summary.headline}
+                  </p>
                   <div className="timeline-summary-grid" aria-label="Timeline summary">
                     <article className="timeline-summary-card">
                       <p className="scenario-kicker">Duration</p>
@@ -3822,7 +3898,7 @@ function WorkspacePageContent({
                       <h3>{timelineStops.length} review checkpoints</h3>
                       <p>
                         {selectedRuntimeScenario?.route_summary ??
-                          activeScenario.scenario.scenario_summary.route_sequence.join(" -> ")}
+                          activeScenario.scenario?.scenario_summary.route_sequence.join(" -> ")}
                       </p>
                     </article>
                     <article className="timeline-summary-card">

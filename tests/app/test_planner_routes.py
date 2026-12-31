@@ -1895,3 +1895,144 @@ def test_read_notebook_context_tool_bounds_items_per_category(
             assert "session_state_id" not in item
             assert "memory_artifact_id" not in item
             assert "notebook_item_id" not in item
+
+
+def test_planner_map_tools_return_not_available_when_sole_route_rejected_and_restore_on_reopen(
+    client: TestClient,
+) -> None:
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Kyoto revisit",
+            "summary": "Compare a measured route through Kyoto.",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 5, "primary_regions": ["Kyoto"]},
+        },
+    )
+    assert created.status_code == 201, created.text
+    trip_id = created.json()["trip"]["trip_id"]
+    workspace_url = f"/api/workspace/{trip_id}"
+    initial = client.get(workspace_url)
+    assert initial.status_code == 200, initial.text
+    (route,) = initial.json()["route_comparison"]["scenarios"]
+    option_id = route["route_option_id"]
+
+    rejected = client.post(
+        f"{workspace_url}/route-options/{option_id}/action",
+        json={"action_type": "reject"},
+    )
+    assert rejected.status_code == 200, rejected.text
+    assert rejected.json()["route_comparison"]["lead_scenario_id"] is None
+
+    # Implicit map tool reads (no route ID) must not fall back to the rejected history row.
+    rejected_turn = client.post(
+        f"/api/planner/{trip_id}/turns",
+        json={
+            "message": "Check map provider status and route geometry after rejecting the route.",
+            "tool_calls": [
+                {"tool_name": "read_map_provider_status"},
+                {"tool_name": "read_route_geometry"},
+            ],
+        },
+    )
+    assert rejected_turn.status_code == 200, rejected_turn.text
+    rejected_tools = {
+        item["tool_name"]: item for item in rejected_turn.json()["messages"][-1]["tool_calls"]
+    }
+    assert rejected_tools["read_map_provider_status"]["status"] == "not_available"
+    assert rejected_tools["read_map_provider_status"]["output"]["route_option_id"] is None
+    assert rejected_tools["read_map_provider_status"]["output"].get("scenario_id") is None
+    assert rejected_tools["read_map_provider_status"]["output"]["route_state"] == "missing"
+    assert rejected_tools["read_route_geometry"]["status"] == "not_available"
+    assert rejected_tools["read_route_geometry"]["output"]["route_option_id"] is None
+    assert rejected_tools["read_route_geometry"]["output"].get("scenario_id") is None
+    assert rejected_tools["read_route_geometry"]["output"]["place_markers"] == []
+    assert rejected_tools["read_route_geometry"]["output"]["rough_route_geometry"] == []
+
+    # Explicit inspection by ID still reads the rejected history row.
+    explicit_turn = client.post(
+        f"/api/planner/{trip_id}/turns",
+        json={
+            "message": "Inspect the rejected Kyoto route explicitly by ID.",
+            "tool_calls": [
+                {
+                    "tool_name": "read_map_provider_status",
+                    "arguments": {"route_option_id": option_id},
+                },
+                {
+                    "tool_name": "read_route_geometry",
+                    "arguments": {"route_option_id": option_id},
+                },
+            ],
+        },
+    )
+    assert explicit_turn.status_code == 200, explicit_turn.text
+    explicit_tools = {
+        item["tool_name"]: item for item in explicit_turn.json()["messages"][-1]["tool_calls"]
+    }
+    assert explicit_tools["read_map_provider_status"]["status"] != "not_available"
+    assert explicit_tools["read_map_provider_status"]["output"]["route_option_id"] == option_id
+    assert explicit_tools["read_route_geometry"]["status"] != "not_available"
+    assert explicit_tools["read_route_geometry"]["output"]["route_option_id"] == option_id
+
+    # Reopening the sole route restores implicit map tool selection.
+    reopened = client.post(
+        f"{workspace_url}/route-options/{option_id}/action",
+        json={"action_type": "reopen"},
+    )
+    assert reopened.status_code == 200, reopened.text
+    assert reopened.json()["route_comparison"]["lead_scenario_id"] == option_id
+
+    reopened_turn = client.post(
+        f"/api/planner/{trip_id}/turns",
+        json={
+            "message": "Check map provider status and route geometry after reopening the route.",
+            "tool_calls": [
+                {"tool_name": "read_map_provider_status"},
+                {"tool_name": "read_route_geometry"},
+            ],
+        },
+    )
+    assert reopened_turn.status_code == 200, reopened_turn.text
+    reopened_tools = {
+        item["tool_name"]: item for item in reopened_turn.json()["messages"][-1]["tool_calls"]
+    }
+    assert reopened_tools["read_map_provider_status"]["status"] != "not_available"
+    assert reopened_tools["read_map_provider_status"]["output"]["route_option_id"] == option_id
+    assert reopened_tools["read_map_provider_status"]["output"]["scenario_id"] == option_id
+    assert reopened_tools["read_route_geometry"]["status"] != "not_available"
+    assert reopened_tools["read_route_geometry"]["output"]["route_option_id"] == option_id
+    assert reopened_tools["read_route_geometry"]["output"]["scenario_id"] == option_id
+    assert reopened_tools["read_route_geometry"]["output"]["place_markers"]
+
+
+def test_select_route_scenario_skips_rejected_first_row_for_eligible_fallback() -> None:
+    from trip_planner.app.services.planner_tools import _select_route_scenario
+
+    payload = {
+        "runtime_scenario_comparison": {
+            "lead_scenario_id": None,
+            "scenarios": [
+                {
+                    "scenario_id": "route-option:first",
+                    "route_option_id": "route-option:first",
+                    "state": "rejected",
+                    "status": "rejected",
+                },
+                {
+                    "scenario_id": "route-option:second",
+                    "route_option_id": "route-option:second",
+                    "state": "active",
+                    "status": "alternative",
+                },
+            ],
+        }
+    }
+
+    selected = _select_route_scenario(payload, {})
+    assert selected is not None
+    assert selected["scenario_id"] == "route-option:second"
+
+    explicit = _select_route_scenario(payload, {"route_option_id": "route-option:first"})
+    assert explicit is not None
+    assert explicit["scenario_id"] == "route-option:first"
