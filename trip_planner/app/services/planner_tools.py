@@ -297,11 +297,16 @@ def _select_route_scenario(
             ),
             None,
         )
+    eligible_scenarios = [
+        scenario
+        for scenario in scenarios
+        if scenario.get("state") != "rejected" and scenario.get("status") != "rejected"
+    ]
     lead_id = (payload.get("runtime_scenario_comparison") or {}).get("lead_scenario_id")
     return next(
-        (scenario for scenario in scenarios if scenario.get("scenario_id") == lead_id),
+        (scenario for scenario in eligible_scenarios if scenario.get("scenario_id") == lead_id),
         None,
-    ) or (scenarios[0] if scenarios else None)
+    ) or (eligible_scenarios[0] if eligible_scenarios else None)
 
 
 def _category_allocations(

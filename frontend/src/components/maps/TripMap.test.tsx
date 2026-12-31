@@ -368,6 +368,154 @@ describe("TripMap", () => {
     expect(screen.getByText(/Stockholm to Oslo · 210 min/)).toBeInTheDocument();
     expect(screen.getByText("Segment timing is estimated from ranked route data.")).toBeInTheDocument();
   });
+
+  it("renders no active route, sketch, pressed preview, or provider overlay when lead_scenario_id is null and the sole Kyoto route is rejected", () => {
+    vi.stubEnv("VITE_GOOGLE_MAPS_BROWSER_API_KEY", "test-key");
+    const onSelectScenario = vi.fn();
+    const kyotoRejectedComparison: RuntimeScenarioComparison = {
+      title: "Kyoto revisit comparison",
+      summary: "All measured routes have been rejected. Reopen a route to compare it again.",
+      lead_scenario_id: null,
+      comparison_axes: comparison.comparison_axes,
+      scenarios: [
+        {
+          scenario_id: "route-option:kyoto-classic",
+          route_option_id: "route-option:kyoto-classic",
+          title: "Kyoto classic route",
+          rank: 1,
+          status: "rejected",
+          state: "rejected",
+          purpose: "Rejected route kept in comparison history.",
+          confidence: 0.72,
+          unresolved_questions: [],
+          available_actions: [],
+          summary: "Measured Kyoto route currently in rejected history.",
+          comparison_note: "Rejected route kept in comparison history.",
+          option_count: 2,
+          route_sequence: ["kyoto", "uji"],
+          route_summary: "kyoto -> uji",
+          recommended_for_selection: false,
+          feasible: true,
+          metrics: {
+            score: 0.81,
+            travel_minutes: 180,
+            transfers: 2,
+            estimated_total: { currency: "JPY", typical_amount: 42000 },
+          },
+          delta: null,
+          highlights: ["Kept in comparison history for reopening."],
+        },
+      ],
+      source_refs: ["scenario-search:kyoto"],
+    };
+
+    const view = render(
+      <TripMap
+        comparison={kyotoRejectedComparison}
+        activeScenarioId={null}
+        onSelectScenario={onSelectScenario}
+        bundles={bundles}
+        feasibilitySummary={feasibilitySummary}
+        tripPrimaryRegions={["Kyoto"]}
+        tripMode="leisure"
+        policyPosture={null}
+        activeScope="regional"
+        selectedSegmentId={null}
+        onScopeChange={vi.fn()}
+        onSelectSegment={vi.fn()}
+        compactLayout={false}
+      />
+    );
+
+    expect(screen.getByRole("heading", { name: "No active route" })).toBeInTheDocument();
+    const previewChips = screen.getByLabelText("Map scenario previews");
+    const kyotoChip = within(previewChips).getByRole("button", { name: "1. Kyoto classic route" });
+    expect(kyotoChip).toHaveAttribute("aria-pressed", "false");
+    expect(screen.queryByRole("button", { pressed: true })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Route sketch for/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("Schematic preview — not a live map")).not.toBeInTheDocument();
+    expect(screen.queryByText("Route sketch mode")).not.toBeInTheDocument();
+    expect(screen.queryByLabelText("Route context map")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /Google map/i })).not.toBeInTheDocument();
+    expect(sdk.load).not.toHaveBeenCalled();
+
+    fireEvent.click(kyotoChip);
+    expect(onSelectScenario).toHaveBeenCalledWith("route-option:kyoto-classic");
+
+    // Explicit selection by ID still allows inspecting a rejected route.
+    view.rerender(
+      <TripMap
+        comparison={kyotoRejectedComparison}
+        activeScenarioId="route-option:kyoto-classic"
+        onSelectScenario={onSelectScenario}
+        bundles={bundles}
+        feasibilitySummary={feasibilitySummary}
+        tripPrimaryRegions={["Kyoto"]}
+        tripMode="leisure"
+        policyPosture={null}
+        providerLoadState="pending"
+        activeScope="regional"
+        selectedSegmentId={null}
+        onScopeChange={vi.fn()}
+        onSelectSegment={vi.fn()}
+        compactLayout={false}
+      />
+    );
+    expect(
+      screen.getByRole("heading", { name: "Route sketch for Kyoto classic route" })
+    ).toBeInTheDocument();
+  });
+
+  it("skips a rejected first row and selects the eligible lead when activeScenarioId is null", () => {
+    const mixedComparison: RuntimeScenarioComparison = {
+      ...comparison,
+      lead_scenario_id: "route-option:fjord-focus",
+      scenarios: [
+        {
+          ...comparison.scenarios[0],
+          status: "rejected",
+          state: "rejected",
+          recommended_for_selection: false,
+          delta: null,
+        },
+        {
+          ...comparison.scenarios[1],
+          status: "recommended",
+          state: "baseline",
+          recommended_for_selection: true,
+        },
+      ],
+    };
+
+    render(
+      <TripMap
+        comparison={mixedComparison}
+        activeScenarioId={null}
+        onSelectScenario={vi.fn()}
+        bundles={bundles}
+        feasibilitySummary={feasibilitySummary}
+        tripPrimaryRegions={["Sweden", "Norway"]}
+        tripMode="leisure"
+        policyPosture={null}
+        activeScope="regional"
+        selectedSegmentId={null}
+        onScopeChange={vi.fn()}
+        onSelectSegment={vi.fn()}
+        compactLayout={false}
+      />
+    );
+
+    expect(
+      screen.getByRole("heading", { name: "Route sketch for Fjord-focus route" })
+    ).toBeInTheDocument();
+    const previewChips = screen.getByLabelText("Map scenario previews");
+    expect(
+      within(previewChips).getByRole("button", { name: "1. Rail-first route" })
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(previewChips).getByRole("button", { name: "2. Fjord-focus route" })
+    ).toHaveAttribute("aria-pressed", "true");
+  });
 });
 
 

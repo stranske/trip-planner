@@ -226,6 +226,22 @@
     },
     {
       "file": "frontend/src/components/maps/TripMap.test.tsx",
+      "test": "renders no active route, sketch, pressed preview, or provider overlay when lead_scenario_id is null and the sole Kyoto route is rejected",
+      "seam": "maps",
+      "classification": "intentional_component",
+      "boundary": "TripMap rendering, scenario/marker controls",
+      "limit": "Synthetic props/fixture data; not live provider proof."
+    },
+    {
+      "file": "frontend/src/components/maps/TripMap.test.tsx",
+      "test": "skips a rejected first row and selects the eligible lead when activeScenarioId is null",
+      "seam": "maps",
+      "classification": "intentional_component",
+      "boundary": "TripMap rendering, scenario/marker controls",
+      "limit": "Synthetic props/fixture data; not live provider proof."
+    },
+    {
+      "file": "frontend/src/components/maps/TripMap.test.tsx",
       "test": "selects canonical marker details and linked notes from an SDK click",
       "seam": "maps",
       "classification": "exercised_offline",
