@@ -9,6 +9,7 @@ import pytest
 from fastapi.testclient import TestClient
 from sqlalchemy import event, select
 
+from tests.app.tpp_intercept import save_current_policy
 from trip_planner.app.main import create_app
 from trip_planner.app.services import planner as planner_service
 from trip_planner.app.services import planner_tools as planner_tools_service
@@ -3079,6 +3080,7 @@ def test_workspace_endpoint_persists_transport_fallback_notice_for_live_submissi
         },
     )
     trip_id = created.json()["trip"]["trip_id"]
+    save_current_policy(client, trip_id)
     submission_fixture = json.loads(
         (
             Path(__file__).resolve().parents[1]
