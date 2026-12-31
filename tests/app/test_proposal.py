@@ -2,7 +2,7 @@ import json
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Literal, Self, cast
+from typing import Any, Literal, Self, cast
 
 import pytest
 from fastapi.testclient import TestClient
@@ -3370,3 +3370,35 @@ def test_transition_audit_inventory_has_current_tests_and_source_anchors() -> No
             if isinstance(n, ast.FunctionDef)
         }
         assert set(symbols) <= names
+
+
+@pytest.mark.parametrize(
+    ("amount", "expected"),
+    [
+        (float("nan"), None),
+        (float("inf"), None),
+        (float("-inf"), None),
+        (0, None),
+        (-250, None),
+        (True, None),
+        ("5000", None),
+        (None, None),
+        (5000, {"amount": 5000, "rule_id": "BUD-001"}),
+        (1250.5, {"amount": 1250.5, "rule_id": "BUD-001"}),
+    ],
+)
+def test_public_policy_trip_limit_rejects_non_finite_and_invalid_values(
+    amount: Any,
+    expected: dict[str, Any] | None,
+) -> None:
+    from trip_planner.app.services.proposal import public_policy_trip_limit
+
+    policy_context = {
+        "rules": {
+            "budget_rules": {
+                "max_trip_total_usd": amount,
+                "rule_id": "BUD-001",
+            }
+        }
+    }
+    assert public_policy_trip_limit(policy_context) == expected

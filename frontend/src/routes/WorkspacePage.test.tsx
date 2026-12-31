@@ -978,6 +978,7 @@ describe("WorkspacePage", () => {
     mockedRefreshWorkspaceProposalStatus.mockReset();
     mockedReoptimizeWorkspaceProposal.mockReset();
     mockedSubmitTripForApproval.mockReset();
+    mockedFetchWorkspace.mockReset();
     mockedCreateNotebookItem.mockReset();
     mockedUpdateNotebookItem.mockReset();
     mockedDeleteNotebookItem.mockReset();
@@ -5639,6 +5640,463 @@ describe("WorkspacePage", () => {
       expect(mockedSyncWorkspacePolicy).toHaveBeenCalledTimes(2);
     });
     expect(mockedSubmitTripForApproval).not.toHaveBeenCalled();
+  });
+
+  it("reloads proposal state on expired-policy refresh so version B's limit is never paired with an unqualified pass from A", async () => {
+    const tripPrices: workspaceApi.TripPricesState = {
+      components: [
+        {
+          component: "transport",
+          label: "Flights and ground travel",
+          currency: "USD",
+          typical_amount: 486,
+          note: "Economy fare",
+          transport_category: "air",
+          lowest_amount: 470,
+          lowest_evidence_url: "https://fares.example/lowest",
+          evidence_attested: true,
+          cabin_class: "economy",
+          flight_hours: 4,
+          evidence_url: "https://fares.example/selected",
+          price_source: { kind: "manual", attributed_to: "Priya Raman", captured_at: "2026-09-22T10:00:00Z" },
+        },
+        {
+          component: "lodging",
+          label: "Accommodation",
+          currency: "USD",
+          typical_amount: 612,
+          note: "Corporate hotel",
+          price_source: { kind: "manual", attributed_to: "Priya Raman", captured_at: "2026-09-22T10:00:00Z" },
+        },
+      ],
+      total: {
+        typical_amount: 1098,
+        currency: "USD",
+        price_source: { kind: "manual", attributed_to: "Priya Raman", captured_at: "2026-09-22T10:00:00Z" },
+      },
+      priced_component_count: 2,
+      unpriced_component_count: 2,
+    };
+    const fetchPricesSpy = vi.spyOn(workspaceApi, "fetchTripPrices").mockResolvedValue(tripPrices);
+    const expiredPolicyA = {
+      organization_id: "org-acme",
+      sync_status: "stale",
+      constraint_set: {
+        policy_id: "policy-standard-2026-02",
+        budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 5000 },
+      },
+      freshness: {
+        status: "stale",
+        fresh_until: "2026-02-16T11:58:00Z",
+      },
+    };
+    const refreshedPolicyB = {
+      organization_id: "org-acme",
+      sync_status: "current",
+      constraint_set: {
+        policy_id: "policy-standard-2026-02",
+        budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 900 },
+      },
+      freshness: {
+        status: "current",
+        fresh_until: "2099-02-17T11:58:00Z",
+      },
+    };
+    const savedVerdictFromA: NonNullable<WorkspaceData["proposal_state"]> = {
+      ...workspacePayload.proposal_state!,
+      evaluation: { evaluation_result: null },
+      summary: {
+        ...workspacePayload.proposal_state!.summary,
+        approval_ready: true,
+        has_saved_verdict: true,
+        evaluation_result_status: "compliant",
+        submission_outcome: "succeeded",
+        evaluated_policy_trip_limit: { amount: 5000, rule_id: "BUD-001" },
+      },
+    };
+    const recheckProposalForB: NonNullable<WorkspaceData["proposal_state"]> = {
+      ...savedVerdictFromA,
+      evaluation: { evaluation_result: null },
+      policy_recheck: {
+        required: true,
+        reason: "policy_changed",
+        historical_evaluation_status: "compliant",
+        evaluated_policy_trip_limit: { amount: 5000, rule_id: "BUD-001" },
+      },
+      follow_up: {
+        status: "stale",
+        path: "policy_recheck",
+        title: "Needs a new policy check",
+        summary: "Travel policy changed after the earlier check. Re-run the policy check before approval.",
+        guidance: ["Travel policy changed after the earlier check. Re-run the policy check before approval."],
+      },
+      summary: {
+        ...savedVerdictFromA.summary,
+        approval_ready: false,
+        has_saved_verdict: false,
+        evaluation_result_status: "stale",
+        submission_outcome: "stale",
+        recheck_required: true,
+        recheck_reason: "policy_changed",
+        historical_evaluation_status: "compliant",
+        follow_up_status: "stale",
+        follow_up_title: "Needs a new policy check",
+        follow_up_summary: "Travel policy changed after the earlier check. Re-run the policy check before approval.",
+      },
+    };
+    const reloadedWorkspaceB: WorkspaceData = {
+      ...workspacePayload,
+      trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+      policy_state: refreshedPolicyB,
+      proposal_state: recheckProposalForB,
+      view_model: null,
+    };
+    const freshVerdictUnderB: NonNullable<WorkspaceData["proposal_state"]> = {
+      ...savedVerdictFromA,
+      evaluation: { evaluation_result: null },
+      policy_recheck: null,
+      follow_up: {
+        status: "reoptimization_required",
+        path: "reoptimization",
+        title: "Blocked by travel policy",
+        summary: "Trip total $1,098 exceeds the $900 travel policy limit.",
+      },
+      summary: {
+        ...savedVerdictFromA.summary,
+        approval_ready: false,
+        has_saved_verdict: true,
+        evaluation_result_status: "non_compliant",
+        submission_outcome: "blocked_by_policy",
+        submission_blocking_codes: ["BUD-001"],
+        recheck_required: false,
+        evaluated_policy_trip_limit: { amount: 900, rule_id: "BUD-001" },
+        follow_up: {
+          failure_reasons: [
+            { code: "BUD-001", message: "Trip total $1,098 exceeds the $900 travel policy limit." },
+          ],
+        },
+      },
+    };
+
+    const workspaceReloadDeferred = deferred<WorkspaceData>();
+    mockedSyncWorkspacePolicy.mockResolvedValue(refreshedPolicyB);
+    mockedFetchWorkspace.mockReturnValueOnce(workspaceReloadDeferred.promise);
+    mockedSubmitTripForApproval.mockResolvedValue(freshVerdictUnderB);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+        policy_state: expiredPolicyA,
+        proposal_state: savedVerdictFromA,
+        view_model: null,
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    try {
+      const firstRender = renderWorkspacePage();
+      await waitFor(() => {
+        expect(mockedSyncWorkspacePolicy).toHaveBeenCalledWith("trip-business-tokyo-summit");
+        expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-business-tokyo-summit");
+      });
+
+      // Even before the reloaded workspace settles, B's limit is never paired with an unqualified pass from A.
+      await selectWorkspaceTab("Policy");
+      const user = userEvent.setup();
+      await user.click(screen.getByRole("button", { name: "Open approval packet from Policy tab" }));
+      const packetBeforeReload = within(screen.getByTestId("approval-packet-document"));
+      expect(packetBeforeReload.getByTestId("approval-packet-verdict")).not.toHaveTextContent(
+        "Passed the travel policy check"
+      );
+
+      // Resolve the reload with version B ($900) and the server's policy-recheck state.
+      await act(async () => {
+        workspaceReloadDeferred.resolve(reloadedWorkspaceB);
+      });
+      await waitFor(() => {
+        expect(packetBeforeReload.getByTestId("approval-packet-policy-limit")).toHaveTextContent(
+          "Travel policy limit $900 (rule BUD-001): this trip is $198 over it."
+        );
+      });
+      expect(packetBeforeReload.getByTestId("approval-packet-verdict")).toHaveTextContent(
+        "Needs a new policy check"
+      );
+      expect(packetBeforeReload.getByTestId("approval-packet-verdict")).toHaveTextContent(
+        /historical/i
+      );
+      expect(screen.getByTestId("approval-packet-document").textContent).not.toContain(
+        "Passed the travel policy check"
+      );
+
+      // Simulate reloading the page with B's limit and the recheck proposal state.
+      firstRender.unmount();
+      mockedUseLoaderData.mockReturnValue({
+        workspace: Promise.resolve(reloadedWorkspaceB),
+        trips: Promise.resolve(tripComparisonPayload),
+      });
+      renderWorkspacePage();
+      await selectWorkspaceTab("Policy");
+      await user.click(screen.getByRole("button", { name: "Open approval packet from Policy tab" }));
+      const packetAfterReload = within(screen.getByTestId("approval-packet-document"));
+      expect(packetAfterReload.getByTestId("approval-packet-policy-limit")).toHaveTextContent(
+        "Travel policy limit $900 (rule BUD-001): this trip is $198 over it."
+      );
+      expect(packetAfterReload.getByTestId("approval-packet-verdict")).toHaveTextContent(
+        "Needs a new policy check"
+      );
+      expect(screen.getByTestId("approval-packet-document").textContent).not.toContain(
+        "Passed the travel policy check"
+      );
+
+      // Running a fresh TPP evaluation restores a current verdict under B.
+      mockedFetchWorkspace.mockResolvedValueOnce({
+        ...reloadedWorkspaceB,
+        proposal_state: freshVerdictUnderB,
+      });
+      await user.click(screen.getByRole("button", { name: "Submit for approval" }));
+      await waitFor(() => {
+        expect(mockedSubmitTripForApproval).toHaveBeenCalledTimes(1);
+        expect(packetAfterReload.getByTestId("approval-packet-verdict")).toHaveTextContent(
+          "Blocked by travel policy"
+        );
+      });
+      expect(packetAfterReload.getByTestId("approval-packet-policy-reasons")).toHaveTextContent(
+        "Trip total $1,098 exceeds the $900 travel policy limit."
+      );
+    } finally {
+      fetchPricesSpy.mockRestore();
+    }
+  });
+
+  it("keeps the saved compliant verdict when an expired-policy refresh only extends freshness", async () => {
+    const expiredPolicyA = {
+      organization_id: "org-acme",
+      sync_status: "stale",
+      constraint_set: {
+        policy_id: "policy-standard-2026-02",
+        budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 5000 },
+      },
+      freshness: {
+        status: "stale",
+        fresh_until: "2026-02-16T11:58:00Z",
+      },
+    };
+    const renewedPolicyA = {
+      ...expiredPolicyA,
+      sync_status: "current",
+      freshness: {
+        status: "current",
+        fresh_until: "2099-02-17T11:58:00Z",
+      },
+    };
+    const compliantProposalA: NonNullable<WorkspaceData["proposal_state"]> = {
+      ...workspacePayload.proposal_state!,
+      evaluation: { evaluation_result: null },
+      summary: {
+        ...workspacePayload.proposal_state!.summary,
+        approval_ready: true,
+        has_saved_verdict: true,
+        evaluation_result_status: "compliant",
+        submission_outcome: "succeeded",
+        evaluated_policy_trip_limit: { amount: 5000, rule_id: "BUD-001" },
+      },
+    };
+
+    mockedSyncWorkspacePolicy.mockResolvedValue(renewedPolicyA);
+    mockedFetchWorkspace.mockResolvedValueOnce({
+      ...workspacePayload,
+      trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+      policy_state: renewedPolicyA,
+      proposal_state: compliantProposalA,
+      view_model: null,
+    });
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+        policy_state: expiredPolicyA,
+        proposal_state: compliantProposalA,
+        view_model: null,
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(mockedSyncWorkspacePolicy).toHaveBeenCalledWith("trip-business-tokyo-summit");
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-business-tokyo-summit");
+    });
+
+    await selectWorkspaceTab("Policy");
+    await userEvent.setup().click(screen.getByRole("button", { name: "Open approval packet from Policy tab" }));
+    const packet = within(screen.getByTestId("approval-packet-document"));
+    expect(packet.getByTestId("approval-packet-policy-limit")).toHaveTextContent(
+      "Travel policy limit $5,000 (rule BUD-001)"
+    );
+    expect(packet.getByTestId("approval-packet-verdict")).toHaveTextContent(
+      "Passed the travel policy check"
+    );
+  });
+
+  it("keeps existing state and shows an error instead of fabricating policy change when reload fails after expired-policy sync", async () => {
+    const expiredPolicyA = {
+      organization_id: "org-acme",
+      sync_status: "stale",
+      constraint_set: {
+        policy_id: "policy-standard-2026-02",
+        budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 5000 },
+      },
+      freshness: {
+        status: "stale",
+        fresh_until: "2026-02-16T11:58:00Z",
+      },
+    };
+    const refreshedPolicyB = {
+      organization_id: "org-acme",
+      sync_status: "current",
+      constraint_set: {
+        policy_id: "policy-standard-2026-02",
+        budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 900 },
+      },
+      freshness: {
+        status: "current",
+        fresh_until: "2099-02-17T11:58:00Z",
+      },
+    };
+    const compliantProposalA: NonNullable<WorkspaceData["proposal_state"]> = {
+      ...workspacePayload.proposal_state!,
+      evaluation: { evaluation_result: null },
+      summary: {
+        ...workspacePayload.proposal_state!.summary,
+        approval_ready: true,
+        has_saved_verdict: true,
+        evaluation_result_status: "compliant",
+        submission_outcome: "succeeded",
+        evaluated_policy_trip_limit: { amount: 5000, rule_id: "BUD-001" },
+      },
+    };
+
+    mockedSyncWorkspacePolicy.mockResolvedValue(refreshedPolicyB);
+    mockedFetchWorkspace.mockRejectedValueOnce(new Error("transient network error"));
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+        policy_state: expiredPolicyA,
+        proposal_state: compliantProposalA,
+        view_model: null,
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(mockedSyncWorkspacePolicy).toHaveBeenCalledWith("trip-business-tokyo-summit");
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-business-tokyo-summit");
+    });
+
+    await selectWorkspaceTab("Policy");
+    await waitFor(() => {
+      expect(
+        screen.getByText(/saved policy check could not be reloaded/i)
+      ).toBeInTheDocument();
+    });
+    expect(screen.queryByText("Travel policy refreshed.")).toBeNull();
+    expect(screen.queryByText(/Travel policy changed/i)).toBeNull();
+
+    await userEvent.setup().click(screen.getByRole("button", { name: "Open approval packet from Policy tab" }));
+    const packet = within(screen.getByTestId("approval-packet-document"));
+    expect(packet.getByTestId("approval-packet-policy-limit")).toHaveTextContent("$5,000");
+    expect(packet.getByTestId("approval-packet-policy-limit")).not.toHaveTextContent("$900");
+    expect(packet.getByTestId("approval-packet-verdict")).not.toHaveTextContent(
+      "Passed the travel policy check"
+    );
+    expect(packet.getByTestId("approval-packet-verdict")).toHaveTextContent(/expired/i);
+  });
+
+  it("keeps a saved compliant verdict when pre-submit expired-policy sync only extends freshness", async () => {
+    const expiredPolicyA = {
+      organization_id: "org-acme",
+      sync_status: "stale",
+      constraint_set: {
+        policy_id: "policy-standard-2026-02",
+        budget_rules: { rule_id: "BUD-001", max_trip_total_usd: 5000 },
+      },
+      freshness: {
+        status: "stale",
+        fresh_until: "2026-02-16T11:58:00Z",
+      },
+    };
+    const renewedPolicyA = {
+      ...expiredPolicyA,
+      sync_status: "current",
+      freshness: {
+        status: "current",
+        fresh_until: "2099-02-17T11:58:00Z",
+      },
+    };
+    const compliantProposalA: NonNullable<WorkspaceData["proposal_state"]> = {
+      ...workspacePayload.proposal_state!,
+      evaluation: { evaluation_result: null },
+      summary: {
+        ...workspacePayload.proposal_state!.summary,
+        approval_ready: true,
+        has_saved_verdict: true,
+        evaluation_result_status: "compliant",
+        submission_outcome: "succeeded",
+        evaluated_policy_trip_limit: { amount: 5000, rule_id: "BUD-001" },
+      },
+    };
+    const refreshedWorkspaceA: WorkspaceData = {
+      ...workspacePayload,
+      trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+      policy_state: renewedPolicyA,
+      proposal_state: compliantProposalA,
+      view_model: null,
+    };
+
+    // First auto-refresh fails so the policy remains expired; user then triggers pre-submit sync.
+    mockedSyncWorkspacePolicy
+      .mockResolvedValueOnce(null)
+      .mockResolvedValueOnce(renewedPolicyA);
+    mockedFetchWorkspace.mockResolvedValueOnce(refreshedWorkspaceA);
+    mockedSubmitTripForApproval.mockRejectedValueOnce(new Error("Policy gateway temporarily unavailable."));
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+        policy_state: expiredPolicyA,
+        proposal_state: compliantProposalA,
+        view_model: null,
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+    await selectWorkspaceTab("Policy");
+    await waitFor(() => {
+      expect(
+        screen.getByText(/saved travel policy has expired and could not be refreshed/i)
+      ).toBeInTheDocument();
+    });
+
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
+    await waitFor(() => {
+      expect(mockedSyncWorkspacePolicy).toHaveBeenCalledTimes(2);
+      expect(mockedFetchWorkspace).toHaveBeenCalledWith("trip-business-tokyo-summit");
+      expect(screen.getByText("Policy gateway temporarily unavailable.")).toBeInTheDocument();
+    });
+
+    expect(screen.queryByText(/Travel policy changed/i)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "Open approval packet from Policy tab" }));
+    const packet = within(screen.getByTestId("approval-packet-document"));
+    expect(packet.getByTestId("approval-packet-policy-limit")).toHaveTextContent(
+      "Travel policy limit $5,000 (rule BUD-001)"
+    );
+    expect(packet.getByTestId("approval-packet-verdict")).toHaveTextContent(
+      "Passed the travel policy check"
+    );
   });
 
   it("surfaces an error when approval submission fails", async () => {

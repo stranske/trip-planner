@@ -808,3 +808,89 @@ def test_fresh_policy_result_cannot_downgrade_an_authenticated_handoff(
         ]
         == result["handoff"]
     )
+
+
+def test_owner_portal_preparation_rejects_handoff_when_policy_changes_during_producer_request(
+    saved_portal_handoff,
+):
+    from trip_planner.app.services.proposal import policy_context_evidence
+    from trip_planner.persistence.models.policy import PersistedPolicyState
+
+    session, user, trip_id, _ = saved_portal_handoff
+    record = session.get(PersistedProposalState, f"proposal-state:{trip_id}")
+    assert record is not None
+    policy_record = PersistedPolicyState(
+        policy_state_id=f"policy-state:{trip_id}",
+        trip_id=trip_id,
+        user_id=user.user_id,
+        owner_profile_id=record.owner_profile_id,
+        source_kind="tpp_sync",
+        source_request_id="req-policy-a",
+        source_correlation_id="corr-policy-a",
+        policy_id="policy-standard-2026-02",
+        organization_id=record.organization_id,
+        policy_version="2026.02",
+        sync_status="current",
+        imported_at="2026-02-16T11:50:00Z",
+        constraint_set={
+            "policy_id": "policy-standard-2026-02",
+            "organization_id": record.organization_id,
+            "policy_version": "2026.02",
+            "budget_rules": {"rule_id": "BUD-001", "max_trip_total_usd": 5000},
+        },
+        organization_context={"policy_status": "pass"},
+        freshness={"status": "current"},
+        raw_payload={},
+        tags=[],
+        notes=[],
+    )
+    session.add(policy_record)
+    updated_payload = deepcopy(record.proposal_payload)
+    updated_payload["policy_context"] = policy_context_evidence(policy_record)
+    record.proposal_payload = updated_payload
+    trip = session.get(PersistedTrip, trip_id)
+    assert trip is not None
+    trip_prices = session.query(PersistedTripPrice).filter_by(trip_id=trip_id).all()
+    _bind_portal_handoff_snapshot(
+        record=record,
+        trip_record=trip,
+        user=user,
+        trip_prices=trip_prices,
+        status="eligible",
+    )
+    session.commit()
+
+    before = deepcopy(record.portal_handoff)
+
+    class PolicyMutatingPreparationClient(PreparationClient):
+        def prepare_handoff(self, *, identity, handoff_id, snapshot_version, answers):
+            result = super().prepare_handoff(
+                identity=identity,
+                handoff_id=handoff_id,
+                snapshot_version=snapshot_version,
+                answers=answers,
+            )
+            # Simulate a policy revision committing while the producer request is in flight.
+            with get_session_factory()() as other_session:
+                concurrent_policy = other_session.get(
+                    PersistedPolicyState, f"policy-state:{trip_id}"
+                )
+                assert concurrent_policy is not None
+                concurrent_policy.policy_version = "2026.03"
+                concurrent_policy.constraint_set = {
+                    **concurrent_policy.constraint_set,
+                    "policy_version": "2026.03",
+                    "budget_rules": {"rule_id": "BUD-001", "max_trip_total_usd": 900},
+                }
+                other_session.commit()
+            return result
+
+    client = PolicyMutatingPreparationClient()
+    with pytest.raises(HTTPException) as rejected:
+        prepare(saved_portal_handoff, client)
+    assert rejected.value.status_code == 409
+    assert len(client.preparations) == 1
+    session.expire_all()
+    persisted = session.get(PersistedProposalState, f"proposal-state:{trip_id}")
+    assert persisted is not None
+    assert persisted.portal_handoff == before
