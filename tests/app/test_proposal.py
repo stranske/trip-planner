@@ -7,6 +7,7 @@ from typing import Any, Literal, Self, cast
 import pytest
 from fastapi.testclient import TestClient
 
+from tests.app.tpp_intercept import save_current_policy
 from trip_planner.app.main import create_app
 from trip_planner.integrations.tpp import client as tpp_client_module
 from trip_planner.persistence.db import get_session_factory, reset_database_state
@@ -784,7 +785,6 @@ def test_client_supplied_response_cannot_set_approval_ready(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     """A production request body cannot forge a compliant TPP verdict."""
-    monkeypatch.setenv("TRIP_PLANNER_ENV", "production")
     created = client.post(
         "/api/trips",
         json={
@@ -800,6 +800,8 @@ def test_client_supplied_response_cannot_set_approval_ready(
         },
     )
     trip_id = created.json()["trip"]["trip_id"]
+    save_current_policy(client, trip_id)
+    monkeypatch.setenv("TRIP_PLANNER_ENV", "production")
     workspace = client.get(f"/api/workspace/{trip_id}").json()
     scenario_id = workspace["route_comparison"]["scenarios"][0]["scenario_id"]
     fixture = _load_fixture("results", "approved_evaluation.json")
@@ -2047,6 +2049,7 @@ def test_workspace_proposal_submission_and_evaluation_use_live_tpp_transport(
         },
     )
     trip_id = created.json()["trip"]["trip_id"]
+    save_current_policy(client, trip_id)
     submission_fixture = _load_fixture("proposal_submit_deferred.json")
     submission_fixture["request"]["trip_id"] = trip_id
     submission_fixture["request"]["proposal_id"] = f"proposal:{trip_id}"
@@ -2186,6 +2189,7 @@ def test_workspace_proposal_live_transport_rejects_invalid_upstream_contract(
         },
     )
     trip_id = created.json()["trip"]["trip_id"]
+    save_current_policy(client, trip_id)
     submission_fixture = _load_fixture("proposal_submit_deferred.json")
     submission_fixture["request"]["trip_id"] = trip_id
     submission_fixture["request"]["proposal_id"] = f"proposal:{trip_id}"
@@ -2229,6 +2233,7 @@ def test_workspace_proposal_submission_persists_stored_policy_when_live_tpp_time
         },
     )
     trip_id = created.json()["trip"]["trip_id"]
+    save_current_policy(client, trip_id)
     submission_fixture = _load_fixture("proposal_submit_deferred.json")
     submission_fixture["request"]["trip_id"] = trip_id
     submission_fixture["request"]["proposal_id"] = f"proposal:{trip_id}"
@@ -2292,6 +2297,7 @@ def test_workspace_proposal_submission_persists_stored_policy_when_breaker_is_op
         },
     )
     trip_id = created.json()["trip"]["trip_id"]
+    save_current_policy(client, trip_id)
     submission_fixture = _load_fixture("proposal_submit_deferred.json")
     submission_fixture["request"]["trip_id"] = trip_id
     submission_fixture["request"]["proposal_id"] = f"proposal:{trip_id}"
@@ -2506,6 +2512,7 @@ def test_workspace_proposal_refresh_polls_live_status_and_persists_evaluation(
         },
     )
     trip_id = created.json()["trip"]["trip_id"]
+    save_current_policy(client, trip_id)
     submission_fixture = _load_fixture("proposal_submit_deferred.json")
     submission_fixture["request"]["trip_id"] = trip_id
     submission_fixture["request"]["proposal_id"] = f"proposal:{trip_id}"
@@ -2589,6 +2596,7 @@ def _submit_deferred_trip(client: TestClient) -> str:
         },
     )
     trip_id = created.json()["trip"]["trip_id"]
+    save_current_policy(client, trip_id)
     fixture = _load_fixture("proposal_submit_deferred.json")
     fixture["request"]["trip_id"] = trip_id
     fixture["request"]["proposal_id"] = f"proposal:{trip_id}"
@@ -2998,6 +3006,7 @@ def test_workspace_proposal_refresh_preserves_submission_and_retries_when_evalua
         },
     )
     trip_id = created.json()["trip"]["trip_id"]
+    save_current_policy(client, trip_id)
     submission_fixture = _load_fixture("proposal_submit_deferred.json")
     submission_fixture["request"]["trip_id"] = trip_id
     submission_fixture["request"]["proposal_id"] = f"proposal:{trip_id}"

@@ -529,6 +529,8 @@ def test_direct_proposal_submission_refuses_rejected_route_when_another_is_eligi
             **response,
             "result_payload": {**response["result_payload"], "scenario_id": scenario_id},
         }
+    synced = client.post(f"{url}/policy/sync", json={})
+    assert synced.status_code == 200, synced.text
     submitted = client.put(f"{url}/proposal", json=payload)
     assert submitted.status_code == 200, submitted.text
     state = submitted.json()["proposal_state"]
@@ -1539,6 +1541,7 @@ def test_weekly_review_require_a_policy_refresh_when_a_saved_business_trip_retur
 ) -> None:
     import trip_planner.app.services.policy as policy_service
     import trip_planner.app.services.proposal as proposal_service
+    from scripts import check_full_product_verification as verifier
 
     monkeypatch.setenv("TPP_ORGANIZATION_ID", "org-acme")
     fixture = _load_standard_policy_fixture()
@@ -1639,6 +1642,33 @@ def test_weekly_review_require_a_policy_refresh_when_a_saved_business_trip_retur
     )
     assert priced.status_code == 200, priced.text
 
+    def put_proposal() -> Any:
+        """Send the caller-built envelope through the direct PUT submission route."""
+        proposal = verifier._proposal_payload(trip_id)
+        return client.put(
+            f"/api/workspace/{trip_id}/proposal",
+            json={
+                "proposal": proposal,
+                "request": verifier._prepared_submission_request(trip_id, proposal["proposal_id"]),
+                "proposal_version": "proposal-v3",
+            },
+        )
+
+    def assert_put_blocked() -> None:
+        blocked = put_proposal()
+        assert blocked.status_code == 409, blocked.text
+        assert "refresh" in blocked.json()["detail"].lower()
+        assert submitted_requests == []
+        saved = client.get(f"/api/workspace/{trip_id}/proposal")
+        assert saved.status_code == 200, saved.text
+        assert saved.json()["proposal_state"] is None
+
+    # Without any saved policy, the direct route cannot reach TPP either.
+    unsynced = put_proposal()
+    assert unsynced.status_code == 400, unsynced.text
+    assert "sync" in unsynced.json()["detail"].lower()
+    assert submitted_requests == []
+
     initial_sync = client.post(f"/api/workspace/{trip_id}/policy/sync", json={})
     assert initial_sync.status_code == 200, initial_sync.text
     assert initial_sync.json()["summary"]["sync_status"] == "current"
@@ -1671,6 +1701,7 @@ def test_weekly_review_require_a_policy_refresh_when_a_saved_business_trip_retur
     assert blocked_without_refresh.status_code == 409, blocked_without_refresh.text
     assert "refresh" in blocked_without_refresh.json()["detail"].lower()
     assert submitted_requests == []
+    assert_put_blocked()
 
     # Failed refresh (timeout -> stored_policy_fallback) keeps old data advisory and blocks submit.
     sync_mode["mode"] = "timeout"
@@ -1690,6 +1721,7 @@ def test_weekly_review_require_a_policy_refresh_when_a_saved_business_trip_retur
     blocked_after_timeout = client.post(f"/api/workspace/{trip_id}/proposal/submit", json={})
     assert blocked_after_timeout.status_code == 409, blocked_after_timeout.text
     assert submitted_requests == []
+    assert_put_blocked()
 
     # Failed refresh (hard transport outage) also preserves advisory data and blocks submit.
     sync_mode["mode"] = "unavailable"
@@ -1703,6 +1735,7 @@ def test_weekly_review_require_a_policy_refresh_when_a_saved_business_trip_retur
     blocked_after_outage = client.post(f"/api/workspace/{trip_id}/proposal/submit", json={})
     assert blocked_after_outage.status_code == 409, blocked_after_outage.text
     assert submitted_requests == []
+    assert_put_blocked()
 
     # Successful refresh restores the normal business submission path.
     sync_mode["mode"] = "refreshed"
@@ -1730,6 +1763,10 @@ def test_weekly_review_require_a_policy_refresh_when_a_saved_business_trip_retur
     assert proposal_state["execution_id"] == "exec-refreshed-001"
     assert proposal_state["proposal"]["cost_summary"]["total_estimated_cost"] == 620.0
     assert len(submitted_requests) == 1
+
+    direct = put_proposal()
+    assert direct.status_code == 200, direct.text
+    assert len(submitted_requests) == 2
 
 
 def _install_versioned_policy_and_tpp_submission(
