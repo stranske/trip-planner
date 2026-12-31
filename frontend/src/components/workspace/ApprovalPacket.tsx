@@ -62,7 +62,8 @@ function evaluatedPolicyTripLimit(
 }
 
 function isPolicyExpiredOrInvalidated(
-  policyState: WorkspaceData["policy_state"] | null | undefined
+  policyState: WorkspaceData["policy_state"] | null | undefined,
+  nowMs = Date.now()
 ): boolean {
   if (policyState == null) {
     return false;
@@ -71,11 +72,75 @@ function isPolicyExpiredOrInvalidated(
     return true;
   }
   const freshness = policyState.freshness;
-  return (
+  if (
     freshness?.status === "stale" ||
     freshness?.status === "invalidated" ||
     Boolean(freshness?.invalidated_at)
-  );
+  ) {
+    return true;
+  }
+  const syncStatus = policyState.sync_status;
+  const freshnessStatus = freshness?.status;
+  if (syncStatus === "current" || freshnessStatus === "current") {
+    return false;
+  }
+  const hasServerStatus =
+    (syncStatus != null && syncStatus !== "") ||
+    (freshnessStatus != null && freshnessStatus !== "");
+  if (hasServerStatus) {
+    return false;
+  }
+  if (freshness?.fresh_until) {
+    const expiryMs = Date.parse(freshness.fresh_until);
+    if (!Number.isNaN(expiryMs) && expiryMs <= nowMs) {
+      return true;
+    }
+  }
+  return false;
+}
+
+function policyContextDiffers(
+  policyState: WorkspaceData["policy_state"] | null | undefined,
+  proposal: NonNullable<WorkspaceData["proposal_state"]>
+): boolean {
+  const evaluatedContext = proposal.proposal?.policy_context;
+  if (policyState == null || evaluatedContext == null) {
+    return false;
+  }
+  if (
+    typeof evaluatedContext.organization_id === "string" &&
+    evaluatedContext.organization_id &&
+    typeof policyState.organization_id === "string" &&
+    policyState.organization_id &&
+    evaluatedContext.organization_id !== policyState.organization_id
+  ) {
+    return true;
+  }
+  const currentPolicyId =
+    typeof policyState.constraint_set?.policy_id === "string"
+      ? policyState.constraint_set.policy_id
+      : null;
+  if (
+    typeof evaluatedContext.policy_id === "string" &&
+    evaluatedContext.policy_id &&
+    currentPolicyId &&
+    evaluatedContext.policy_id !== currentPolicyId
+  ) {
+    return true;
+  }
+  const currentPolicyVersion =
+    typeof (policyState as { policy_version?: unknown }).policy_version === "string"
+      ? ((policyState as { policy_version?: string }).policy_version ?? null)
+      : null;
+  if (
+    typeof evaluatedContext.policy_version === "string" &&
+    evaluatedContext.policy_version &&
+    currentPolicyVersion &&
+    evaluatedContext.policy_version !== currentPolicyVersion
+  ) {
+    return true;
+  }
+  return false;
 }
 
 function describePolicyResult(workspace: WorkspaceData): PolicyResult {
@@ -91,14 +156,14 @@ function describePolicyResult(workspace: WorkspaceData): PolicyResult {
     currentLimit != null &&
     evaluatedLimit != null &&
     (currentLimit.amount !== evaluatedLimit.amount || currentLimit.ruleId !== evaluatedLimit.ruleId);
-
-  if (
+  const policyChangedRecheck =
     policyRecheck?.required === true ||
-    summary.recheck_required === true ||
     summary.recheck_reason === "policy_changed" ||
-    limitMismatch
-  ) {
-    if (evaluatedLimit != null) {
+    limitMismatch ||
+    policyContextDiffers(workspace.policy_state, proposal);
+
+  if (policyChangedRecheck) {
+    if (evaluatedLimit != null && (currentLimit == null || limitMismatch)) {
       return {
         label: `Needs a new policy check — the earlier verdict was under a previous policy limit (${formatMoney({ currency: "USD", typical_amount: evaluatedLimit.amount })}) and is historical; re-run the policy check before approval`,
         reasons: [],
@@ -109,7 +174,11 @@ function describePolicyResult(workspace: WorkspaceData): PolicyResult {
       reasons: [],
     };
   }
-  if (summary.evaluation_result_status === "stale" || summary.submission_outcome === "stale") {
+  if (
+    summary.recheck_required === true ||
+    summary.evaluation_result_status === "stale" ||
+    summary.submission_outcome === "stale"
+  ) {
     return { label: "Needs a new policy check — re-run the policy check before approval", reasons: [] };
   }
   if (isPolicyExpiredOrInvalidated(workspace.policy_state)) {
@@ -120,6 +189,19 @@ function describePolicyResult(workspace: WorkspaceData): PolicyResult {
   }
   const verdictStatus =
     proposal.evaluation?.evaluation_result?.status ?? summary.evaluation_result_status ?? null;
+  const hasVerdict =
+    verdictStatus === "compliant" ||
+    verdictStatus === "non_compliant" ||
+    verdictStatus === "exception_required" ||
+    summary.submission_outcome === "blocked_by_policy";
+
+  if (currentLimit != null && evaluatedLimit == null && hasVerdict) {
+    return {
+      label:
+        "Needs a new policy check — the earlier verdict does not record the travel policy limit it was checked against and is historical; re-run the policy check before approval",
+      reasons: [],
+    };
+  }
 
   const messages: Record<string, string> = {};
   for (const reason of summary.follow_up?.failure_reasons ?? []) {
