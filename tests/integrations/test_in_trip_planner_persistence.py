@@ -246,4 +246,6 @@ def test_in_trip_event_without_scenario_search_returns_traveller_safe_reason(tmp
             )
             response = writer.post(event_path, json=event.to_dict())
             assert response.status_code == 400
-            assert "The saved scenario must reference a scenario search." in response.json()["detail"]
+            assert (
+                "The saved scenario must reference a scenario search." in response.json()["detail"]
+            )
