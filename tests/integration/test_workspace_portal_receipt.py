@@ -402,9 +402,9 @@ def test_submit_skips_producer_when_travel_policy_changed_but_snapshot_hash_matc
     refresh_workspace_portal_receipt(
         session, user=user, trip_id=trip_id, client=client, submit=True
     )
-    public = get_workspace_proposal_payload(session, user=user, trip_id=trip_id)[
-        "proposal_state"
-    ]["portal_handoff"]
+    public = get_workspace_proposal_payload(session, user=user, trip_id=trip_id)["proposal_state"][
+        "portal_handoff"
+    ]
     assert public["receipt_status"] == "stale"
     assert client.submits == 0
     assert client.reads == 0
