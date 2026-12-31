@@ -4016,6 +4016,52 @@ describe("WorkspacePage", () => {
     const firstId = mockedSubmitInTripPlannerEvent.mock.calls[0][1].trigger_event_id;
     const secondId = mockedSubmitInTripPlannerEvent.mock.calls[1][1].trigger_event_id;
     expect(firstId).toBe(secondId);
+    const firstObservedAt = mockedSubmitInTripPlannerEvent.mock.calls[0][1].observed_at;
+    const secondObservedAt = mockedSubmitInTripPlannerEvent.mock.calls[1][1].observed_at;
+    expect(firstObservedAt).toBe(secondObservedAt);
+  });
+
+  it("uses a new trigger event id when the in-trip draft changes after a failed submit", async () => {
+    const user = userEvent.setup();
+    const inTripWorkspace = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        selected_planning_mode: "in-trip" as const,
+      },
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    mockedUpdateWorkspacePlanningMode.mockResolvedValue(inTripWorkspace);
+    mockedSubmitInTripPlannerEvent.mockRejectedValue(
+      new ApiClientError("Temporary outage", { path: "/in-trip", status: 503 })
+    );
+
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "How should the planner work?" })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("radio", { name: /In-trip/ }));
+    const form = () => within(screen.getByTestId("in-trip-event-form"));
+    await waitFor(() => expect(form().getByTestId("in-trip-event-submit")).toBeInTheDocument());
+
+    await user.type(form().getByLabelText("What happened"), "Initial ferry cancellation.");
+    await user.click(form().getByTestId("in-trip-event-submit"));
+    await waitFor(() => {
+      expect(form().getByRole("alert")).toHaveTextContent("Temporary outage");
+    });
+    const firstId = mockedSubmitInTripPlannerEvent.mock.calls[0][1].trigger_event_id;
+
+    await user.clear(form().getByLabelText("What happened"));
+    await user.type(form().getByLabelText("What happened"), "Updated closure near the station.");
+    await user.click(form().getByTestId("in-trip-event-submit"));
+    await waitFor(() => {
+      expect(mockedSubmitInTripPlannerEvent).toHaveBeenCalledTimes(2);
+    });
+    const secondId = mockedSubmitInTripPlannerEvent.mock.calls[1][1].trigger_event_id;
+    expect(secondId).not.toBe(firstId);
   });
 
   it("shows server errors from the in-trip disruption form", async () => {

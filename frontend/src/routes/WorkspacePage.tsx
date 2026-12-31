@@ -1672,6 +1672,7 @@ function WorkspacePageContent({
   const proposalRefreshVersion = useRef(0);
   const portalHandoffAttempt = useRef<{ cancelled: boolean } | null>(null);
   const inTripTriggerEventIdRef = useRef<string | null>(null);
+  const inTripObservedAtRef = useRef<string | null>(null);
   const plannerConversationTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const previousWorkspaceRef = useRef(workspace);
   const isCompactLayout = useCompactWorkspaceLayout();
@@ -2132,11 +2133,33 @@ function WorkspacePageContent({
     await runActiveSavedScenarioSwitch(tripId, savedScenarioId);
   }
 
+  function clearInTripDraftIdempotencyKey() {
+    inTripTriggerEventIdRef.current = null;
+    inTripObservedAtRef.current = null;
+  }
+
   function inTripTriggerEventIdForDraft(): string {
     if (inTripTriggerEventIdRef.current === null) {
       inTripTriggerEventIdRef.current = `trigger:${crypto.randomUUID()}`;
+      inTripObservedAtRef.current = new Date().toISOString();
     }
     return inTripTriggerEventIdRef.current;
+  }
+
+  function inTripObservedAtForDraft(): string {
+    const eventId = inTripTriggerEventIdForDraft();
+    const observedAt = inTripObservedAtRef.current;
+    if (observedAt === null) {
+      throw new Error(`Missing observed_at for in-trip draft ${eventId}`);
+    }
+    return observedAt;
+  }
+
+  function resetInTripDisruptionForm() {
+    setInTripSummary("");
+    setInTripKind("closure");
+    setInTripSeverity("disruptive");
+    setInTripScope("day_segment");
   }
 
   async function handleInTripEventSubmit(event: FormEvent<HTMLFormElement>) {
@@ -2161,33 +2184,58 @@ function WorkspacePageContent({
     setInTripError(null);
     setInTripNotice(null);
     try {
-      const observedAt = new Date().toISOString();
-      await submitInTripPlannerEvent(tripId, {
+      const nextPlannerSession = await submitInTripPlannerEvent(tripId, {
         trigger_event_id: triggerEventId,
         trip_id: tripId,
         session_state_id: sessionStateId,
         trigger_kind: inTripKind,
         severity: inTripSeverity,
         change_scope: inTripScope,
-        observed_at: observedAt,
+        observed_at: inTripObservedAtForDraft(),
         summary,
         affected_saved_scenario_id: currentWorkspace.session.current_saved_scenario_id,
         affected_checkpoint_id: currentWorkspace.planner_memory.current_checkpoint_id,
       });
       const refreshedWorkspace = await fetchWorkspace(tripId);
-      if (!isMountedRef.current) {
+      if (
+        !isMountedRef.current ||
+        currentWorkspaceRef.current.trip_record.trip.trip_id !== tripId ||
+        refreshedWorkspace.trip_record.trip.trip_id !== tripId
+      ) {
         return;
       }
-      inTripTriggerEventIdRef.current = null;
-      currentWorkspaceRef.current = refreshedWorkspace;
+      clearInTripDraftIdempotencyKey();
+      const installsFreshPanel = canInstallPlannerSessionPanel(
+        refreshedWorkspace,
+        nextPlannerSession,
+        rejectedPresentationIdsRef.current
+      );
+      const mergedWorkspace = installsFreshPanel
+        ? mergePlannerSessionState(
+            refreshedWorkspace,
+            nextPlannerSession,
+            rejectedPresentationIdsRef.current
+          )
+        : refreshedWorkspace;
+      if (installsFreshPanel) {
+        invalidatePendingFeedbackResponses();
+        invalidateStaleFeedbackRecovery(true);
+        setPlannerError(null);
+        setPlannerBusyLabel(null);
+        setPlannerConversationBusyLabel(null);
+      }
+      currentWorkspaceRef.current = mergedWorkspace;
       startTransition(() => {
-        setCurrentWorkspace(refreshedWorkspace);
-        setScenarioSelection((current) => reconcileScenarioSelection(current, refreshedWorkspace));
+        if (installsFreshPanel) {
+          setPlannerSession(nextPlannerSession);
+        }
+        setCurrentWorkspace(mergedWorkspace);
+        setScenarioSelection((current) => reconcileScenarioSelection(current, mergedWorkspace));
+        resetInTripDisruptionForm();
         setInTripNotice(
           "Saved a proposed revision under Saved ideas. Choose Use this idea when you are ready to switch."
         );
       });
-      plannerSessionLoadVersion.current += 1;
     } catch (error) {
       if (isMountedRef.current) {
         setInTripError(getErrorMessage(error, "The in-trip event could not be applied."));
@@ -3664,7 +3712,10 @@ function WorkspacePageContent({
                   maxLength={600}
                   value={inTripSummary}
                   disabled={inTripBusy}
-                  onChange={(changeEvent) => setInTripSummary(changeEvent.target.value)}
+                  onChange={(changeEvent) => {
+                    clearInTripDraftIdempotencyKey();
+                    setInTripSummary(changeEvent.target.value);
+                  }}
                 />
               </label>
               <label htmlFor="in-trip-kind">
@@ -3674,9 +3725,10 @@ function WorkspacePageContent({
                   name="trigger_kind"
                   value={inTripKind}
                   disabled={inTripBusy}
-                  onChange={(changeEvent) =>
-                    setInTripKind(changeEvent.target.value as InTripTriggerKind)
-                  }
+                  onChange={(changeEvent) => {
+                    clearInTripDraftIdempotencyKey();
+                    setInTripKind(changeEvent.target.value as InTripTriggerKind);
+                  }}
                 >
                   {IN_TRIP_TRIGGER_KINDS.map((kind) => (
                     <option key={kind} value={kind}>
@@ -3692,9 +3744,10 @@ function WorkspacePageContent({
                   name="severity"
                   value={inTripSeverity}
                   disabled={inTripBusy}
-                  onChange={(changeEvent) =>
-                    setInTripSeverity(changeEvent.target.value as InTripTriggerSeverity)
-                  }
+                  onChange={(changeEvent) => {
+                    clearInTripDraftIdempotencyKey();
+                    setInTripSeverity(changeEvent.target.value as InTripTriggerSeverity);
+                  }}
                 >
                   {IN_TRIP_TRIGGER_SEVERITIES.map((severity) => (
                     <option key={severity} value={severity}>
@@ -3710,9 +3763,10 @@ function WorkspacePageContent({
                   name="change_scope"
                   value={inTripScope}
                   disabled={inTripBusy}
-                  onChange={(changeEvent) =>
-                    setInTripScope(changeEvent.target.value as InTripChangeScope)
-                  }
+                  onChange={(changeEvent) => {
+                    clearInTripDraftIdempotencyKey();
+                    setInTripScope(changeEvent.target.value as InTripChangeScope);
+                  }}
                 >
                   {IN_TRIP_CHANGE_SCOPES.map((scope) => (
                     <option key={scope} value={scope}>

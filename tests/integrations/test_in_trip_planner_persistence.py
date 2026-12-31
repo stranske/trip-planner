@@ -249,3 +249,29 @@ def test_in_trip_event_without_scenario_search_returns_traveller_safe_reason(tmp
             assert (
                 "The saved scenario must reference a scenario search." in response.json()["detail"]
             )
+
+
+def test_in_trip_event_with_stale_session_state_id_returns_traveller_safe_reason(
+    tmp_path, monkeypatch
+):
+    with sequential_restart_clients(
+        tmp_path / "in-trip-stale-session.sqlite",
+        monkeypatch,
+        email="in-trip-stale-session@example.test",
+    ) as (clients, _):
+        with clients() as writer:
+            trip_id = _business_trip(writer)
+            workspace_path = f"/api/workspace/{trip_id}"
+            event_path = f"/api/planner/{trip_id}/in-trip-events"
+            before = _checked(writer.get(workspace_path))
+            session = before["session"]
+            event = replace(
+                _load_event("closure_driven_replan.json"),
+                trip_id=trip_id,
+                session_state_id="session-state:stale",
+                affected_saved_scenario_id=session["current_saved_scenario_id"],
+                affected_checkpoint_id=session["current_checkpoint_id"],
+            )
+            response = writer.post(event_path, json=event.to_dict())
+            assert response.status_code == 400
+            assert "The planner session is out of date." in response.json()["detail"]

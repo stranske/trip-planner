@@ -100,6 +100,8 @@ def persist_in_trip_event(
     trip = _get_owned_trip_record(db, user=user, trip_id=trip_id)
     record = _get_or_create_workspace_session_record(db, record=trip)
     session = PlanningSessionState.from_dict(_serialize_session_record(record))
+    if event.session_state_id != session.session_state_id:
+        raise ValueError("The planner session is out of date. Refresh the page and try again.")
     scenario_id = session.current_saved_scenario_id
     if event.affected_saved_scenario_id not in {None, scenario_id}:
         raise ValueError("The event must refer to the current saved scenario.")
