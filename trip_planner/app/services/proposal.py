@@ -2329,6 +2329,13 @@ def save_workspace_proposal_submission(
         raise ValueError("proposal.trip_id must match the workspace trip.")
 
     request = TPPRequestEnvelope.from_dict(request_payload)
+    if response_payload is None:
+        # Every live submission needs a current saved policy, whichever route asked for it.
+        from trip_planner.app.services.policy import get_workspace_policy_payload
+
+        _require_current_policy_for_submission(
+            get_workspace_policy_payload(db_session, user=user, trip_id=trip_id)
+        )
     trip_prices = read_trip_prices_for_owner(db_session, user_id=user.user_id, trip_id=trip_id)
     try:
         response = _resolve_submission_response(
