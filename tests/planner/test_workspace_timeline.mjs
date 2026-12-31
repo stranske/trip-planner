@@ -1,0 +1,143 @@
+import assert from "node:assert/strict";
+import test from "node:test";
+
+import {
+  buildTimelineStops,
+  namedRouteOrigin,
+  timelineStopLabels,
+} from "../../frontend/src/routes/workspace/timeline.ts";
+
+const routeSequence = [
+  "dest-origin-boston",
+  "dest-city-chicago",
+  "dest-city-denver",
+  "dest-city-seattle",
+];
+const routeStops = ["Boston", "Chicago", "Denver", "Seattle"];
+const markers = routeSequence.map((stopId, index) => ({
+  id: `route-stop:${index + 1}`,
+  source_id: stopId,
+  label: routeStops[index],
+  route_index: index,
+}));
+const segments = [256, 264, 277].map((duration, index) => ({
+  from_marker_id: markers[index].id,
+  to_marker_id: markers[index + 1].id,
+  duration_minutes: duration,
+}));
+
+test("an explicit first stop supplies the separate departure label", () => {
+  assert.equal(namedRouteOrigin(routeStops, routeSequence, markers), "Boston");
+  assert.equal(namedRouteOrigin(routeStops, routeSequence), "Boston");
+  assert.equal(namedRouteOrigin(routeStops.slice(1), routeSequence.slice(1)), null);
+});
+
+test("an aligned map marker supplies the departure name when route labels are absent", () => {
+  const labeledMarkers = [{ ...markers[0], label: "Boston, MA" }, ...markers.slice(1)];
+  assert.equal(namedRouteOrigin(undefined, routeSequence, labeledMarkers), "Boston, MA");
+});
+
+test("aligned route stops preserve the departure name when the ID loses the original spelling", () => {
+  const sequence = ["dest-origin-destination", "dest-city-chicago", "dest-city-denver"];
+  const names = ["東京", "Chicago", "Denver"];
+
+  assert.equal(namedRouteOrigin(names, sequence), "東京");
+});
+
+test("destination-only route_stops do not replace the explicit origin departure name", () => {
+  const destOnlyStops = ["Chicago", "Denver", "Seattle"];
+  assert.equal(namedRouteOrigin(destOnlyStops, routeSequence, markers), "Boston");
+});
+
+test("destination-only route stops preserve day-plan labels when IDs lose the original spelling", () => {
+  const sequence = ["dest-origin-boston", "dest-city-montr-al", "dest-city-toronto"];
+  const names = ["Montréal", "Toronto"];
+  const labels = timelineStopLabels(sequence, names);
+  const stops = buildTimelineStops(sequence, 4, undefined, labels);
+
+  assert.deepEqual(
+    stops.map(({ label, startDay, endDay }) => [label, startDay, endDay]),
+    [
+      ["Montréal", 1, 2],
+      ["Toronto", 3, 4],
+    ],
+  );
+});
+
+test("a destination with an overlapping name does not replace an omitted departure label", () => {
+  const sequence = ["dest-origin-west-new-york", "dest-city-new-york", "dest-city-boston"];
+  const destinationNames = ["New York", "Boston"];
+  const routeMarkers = sequence.map((source_id, index) => ({
+    ...markers[index],
+    source_id,
+    label: ["West New York, NJ", ...destinationNames][index],
+  }));
+
+  assert.equal(namedRouteOrigin(destinationNames, sequence, routeMarkers), "West New York, NJ");
+  assert.equal(namedRouteOrigin(destinationNames, sequence), "West New York");
+});
+
+test("a map marker with a shifted destination label does not rename the departure", () => {
+  const destOnlyStops = routeStops.slice(1);
+  const shiftedMarkers = destOnlyStops.map((label, index) => ({ ...markers[index], label }));
+
+  assert.equal(namedRouteOrigin(destOnlyStops, routeSequence, shiftedMarkers), "Boston");
+});
+
+test("the departure is excluded from checkpoints and all eight days go to destinations", () => {
+  const labels = timelineStopLabels(routeSequence, routeStops);
+  const stops = buildTimelineStops(routeSequence, 8, segments, labels, markers);
+  const dayPlan = (checkpoints) =>
+    checkpoints.map(({ label, startDay, endDay }) => [label, startDay, endDay]);
+
+  assert.deepEqual(
+    stops.map(({ stopId, markerId, routeIndex }) => [stopId, markerId, routeIndex]),
+    [
+      ["dest-city-chicago", "route-stop:2", 1],
+      ["dest-city-denver", "route-stop:3", 2],
+      ["dest-city-seattle", "route-stop:4", 3],
+    ],
+  );
+  assert.deepEqual(dayPlan(stops), [
+    ["Chicago", 1, 2],
+    ["Denver", 3, 5],
+    ["Seattle", 6, 8],
+  ]);
+
+  const fallbackStops = buildTimelineStops(routeSequence, 8, undefined, labels);
+  assert.deepEqual(dayPlan(fallbackStops), [
+    ["Chicago", 1, 3],
+    ["Denver", 4, 6],
+    ["Seattle", 7, 8],
+  ]);
+});
+
+test("a long departure leg does not change how days are allocated to destinations", () => {
+  const longerDeparture = [{ ...segments[0], duration_minutes: 900 }, ...segments.slice(1)];
+  const labels = timelineStopLabels(routeSequence, routeStops);
+  const stops = buildTimelineStops(routeSequence, 8, longerDeparture, labels, markers);
+
+  assert.deepEqual(
+    stops.map(({ label, startDay, endDay }) => [label, startDay, endDay]),
+    [
+      ["Chicago", 1, 2],
+      ["Denver", 3, 5],
+      ["Seattle", 6, 8],
+    ],
+  );
+});
+
+test("aligned day-plan labels stay with their own stops when city names overlap", () => {
+  const sequence = ["dest-origin-boston", "dest-city-london", "dest-city-city-of-london"];
+  const names = ["Boston", "London", "City of London"];
+  const labels = timelineStopLabels(sequence, names);
+  const stops = buildTimelineStops(sequence, 4, undefined, labels);
+
+  assert.deepEqual(
+    stops.map(({ stopId, label, startDay, endDay }) => [stopId, label, startDay, endDay]),
+    [
+      ["dest-city-london", "London", 1, 2],
+      ["dest-city-city-of-london", "City of London", 3, 4],
+    ],
+  );
+});
