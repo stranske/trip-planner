@@ -13,6 +13,7 @@ from trip_planner.app.services.proposal import (
     WorkspaceProposalHandoffNotReadyError,
     _get_latest_proposal_state,
     _get_owned_trip_record,
+    _policy_context_matches_current,
     _portal_handoff_snapshot,
     get_workspace_proposal_payload,
 )
@@ -62,7 +63,11 @@ def refresh_workspace_portal_receipt(
         user=user,
         trip_prices=read_trip_prices_for_owner(db_session, user_id=user.user_id, trip_id=trip_id),
     )
-    if snapshot_hash(current_snapshot) != stored.get("source_snapshot_hash"):
+    policy_matches, _, _ = _policy_context_matches_current(db_session, proposal_state=record)
+    if (
+        not policy_matches
+        or snapshot_hash(current_snapshot) != stored.get("source_snapshot_hash")
+    ):
         observation_status = "stale"
     elif client is not None and stored.get("producer_binding") and stored.get("producer_owner"):
         try:

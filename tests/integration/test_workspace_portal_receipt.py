@@ -38,6 +38,7 @@ class ReceiptClient(OwnerPortalReceiptClient):
         self.payload = None
         self.failure = None
         self.reads = 0
+        self.submits = 0
         self.users = []
 
     def resolve_owner(self, user_id):
@@ -49,6 +50,9 @@ class ReceiptClient(OwnerPortalReceiptClient):
         if self.failure:
             raise self.failure
         return deepcopy(self.payload)
+
+    def submit_request(self, *, identity, binding):
+        self.submits += 1
 
 
 @pytest.fixture
@@ -351,6 +355,59 @@ def test_a_delayed_read_cannot_overwrite_a_newer_preparation(bound_workspace, mo
     session.expire_all()
     assert record.portal_handoff["producer_binding"]["draft_id"] == "new-draft"
     assert "receipt" not in record.portal_handoff
+
+
+def test_submit_skips_producer_when_travel_policy_changed_but_snapshot_hash_matches(
+    bound_workspace,
+):
+    from trip_planner.app.services.proposal import get_workspace_proposal_payload
+    from trip_planner.persistence.models.policy import PersistedPolicyState
+
+    session, user, trip_id, record, client = bound_workspace
+    assert record.portal_handoff["source_snapshot_hash"] is not None
+    session.add(
+        PersistedPolicyState(
+            policy_state_id=f"policy-state:{trip_id}",
+            trip_id=trip_id,
+            user_id=user.user_id,
+            owner_profile_id=record.owner_profile_id,
+            source_kind="tpp_sync",
+            source_request_id="req-policy-b",
+            source_correlation_id="corr-policy-b",
+            policy_id="policy-standard-2026-03",
+            organization_id=record.organization_id,
+            policy_version="2026.03",
+            sync_status="current",
+            imported_at="2026-03-01T12:00:00Z",
+            constraint_set={
+                "policy_id": "policy-standard-2026-03",
+                "organization_id": record.organization_id,
+                "policy_version": "2026.03",
+                "budget_rules": {"rule_id": "BUD-002", "max_trip_total_usd": 4000},
+            },
+            organization_context={"policy_status": "pass"},
+            freshness={"status": "current"},
+            raw_payload={},
+            tags=[],
+            notes=[],
+        )
+    )
+    session.commit()
+    assert (
+        get_workspace_proposal_payload(session, user=user, trip_id=trip_id)["proposal_state"][
+            "summary"
+        ]["recheck_required"]
+        is True
+    )
+    refresh_workspace_portal_receipt(
+        session, user=user, trip_id=trip_id, client=client, submit=True
+    )
+    public = get_workspace_proposal_payload(session, user=user, trip_id=trip_id)[
+        "proposal_state"
+    ]["portal_handoff"]
+    assert public["receipt_status"] == "stale"
+    assert client.submits == 0
+    assert client.reads == 0
 
 
 def test_a_trip_changed_during_the_read_is_reported_as_stale(bound_workspace, monkeypatch):
