@@ -52,19 +52,44 @@ export function TripMap({
   onSelectSegment: (segmentId: string | null) => void;
   compactLayout: boolean;
 }) {
+  const eligibleScenarios = comparison.scenarios.filter(
+    (scenario) => scenario.state !== "rejected" && scenario.status !== "rejected"
+  );
   const activeScenario =
-    comparison.scenarios.find((scenario) => scenario.scenario_id === activeScenarioId) ??
-    comparison.scenarios[0] ??
+    (activeScenarioId != null
+      ? comparison.scenarios.find((scenario) => scenario.scenario_id === activeScenarioId)
+      : undefined) ??
+    eligibleScenarios.find((scenario) => scenario.scenario_id === comparison.lead_scenario_id) ??
+    eligibleScenarios[0] ??
     null;
   if (activeScenario == null) {
+    const hasRejectedRoutes =
+      comparison.scenarios.length > 0 && eligibleScenarios.length === 0;
     return (
       <section className="status-card map-card">
-        <p className="status-label">Map surface</p>
-        <h2>Route context is not ready</h2>
+        <p className="status-label">{hasRejectedRoutes ? "Trip map" : "Map surface"}</p>
+        <h2>{hasRejectedRoutes ? "No active route" : "Route context is not ready"}</h2>
         <p className="muted-copy">
-          The workspace needs ranked scenario output before it can render a route-aware map
-          preview.
+          {hasRejectedRoutes
+            ? "All measured routes have been rejected. Reopen a route in Compare or select one below to inspect it on the map."
+            : "The workspace needs ranked scenario output before it can render a route-aware map preview."}
         </p>
+        {hasRejectedRoutes ? (
+          <div className="map-scenario-toggle" aria-label="Map scenario previews">
+            {comparison.scenarios.map((scenario) => (
+              <button
+                key={scenario.scenario_id}
+                type="button"
+                className="map-toggle-chip"
+                title={`Preview ${scenario.title} on the map.`}
+                aria-pressed={false}
+                onClick={() => onSelectScenario(scenario.scenario_id)}
+              >
+                {scenario.rank}. {scenario.title}
+              </button>
+            ))}
+          </div>
+        ) : null}
       </section>
     );
   }

@@ -10141,6 +10141,336 @@ describe("WorkspacePage", () => {
     });
   });
 
+  it("clears map and day plan after rejecting the sole route across tab transition and reload, and restores them on reopen without creating a new trip", async () => {
+    vi.stubEnv("VITE_GOOGLE_MAPS_BROWSER_API_KEY", "test-key");
+    const soleScenario = {
+      ...workspacePayload.runtime_scenario_comparison.scenarios[0],
+      route_option_id: "scenario:trip-leisure-kyoto-draft:1",
+      state: "baseline" as const,
+      status: "recommended",
+      recommended_for_selection: true,
+    };
+    const soleActiveWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      saved_scenarios: [workspacePayload.saved_scenarios[0]],
+      scenario_search: {
+        ...workspacePayload.scenario_search,
+        scenarios: [workspacePayload.scenario_search.scenarios[0]],
+      },
+      route_comparison: {
+        ...workspacePayload.runtime_scenario_comparison,
+        lead_scenario_id: soleScenario.scenario_id,
+        scenarios: [soleScenario],
+      },
+      runtime_scenario_comparison: {
+        ...workspacePayload.runtime_scenario_comparison,
+        lead_scenario_id: soleScenario.scenario_id,
+        scenarios: [soleScenario],
+      },
+    };
+    const rejectedScenario = {
+      ...soleScenario,
+      state: "rejected" as const,
+      status: "rejected",
+      recommended_for_selection: false,
+      comparison_note: "Rejected route kept in comparison history.",
+      delta: null,
+    };
+    const rejectedComparison = {
+      ...workspacePayload.runtime_scenario_comparison,
+      summary: "All measured routes have been rejected. Reopen a route to compare it again.",
+      lead_scenario_id: null,
+      scenarios: [rejectedScenario],
+    };
+    const soleRejectedWorkspace: WorkspaceData = {
+      ...soleActiveWorkspace,
+      route_comparison: rejectedComparison,
+      runtime_scenario_comparison: rejectedComparison,
+    };
+
+    mockedSubmitRouteOptionAction
+      .mockResolvedValueOnce(soleRejectedWorkspace)
+      .mockResolvedValueOnce(soleActiveWorkspace);
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(soleActiveWorkspace),
+      trips: Promise.resolve([tripComparisonPayload[0]]),
+    });
+
+    const firstMount = renderWorkspacePage();
+
+    await selectWorkspaceTab("Compare");
+    const detailDisclosure = screen.getByTestId("compare-detail-disclosure");
+    fireEvent.click(within(detailDisclosure).getByText("Compare in detail, and keep or reject a route"));
+    const routeActions = screen.getByLabelText("Kyoto base with Uji day trip route actions");
+    fireEvent.click(within(routeActions).getByRole("button", { name: "Reject" }));
+
+    await waitFor(() => {
+      expect(mockedSubmitRouteOptionAction).toHaveBeenCalledWith(
+        "trip-leisure-kyoto-draft",
+        "scenario:trip-leisure-kyoto-draft:1",
+        "reject"
+      );
+      expect(screen.getByText("All measured routes have been rejected.")).toBeInTheDocument();
+    });
+
+    // Tab transition without reload: Map and Day plan agree that no route is active.
+    await selectWorkspaceTab("Map");
+    expect(screen.getByRole("heading", { name: "No active route" })).toBeInTheDocument();
+    const mapPreviewChips = screen.getByLabelText("Map scenario previews");
+    expect(
+      within(mapPreviewChips).getByRole("button", { name: "1. Kyoto base with Uji day trip" })
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(within(mapPreviewChips).queryByRole("button", { pressed: true })).not.toBeInTheDocument();
+    expect(screen.queryByText(/Route sketch for/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("Schematic preview — not a live map")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /Google map/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Day plan is not ready yet" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Trip timeline sequence")).not.toBeInTheDocument();
+
+    // Reload with the persisted rejected-only workspace.
+    firstMount.unmount();
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(soleRejectedWorkspace),
+      trips: Promise.resolve([tripComparisonPayload[0]]),
+    });
+
+    renderWorkspacePage();
+
+    await selectWorkspaceTab("Compare");
+    expect(screen.getByText("All measured routes have been rejected.")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "No active route" })).toBeInTheDocument();
+    expect(
+      screen.getByRole("button", { name: "Reopen Kyoto base with Uji day trip" })
+    ).toBeInTheDocument();
+
+    await selectWorkspaceTab("Map");
+    expect(screen.getByRole("heading", { name: "No active route" })).toBeInTheDocument();
+    const reloadedPreviewChips = screen.getByLabelText("Map scenario previews");
+    expect(
+      within(reloadedPreviewChips).getByRole("button", { name: "1. Kyoto base with Uji day trip" })
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(reloadedPreviewChips).queryByRole("button", { pressed: true })
+    ).not.toBeInTheDocument();
+    expect(screen.queryByText(/Route sketch for/i)).not.toBeInTheDocument();
+    expect(screen.queryByText("Schematic preview — not a live map")).not.toBeInTheDocument();
+    expect(screen.queryByRole("group", { name: /Google map/i })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Day plan is not ready yet" })).toBeInTheDocument();
+    expect(screen.queryByLabelText("Trip timeline sequence")).not.toBeInTheDocument();
+
+    // Reopen the sole rejected route and confirm Map + Day plan restore on the same trip.
+    await selectWorkspaceTab("Compare");
+    fireEvent.click(screen.getByRole("button", { name: "Reopen Kyoto base with Uji day trip" }));
+    await waitFor(() => {
+      expect(mockedSubmitRouteOptionAction).toHaveBeenLastCalledWith(
+        "trip-leisure-kyoto-draft",
+        "scenario:trip-leisure-kyoto-draft:1",
+        "reopen"
+      );
+      expect(screen.getByText("Route returned to the active comparison.")).toBeInTheDocument();
+    });
+
+    await selectWorkspaceTab("Map");
+    expect(
+      screen.getByRole("heading", { level: 2, name: /Kyoto base with Uji day trip/ })
+    ).toBeInTheDocument();
+    const restoredPreviewChips = screen.getByLabelText("Map scenario previews");
+    expect(
+      within(restoredPreviewChips).getByRole("button", { name: "1. Kyoto base with Uji day trip" })
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByRole("heading", { name: "Trip rhythm and day sequence" })).toBeInTheDocument();
+    expect(screen.getByLabelText("Trip timeline sequence")).toHaveTextContent(/Kyoto/i);
+    expect(screen.getByText("Spring Kyoto anniversary draft")).toBeInTheDocument();
+  });
+
+  it("selects the second eligible lead on refresh when the implicitly selected first route becomes rejected", async () => {
+    const initialWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      route_comparison: {
+        ...workspacePayload.runtime_scenario_comparison,
+        lead_scenario_id: "scenario:trip-leisure-kyoto-draft:1",
+        scenarios: workspacePayload.runtime_scenario_comparison.scenarios.map((scenario, index) => ({
+          ...scenario,
+          state: index === 0 ? ("baseline" as const) : ("active" as const),
+        })),
+      },
+      runtime_scenario_comparison: {
+        ...workspacePayload.runtime_scenario_comparison,
+        lead_scenario_id: "scenario:trip-leisure-kyoto-draft:1",
+        scenarios: workspacePayload.runtime_scenario_comparison.scenarios.map((scenario, index) => ({
+          ...scenario,
+          state: index === 0 ? ("baseline" as const) : ("active" as const),
+        })),
+      },
+    };
+    const refreshedComparison = {
+      ...workspacePayload.runtime_scenario_comparison,
+      lead_scenario_id: "scenario:trip-leisure-kyoto-draft:2",
+      scenarios: [
+        {
+          ...workspacePayload.runtime_scenario_comparison.scenarios[0],
+          state: "rejected" as const,
+          status: "rejected",
+          recommended_for_selection: false,
+          delta: null,
+        },
+        {
+          ...workspacePayload.runtime_scenario_comparison.scenarios[1],
+          state: "baseline" as const,
+          status: "recommended",
+          recommended_for_selection: true,
+        },
+      ],
+    };
+    const refreshedWorkspace: WorkspaceData = {
+      ...initialWorkspace,
+      route_comparison: refreshedComparison,
+      runtime_scenario_comparison: refreshedComparison,
+    };
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(initialWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    const view = renderWorkspacePage();
+    await selectWorkspaceTab("Map");
+    expect(
+      screen.getByRole("heading", { name: "Route sketch for Kyoto base with Uji day trip" })
+    ).toBeInTheDocument();
+    expect(screen.getByLabelText("Trip timeline sequence")).toHaveTextContent(/Uji/i);
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(refreshedWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    view.rerender(
+      <TestMemoryRouter>
+        <WorkspacePage />
+      </TestMemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(
+        screen.getByRole("heading", { name: "Route sketch for Kyoto plus Osaka fallback" })
+      ).toBeInTheDocument();
+    });
+    const previewChips = screen.getByLabelText("Map scenario previews");
+    expect(
+      within(previewChips).getByRole("button", { name: "1. Kyoto base with Uji day trip" })
+    ).toHaveAttribute("aria-pressed", "false");
+    expect(
+      within(previewChips).getByRole("button", { name: "2. Kyoto plus Osaka fallback" })
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByLabelText("Trip timeline sequence")).toHaveTextContent(/Osaka/i);
+  });
+
+  it("clears an implicitly selected sole route that becomes rejected on refresh while preserving explicit selection from Compare", async () => {
+    const soleActiveScenario = {
+      ...workspacePayload.runtime_scenario_comparison.scenarios[0],
+      route_option_id: "scenario:trip-leisure-kyoto-draft:1",
+      state: "baseline" as const,
+      status: "recommended",
+      recommended_for_selection: true,
+    };
+    const soleActiveWorkspace: WorkspaceData = {
+      ...workspacePayload,
+      saved_scenarios: [workspacePayload.saved_scenarios[0]],
+      scenario_search: {
+        ...workspacePayload.scenario_search,
+        scenarios: [workspacePayload.scenario_search.scenarios[0]],
+      },
+      route_comparison: {
+        ...workspacePayload.runtime_scenario_comparison,
+        lead_scenario_id: soleActiveScenario.scenario_id,
+        scenarios: [soleActiveScenario],
+      },
+      runtime_scenario_comparison: {
+        ...workspacePayload.runtime_scenario_comparison,
+        lead_scenario_id: soleActiveScenario.scenario_id,
+        scenarios: [soleActiveScenario],
+      },
+    };
+    const makeRejectedWorkspace = (): WorkspaceData => {
+      const rejectedComparison = {
+        ...workspacePayload.runtime_scenario_comparison,
+        summary: "All measured routes have been rejected. Reopen a route to compare it again.",
+        lead_scenario_id: null,
+        scenarios: [
+          {
+            ...soleActiveScenario,
+            state: "rejected" as const,
+            status: "rejected",
+            recommended_for_selection: false,
+            delta: null,
+          },
+        ],
+      };
+      return {
+        ...soleActiveWorkspace,
+        route_comparison: rejectedComparison,
+        runtime_scenario_comparison: rejectedComparison,
+      };
+    };
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(soleActiveWorkspace),
+      trips: Promise.resolve([tripComparisonPayload[0]]),
+    });
+
+    const view = renderWorkspacePage();
+    await selectWorkspaceTab("Map");
+    expect(
+      screen.getByRole("heading", { name: "Route sketch for Kyoto base with Uji day trip" })
+    ).toBeInTheDocument();
+
+    // Refresh where the implicitly selected route became rejected -> Map and Day plan clear.
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(makeRejectedWorkspace()),
+      trips: Promise.resolve([tripComparisonPayload[0]]),
+    });
+    view.rerender(
+      <TestMemoryRouter>
+        <WorkspacePage />
+      </TestMemoryRouter>
+    );
+
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "No active route" })).toBeInTheDocument();
+    });
+    expect(screen.getByRole("heading", { name: "Day plan is not ready yet" })).toBeInTheDocument();
+
+    // Explicit inspection from Compare keeps the rejected route selected across another refresh.
+    await selectWorkspaceTab("Compare");
+    fireEvent.click(
+      screen.getByRole("button", { name: "Compare 1. Kyoto base with Uji day trip" })
+    );
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(makeRejectedWorkspace()),
+      trips: Promise.resolve([tripComparisonPayload[0]]),
+    });
+    view.rerender(
+      <TestMemoryRouter>
+        <WorkspacePage />
+      </TestMemoryRouter>
+    );
+
+    await selectWorkspaceTab("Map");
+    expect(
+      screen.getByRole("heading", { name: "Route sketch for Kyoto base with Uji day trip" })
+    ).toBeInTheDocument();
+    const previewChips = screen.getByLabelText("Map scenario previews");
+    expect(
+      within(previewChips).getByRole("button", { name: "1. Kyoto base with Uji day trip" })
+    ).toHaveAttribute("aria-pressed", "true");
+    expect(
+      screen.queryByRole("heading", { name: "Day plan is not ready yet" })
+    ).not.toBeInTheDocument();
+    expect(screen.getByLabelText("Trip timeline sequence")).toHaveTextContent(/Uji/i);
+  });
+
 });
 
 async function completePortalAnswers() {
