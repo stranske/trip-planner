@@ -2217,8 +2217,8 @@ function WorkspacePageContent({
             rejectedPresentationIdsRef.current
           )
         : refreshedWorkspace;
+      invalidatePendingFeedbackResponses();
       if (installsFreshPanel) {
-        invalidatePendingFeedbackResponses();
         invalidateStaleFeedbackRecovery(true);
         setPlannerError(null);
         setPlannerBusyLabel(null);
