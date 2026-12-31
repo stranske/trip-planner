@@ -1986,13 +1986,7 @@ function WorkspacePageContent({
   const selectedRuntimeScenario =
     routeComparison.scenarios.find(
       (scenario) => scenario.scenario_id === (selectedScenarioId ?? activeScenario.scenario?.scenario_id)
-    ) ??
-    routeComparison.scenarios.find(
-      (scenario) =>
-        !isRejectedComparisonScenario(scenario) &&
-        scenario.scenario_id === routeComparison.lead_scenario_id
-    ) ??
-    null;
+    ) ?? resolveEligibleComparisonScenario(routeComparison);
   const timelineRouteSequence =
     selectedRuntimeScenario?.route_sequence ??
     activeScenario.scenario?.scenario_summary.route_sequence ??
@@ -2053,7 +2047,9 @@ function WorkspacePageContent({
     currentWorkspace.proposal_state?.proposal_state_id ?? "no-proposal",
     Object.keys(workspaceDebugSections).sort().join("|"),
   ].join(":");
-  const activeRouteScenarios = routeComparison.scenarios.filter((scenario) => scenario.state !== "rejected");
+  const activeRouteScenarios = routeComparison.scenarios.filter(
+    (scenario) => !isRejectedComparisonScenario(scenario)
+  );
   const allRoutesRejected = routeComparison.scenarios.length > 0 && activeRouteScenarios.length === 0;
   const routeTradeoffCards = activeRouteScenarios.map((scenario) => {
     const reviewMetrics = buildScenarioReviewMetrics(currentWorkspace, scenario, panelVisibility);

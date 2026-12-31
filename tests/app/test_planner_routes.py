@@ -1911,6 +1911,9 @@ def test_planner_map_tools_return_not_available_when_sole_route_rejected_and_res
     )
     assert created.status_code == 201, created.text
     trip_id = created.json()["trip"]["trip_id"]
+    trips_before_reject = client.get("/api/trips")
+    assert trips_before_reject.status_code == 200, trips_before_reject.text
+    initial_trip_ids = [item["trip_id"] for item in trips_before_reject.json()["trips"]]
     workspace_url = f"/api/workspace/{trip_id}"
     initial = client.get(workspace_url)
     assert initial.status_code == 200, initial.text
@@ -1975,13 +1978,17 @@ def test_planner_map_tools_return_not_available_when_sole_route_rejected_and_res
     assert explicit_tools["read_route_geometry"]["status"] != "not_available"
     assert explicit_tools["read_route_geometry"]["output"]["route_option_id"] == option_id
 
-    # Reopening the sole route restores implicit map tool selection.
+    # Reopening the sole route restores implicit map tool selection without creating another trip.
     reopened = client.post(
         f"{workspace_url}/route-options/{option_id}/action",
         json={"action_type": "reopen"},
     )
     assert reopened.status_code == 200, reopened.text
+    assert reopened.json()["trip_record"]["trip"]["trip_id"] == trip_id
     assert reopened.json()["route_comparison"]["lead_scenario_id"] == option_id
+    trips_after_reopen = client.get("/api/trips")
+    assert trips_after_reopen.status_code == 200, trips_after_reopen.text
+    assert [item["trip_id"] for item in trips_after_reopen.json()["trips"]] == initial_trip_ids
 
     reopened_turn = client.post(
         f"/api/planner/{trip_id}/turns",
