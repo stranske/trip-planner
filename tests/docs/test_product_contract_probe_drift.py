@@ -499,16 +499,28 @@ def test_tp7_broken_without_backend_even_when_browser_passes(
 
 
 @pytest.mark.parametrize(
-    ("has_saved_verdict", "supply_browser_result", "expected_verdict"),
-    [(False, True, "BROKEN"), (True, False, "PARTIAL"), (True, True, "WORKS")],
+    ("has_saved_verdict", "browser_updates", "expected_verdict", "expected_reason"),
+    [
+        (False, {}, "BROKEN", "Backend proposal_state has no saved policy verdict."),
+        (True, None, "PARTIAL", "No browser canary result supplied."),
+        (True, {}, "WORKS", None),
+        pytest.param(
+            True,
+            {"ci_run_id": 1},
+            "PARTIAL",
+            "Browser canary result ci_run_id must be a string.",
+            id="nontext-run-id",
+        ),
+    ],
 )
 def test_tp7_requires_a_saved_backend_verdict(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     browser_receipt_with_pdf_text: dict[str, object],
     has_saved_verdict: bool,
-    supply_browser_result: bool,
+    browser_updates: dict[str, object] | None,
     expected_verdict: str,
+    expected_reason: str | None,
 ) -> None:
     monkeypatch.setattr(
         verifier,
@@ -518,22 +530,25 @@ def test_tp7_requires_a_saved_backend_verdict(
     workspace = {"proposal_state": {"summary": {"has_saved_verdict": has_saved_verdict}}}
     monkeypatch.setattr(verifier, "_observe", Mock(side_effect=[{}, workspace]))
     evidence: dict[str, object] = {}
+    browser_result = None
+    if browser_updates is not None:
+        browser_result = browser_receipt_with_pdf_text | browser_updates
 
     verdict = verifier._probe_packet(
         Mock(),
         evidence,
-        browser_result=browser_receipt_with_pdf_text if supply_browser_result else None,
+        browser_result=browser_result,
         browser_artifact_dir=tmp_path,
         expected_commit="abc",
         expected_ci_run_id="1",
     )
 
     assert verdict == expected_verdict
-    if not has_saved_verdict:
-        assert evidence["tp7_browser_evidence"] == {
-            "accepted": False,
-            "reason": "Backend proposal_state has no saved policy verdict.",
-        }
+    if expected_reason is not None:
+        browser_evidence = cast(dict[str, object], evidence["tp7_browser_evidence"])
+        assert browser_evidence["reason"] == expected_reason
+        if not has_saved_verdict:
+            assert browser_evidence["accepted"] is False
 
 
 def test_offline_contract_report_unchanged_without_browser_result() -> None:

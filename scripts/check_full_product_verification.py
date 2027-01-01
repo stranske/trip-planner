@@ -2335,7 +2335,11 @@ def _assess_tp7_browser_evidence(
         )
         return False, detail
 
-    result_run = str(browser_result.get("ci_run_id") or "").strip()
+    result_run = browser_result.get("ci_run_id")
+    if result_run is not None and not isinstance(result_run, str):
+        detail["reason"] = "Browser canary result ci_run_id must be a string."
+        return False, detail
+    result_run = (result_run or "").strip()
     if expected_ci_run_id and result_run != expected_ci_run_id:
         detail["reason"] = (
             "Browser canary result ci_run_id does not match this workflow run "
