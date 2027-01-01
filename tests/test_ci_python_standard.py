@@ -179,9 +179,16 @@ def test_black_format_matches_pre_commit_gate() -> None:
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
-def test_sync_gate_evidence_helper_format_on_python_314() -> None:
-    """Reproduce the sync failure with Black's Python 3.14 formatting rules."""
-    completed = _check_black("--target-version", "py314", "--diff", GATE_EVIDENCE_HELPER)
+@pytest.mark.parametrize(
+    "target_options",
+    [
+        pytest.param((), id="project-targets"),
+        pytest.param(("--target-version", "py314"), id="python-3.14"),
+    ],
+)
+def test_sync_gate_evidence_helper_format_on_python_314(target_options: tuple[str, ...]) -> None:
+    """Check the sync regression with both project defaults and an explicit Python 3.14 target."""
+    completed = _check_black(*target_options, "--diff", GATE_EVIDENCE_HELPER)
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
