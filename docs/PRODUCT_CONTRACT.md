@@ -15,12 +15,12 @@ with no `--browser-canary-result` argument (commit on `main` when the doc was la
 CI fails when that column drifts via [`tests/docs/test_product_contract_probe_drift.py`](../tests/docs/test_product_contract_probe_drift.py).
 The offline probe uses real application routes with local TPP fixture envelopes.
 
-**Two evidence levels for TP7:** (1) offline backend readiness from [`_probe_packet`](../scripts/check_full_product_verification.py)
-— persisted proposal/evaluation inputs only, which keeps the table at **PARTIAL**; (2) the simulated-TPP
-browser canary (`scripts/run_two_trip_ui_canary.sh` → `frontend/e2e/approval-packet-journey.spec.ts`) that
-records `approval-packet-browser-result.json`, verifies printable PDF text, and may promote TP7 to **WORKS**
-in CI `product-probe` when passed to `--browser-canary-result` for the same `git_commit` / workflow run.
-Print-invocation alone never promotes TP7.
+The offline [`_probe_packet`](../scripts/check_full_product_verification.py#L2741) checks persisted
+proposal and evaluation inputs. A ready backend reports **PARTIAL** on its own.
+The browser canary uses the real frontend and backend with a local HTTP stub for TPP transport.
+It records the print action and checks the rendered Chromium PDF. CI `product-probe` can report **WORKS**
+when the backend is ready and the receipt and PDF verify for the same commit and workflow run.
+If the browser evidence is missing or rejected, a ready backend stays **PARTIAL** and the report records why.
 
 | id | a user can … and sees … | entry point | probe (how to exercise it; vary these determinants) | status (product-probe.json, latest main run) |
 |---|---|---|---|---|

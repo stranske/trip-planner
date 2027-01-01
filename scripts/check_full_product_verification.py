@@ -29,14 +29,14 @@ REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from fastapi.testclient import TestClient
-from httpx import HTTPError
+from fastapi.testclient import TestClient  # noqa: E402
+from httpx import HTTPError  # noqa: E402
 
-from trip_planner.app.main import create_app
-from trip_planner.app.services.planner_runtime_config import (
+from trip_planner.app.main import create_app  # noqa: E402
+from trip_planner.app.services.planner_runtime_config import (  # noqa: E402
     build_planner_runtime_config,
 )
-from trip_planner.persistence.db import (
+from trip_planner.persistence.db import (  # noqa: E402
     ensure_database_ready,
     reset_database_state,
 )
@@ -2246,10 +2246,14 @@ def _git_head_commit() -> str:
 
 
 def _load_browser_canary_result(path: Path) -> tuple[dict[str, Any] | None, str | None]:
-    if not path.is_file():
-        return None, f"Browser canary result file missing: {path}"
     try:
         payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
+        return None, f"Browser canary result file missing: {path}"
+    except UnicodeDecodeError as exc:
+        return None, f"Browser canary result is not valid UTF-8: {exc}"
+    except OSError as exc:
+        return None, f"Could not read browser canary result: {exc}"
     except json.JSONDecodeError as exc:
         return None, f"Browser canary result is not valid JSON: {exc}"
     if not isinstance(payload, dict):
@@ -2304,6 +2308,9 @@ def _assess_tp7_browser_evidence(
 
     detail["evidence_level"] = "browser_canary"
     detail["journey"] = browser_result.get("journey")
+    if browser_result.get("outcome") == "reject" and browser_result.get("reject_reason"):
+        detail["reason"] = browser_result["reject_reason"]
+        return False, detail
     if browser_result.get("schema_version") != BROWSER_CANARY_RESULT_SCHEMA_VERSION:
         detail["reason"] = "Browser canary result schema_version is missing or unsupported."
         return False, detail
@@ -2315,7 +2322,10 @@ def _assess_tp7_browser_evidence(
     if not result_commit:
         detail["reason"] = "Browser canary result omits git_commit."
         return False, detail
-    if expected_commit and result_commit != expected_commit:
+    if not expected_commit:
+        detail["reason"] = "Current git commit could not be resolved."
+        return False, detail
+    if result_commit != expected_commit:
         detail["reason"] = (
             "Browser canary result git_commit is stale for this run "
             f"({result_commit} != {expected_commit})."
@@ -2323,7 +2333,7 @@ def _assess_tp7_browser_evidence(
         return False, detail
 
     result_run = str(browser_result.get("ci_run_id") or "").strip()
-    if expected_ci_run_id and result_run and result_run != expected_ci_run_id:
+    if expected_ci_run_id and result_run != expected_ci_run_id:
         detail["reason"] = (
             "Browser canary result ci_run_id does not match this workflow run "
             f"({result_run} != {expected_ci_run_id})."
@@ -2363,19 +2373,23 @@ def _assess_tp7_browser_evidence(
         )
         return False, detail
 
+    snippets: dict[str, str] = {}
+    for field in ("trip_title", "fare_text", "verdict_text"):
+        value = browser_result.get(field)
+        if not isinstance(value, str) or not value.strip():
+            detail["reason"] = f"Browser canary result requires nonempty {field} text."
+            return False, detail
+        snippets[field] = value.strip()
+
     pdf_name = str(browser_result.get("pdf_filename") or "approval-packet-print.pdf")
     artifact_dir = browser_artifact_dir or Path(".")
     pdf_path = artifact_dir / pdf_name
     pdf_rejection = _verify_approval_packet_pdf(
         pdf_path,
-        trip_title=str(browser_result.get("trip_title") or ""),
-        fare_text=str(browser_result.get("fare_text") or ""),
-        verdict_text=str(browser_result.get("verdict_text") or ""),
-        forbidden_text=(
-            "Print / Export",
-            "Open approval packet from Policy tab",
-            "Submit for approval",
-        ),
+        trip_title=snippets["trip_title"],
+        fare_text=snippets["fare_text"],
+        verdict_text=snippets["verdict_text"],
+        forbidden_text=("Print / Export", "Compare", "Notebook"),
     )
     if pdf_rejection is not None:
         detail["reason"] = pdf_rejection

@@ -27,6 +27,7 @@ const FARE_AMOUNT = "486";
 const LOWEST_FARE = "486";
 const FARE_TEXT = "$486";
 const VERDICT_TEXT = "Passed the travel policy check";
+const WORKSPACE_NAVIGATION_TEXT = ["Compare", "Notebook"];
 
 const JOURNEY_ID = "approval-packet-journey";
 const RESULT_BASENAME = "approval-packet-browser-result.json";
@@ -147,14 +148,11 @@ test("policy (check -> native submit -> approval packet print (real frontend/bac
     contains_fare: pdfText.includes(FARE_TEXT),
     contains_verdict: pdfText.includes(VERDICT_TEXT),
     excludes_print_controls: !pdfText.includes("Print / Export"),
-    excludes_workspace_navigation: !(
-      pdfText.includes("Submit for approval") ||
-      pdfText.includes("Open approval packet from Policy tab")
-    ),
+    excludes_workspace_navigation: WORKSPACE_NAVIGATION_TEXT.every((label) => !pdfText.includes(label)),
   };
   expect(documentAssertions.contains_trip_title).toBe(true);
-  expect(documentAssertions.contains_fare).toBe(true);
-  expect(documentAssertions.contains_verdict).toBe(true);
+  expect(documentAssertions.contains_fare, "PDF must include the fare").toBe(true);
+  expect(documentAssertions.contains_verdict, "PDF must include the policy verdict").toBe(true);
   expect(documentAssertions.excludes_print_controls).toBe(true);
   expect(documentAssertions.excludes_workspace_navigation).toBe(true);
 

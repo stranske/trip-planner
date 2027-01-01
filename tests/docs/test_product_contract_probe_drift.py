@@ -8,6 +8,8 @@ from collections import Counter
 from pathlib import Path
 
 import pytest
+from pypdf import PdfWriter
+from pypdf.generic import DecodedStreamObject, DictionaryObject, NameObject
 
 from scripts import check_full_product_verification as verifier
 
@@ -250,16 +252,28 @@ def _valid_browser_canary_result(*, commit: str, ci_run_id: str = "run-1") -> di
     }
 
 
-def test_tp7_works_when_backend_ready_and_browser_pdf_verified(
+@pytest.fixture
+def browser_receipt_with_pdf_text(
     monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> dict[str, object]:
+    result = _valid_browser_canary_result(commit="abc", ci_run_id="1")
+    (tmp_path / str(result["pdf_filename"])).touch()
+    monkeypatch.setattr(
+        verifier,
+        "_approval_packet_pdf_text",
+        lambda path: "Canary Denver client briefing\n$486\nPassed the travel policy check",
+    )
+    return result
+
+
+def test_tp7_works_when_backend_ready_and_browser_pdf_verified(
+    tmp_path: Path, browser_receipt_with_pdf_text: dict[str, object]
 ) -> None:
-    commit = "abc123"
-    monkeypatch.setattr(verifier, "_verify_approval_packet_pdf", lambda *args, **kwargs: None)
     rows = verifier.run_contract_report(
-        browser_canary_result=_valid_browser_canary_result(commit=commit),
+        browser_canary_result=browser_receipt_with_pdf_text,
         browser_artifact_dir=tmp_path,
-        expected_commit=commit,
-        expected_ci_run_id="run-1",
+        expected_commit="abc",
+        expected_ci_run_id="1",
     )
     tp7 = next(row for row in rows if row["id"] == "TP7")
     assert tp7["verdict"] == "WORKS"
@@ -267,77 +281,167 @@ def test_tp7_works_when_backend_ready_and_browser_pdf_verified(
 
 
 @pytest.mark.parametrize(
-    "browser_result",
+    ("updates", "omitted_field", "commit", "reason"),
     [
-        None,
-        {"outcome": "fail", "schema_version": 1, "journey": verifier.APPROVAL_PACKET_JOURNEY_ID},
-        {"schema_version": 2, "journey": verifier.APPROVAL_PACKET_JOURNEY_ID, "outcome": "pass"},
-        {
-            "schema_version": 1,
-            "journey": verifier.APPROVAL_PACKET_JOURNEY_ID,
-            "outcome": "pass",
-            "git_commit": "stale",
-            "print_invoked": True,
-            "pdf_verified": True,
-            "document_assertions": {
-                "contains_trip_title": True,
-                "contains_fare": True,
-                "contains_verdict": True,
-                "excludes_print_controls": True,
-                "excludes_workspace_navigation": True,
-            },
-        },
-        {
-            "schema_version": 1,
-            "journey": verifier.APPROVAL_PACKET_JOURNEY_ID,
-            "outcome": "pass",
-            "git_commit": "abc123",
-            "ci_run_id": "other-run",
-            "print_invoked": True,
-            "pdf_verified": False,
-        },
-        {
-            "schema_version": 1,
-            "journey": verifier.APPROVAL_PACKET_JOURNEY_ID,
-            "outcome": "pass",
-            "git_commit": "abc123",
-            "print_invoked": True,
-            "pdf_verified": True,
-            "document_assertions": {
-                "contains_trip_title": True,
-                "contains_fare": True,
-                "contains_verdict": True,
-                "excludes_print_controls": True,
-                "excludes_workspace_navigation": True,
-            },
-        },
-    ],
-    ids=[
-        "missing",
-        "failed",
-        "malformed-schema",
-        "stale-commit",
-        "invocation-only",
-        "pdf-unverified",
+        pytest.param(None, None, "abc", "No browser canary result", id="missing"),
+        pytest.param({"outcome": "fail"}, None, "abc", "outcome is 'fail'", id="failed"),
+        pytest.param({"schema_version": 2}, None, "abc", "schema_version", id="malformed"),
+        pytest.param({"git_commit": "stale"}, None, "abc", "git_commit is stale", id="stale"),
+        pytest.param({}, None, "", "Current git commit could not be resolved", id="unknown-head"),
+        pytest.param({"ci_run_id": "2"}, None, "abc", "ci_run_id does not match", id="wrong-run"),
+        pytest.param({}, "ci_run_id", "abc", "ci_run_id does not match", id="missing-run"),
+        pytest.param({"ci_run_id": None}, None, "abc", "ci_run_id does not match", id="null-run"),
+        pytest.param({"ci_run_id": ""}, None, "abc", "ci_run_id does not match", id="empty-run"),
+        pytest.param({"print_invoked": False}, None, "abc", "window.print", id="print-not-invoked"),
+        pytest.param({"pdf_verified": False}, None, "abc", "pdf_verified", id="invocation-only"),
+        pytest.param(
+            {"document_assertions": {"contains_verdict": False}},
+            None,
+            "abc",
+            "document_assertions are incomplete or false",
+            id="false-assertion",
+        ),
+        pytest.param({}, "trip_title", "abc", "nonempty trip_title", id="missing-title"),
+        pytest.param({"fare_text": " "}, None, "abc", "nonempty fare_text", id="empty-fare"),
+        pytest.param(
+            {"verdict_text": 1}, None, "abc", "nonempty verdict_text", id="nontext-verdict"
+        ),
     ],
 )
 def test_tp7_partial_when_browser_evidence_incomplete(
-    monkeypatch: pytest.MonkeyPatch,
-    browser_result: dict[str, object] | None,
+    tmp_path: Path,
+    browser_receipt_with_pdf_text: dict[str, object],
+    updates: dict[str, object] | None,
+    omitted_field: str | None,
+    commit: str,
+    reason: str,
 ) -> None:
-    commit = "abc123"
+    result = None
+    if updates is not None:
+        result = browser_receipt_with_pdf_text
+        if "document_assertions" in updates:
+            assertions = result["document_assertions"]
+            changed_assertions = updates["document_assertions"]
+            assert isinstance(assertions, dict) and isinstance(changed_assertions, dict)
+            assertions.update(changed_assertions)
+        else:
+            result.update(updates)
+        if omitted_field is not None:
+            del result[omitted_field]
     rows = verifier.run_contract_report(
-        browser_canary_result=browser_result,
+        browser_canary_result=result,
+        browser_artifact_dir=tmp_path,
         expected_commit=commit,
-        expected_ci_run_id="run-1",
+        expected_ci_run_id="1",
     )
     tp7 = next(row for row in rows if row["id"] == "TP7")
     assert tp7["verdict"] == "PARTIAL"
-    assert "reason" in tp7["evidence"]["tp7_browser_evidence"]
+    assert reason in tp7["evidence"]["tp7_browser_evidence"]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("receipt_content", "reason"),
+    [
+        pytest.param(None, "result file missing", id="missing"),
+        pytest.param(b"{", "not valid JSON", id="invalid-json"),
+        pytest.param(b"\xff", "not valid UTF-8", id="invalid-utf8"),
+        pytest.param(b"[]", "must be a JSON object", id="invalid-shape"),
+        pytest.param("directory", "Could not read browser canary result", id="unreadable"),
+    ],
+)
+def test_tp7_cli_preserves_browser_result_load_failure(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    receipt_content: bytes | str | None,
+    reason: str,
+) -> None:
+    receipt = tmp_path / "approval-packet-browser-result.json"
+    if receipt_content == "directory":
+        receipt.mkdir()
+    elif isinstance(receipt_content, bytes):
+        receipt.write_bytes(receipt_content)
+    monkeypatch.setattr(verifier, "run_product_journeys", lambda **kwargs: [])
+    report = tmp_path / "report.json"
+    assert (
+        verifier.main(
+            [
+                "--live-tpp",
+                "off",
+                "--contract-report",
+                str(report),
+                "--browser-canary-result",
+                str(receipt),
+            ]
+        )
+        == 0
+    )
+    tp7 = next(row for row in json.loads(report.read_text(encoding="utf-8")) if row["id"] == "TP7")
+    assert tp7["verdict"] == "PARTIAL"
+    assert reason in tp7["evidence"]["tp7_browser_evidence"]["reason"]
+
+
+@pytest.mark.parametrize(
+    ("pdf_text", "reason"),
+    [
+        pytest.param(
+            "Canary Denver client briefing $486 Passed the travel policy check", None, id="valid"
+        ),
+        pytest.param(
+            "Canary Denver client briefing Passed the travel policy check",
+            "missing fare",
+            id="missing-fare",
+        ),
+        pytest.param(
+            "Canary Denver client briefing $486 Passed the travel policy check Print / Export",
+            "Print / Export",
+            id="print-controls",
+        ),
+        pytest.param(
+            "Canary Denver client briefing $486 Passed the travel policy check Compare",
+            "Compare",
+            id="navigation",
+        ),
+        pytest.param(None, "Verified PDF missing", id="missing-file"),
+        pytest.param("", "Could not read approval packet PDF", id="unreadable-file"),
+    ],
+)
+def test_tp7_reads_approval_packet_pdf(
+    tmp_path: Path, pdf_text: str | None, reason: str | None
+) -> None:
+    result = _valid_browser_canary_result(commit="abc", ci_run_id="1")
+    pdf = tmp_path / str(result["pdf_filename"])
+    if pdf_text:
+        writer = PdfWriter()
+        page = writer.add_blank_page(width=612, height=792)
+        font = DictionaryObject(
+            {
+                NameObject("/Type"): NameObject("/Font"),
+                NameObject("/Subtype"): NameObject("/Type1"),
+                NameObject("/BaseFont"): NameObject("/Helvetica"),
+            }
+        )
+        page[NameObject("/Resources")] = DictionaryObject(
+            {NameObject("/Font"): DictionaryObject({NameObject("/F1"): font})}
+        )
+        stream = DecodedStreamObject()
+        stream.set_data(f"BT /F1 12 Tf 72 720 Td ({pdf_text}) Tj ET".encode("ascii"))
+        page.replace_contents(stream.flate_encode())
+        writer.write(pdf)
+    elif pdf_text == "":
+        pdf.write_bytes(b"not a PDF")
+
+    accepted, evidence = verifier._assess_tp7_browser_evidence(
+        result, browser_artifact_dir=tmp_path, expected_commit="abc", expected_ci_run_id="1"
+    )
+    assert accepted is (reason is None)
+    if reason is not None:
+        assert reason in evidence["reason"]
 
 
 def test_tp7_broken_without_backend_even_when_browser_passes(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    browser_receipt_with_pdf_text: dict[str, object],
 ) -> None:
     original_observe = verifier._observe
 
@@ -349,18 +453,20 @@ def test_tp7_broken_without_backend_even_when_browser_passes(
         **kwargs: object,
     ) -> dict[str, object]:
         if method == "GET" and "/api/workspace/" in path and not path.endswith("/proposal"):
-            return {}
+            workspace = original_observe(client, evidence, method, path, **kwargs)  # type: ignore[arg-type]
+            return {key: value for key, value in workspace.items() if key != "proposal_state"}
         return original_observe(client, evidence, method, path, **kwargs)  # type: ignore[arg-type]
 
     monkeypatch.setattr(verifier, "_observe", observe_without_packet)
-    monkeypatch.setattr(verifier, "_verify_approval_packet_pdf", lambda *args, **kwargs: None)
     rows = verifier.run_contract_report(
-        browser_canary_result=_valid_browser_canary_result(commit="abc123"),
+        browser_canary_result=browser_receipt_with_pdf_text,
         browser_artifact_dir=tmp_path,
-        expected_commit="abc123",
+        expected_commit="abc",
+        expected_ci_run_id="1",
     )
     tp7 = next(row for row in rows if row["id"] == "TP7")
     assert tp7["verdict"] == "BROKEN"
+    assert tp7["evidence"]["tp7_browser_evidence"]["reason"] == "Backend proposal_state missing."
 
 
 def test_offline_contract_report_unchanged_without_browser_result() -> None:

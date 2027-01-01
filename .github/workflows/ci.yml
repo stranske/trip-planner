@@ -138,12 +138,10 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          PROBE_ARGS=(--live-tpp off --contract-report product-probe.json)
           BROWSER_RESULT="browser-canary-artifacts/approval-packet-browser-result.json"
-          if [ -f "${BROWSER_RESULT}" ]; then
-            PROBE_ARGS+=(--browser-canary-result "${BROWSER_RESULT}")
-          fi
-          python scripts/check_full_product_verification.py "${PROBE_ARGS[@]}" | tee product-probe.log
+          python scripts/check_full_product_verification.py --live-tpp off \
+            --contract-report product-probe.json --browser-canary-result "${BROWSER_RESULT}" \
+            | tee product-probe.log
           grep -E '^product-probe(:| browser-canary:)' product-probe.log >> "$GITHUB_STEP_SUMMARY" || true
       - name: Upload observed verdicts
         if: always()
