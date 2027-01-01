@@ -15,7 +15,7 @@ with no `--browser-canary-result` argument (commit on `main` when the doc was la
 CI fails when that column drifts via [`tests/docs/test_product_contract_probe_drift.py`](../tests/docs/test_product_contract_probe_drift.py).
 The offline probe uses real application routes with local TPP fixture envelopes.
 
-The offline [`_probe_packet`](../scripts/check_full_product_verification.py#L2741) checks persisted
+The offline [`_probe_packet`](../scripts/check_full_product_verification.py#L2743) checks persisted
 proposal and evaluation inputs. A ready backend reports **PARTIAL** on its own.
 The browser canary uses the real frontend and backend with a local HTTP stub for TPP transport.
 It records the print action and checks the rendered Chromium PDF. CI `product-probe` can report **WORKS**

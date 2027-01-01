@@ -22,6 +22,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unicodedata import normalize
 from unittest.mock import patch
 from urllib import request as urllib_request
 
@@ -2279,14 +2280,15 @@ def _verify_approval_packet_pdf(
     if not pdf_path.is_file():
         return f"Verified PDF missing: {pdf_path}"
     try:
-        text = _approval_packet_pdf_text(pdf_path)
+        # Chromium can encode font ligatures as single characters in the PDF.
+        text = normalize("NFKC", _approval_packet_pdf_text(pdf_path))
     except Exception as exc:  # noqa: BLE001 - surface parse/read failures as rejection reasons.
         return f"Could not read approval packet PDF: {type(exc).__name__}: {exc}"
-    if trip_title not in text:
+    if normalize("NFKC", trip_title) not in text:
         return f"PDF text missing trip title {trip_title!r}."
-    if fare_text not in text:
+    if normalize("NFKC", fare_text) not in text:
         return f"PDF text missing fare snippet {fare_text!r}."
-    if verdict_text not in text:
+    if normalize("NFKC", verdict_text) not in text:
         return f"PDF text missing verdict snippet {verdict_text!r}."
     for fragment in forbidden_text:
         if fragment in text:

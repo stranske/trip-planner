@@ -266,9 +266,18 @@ def browser_receipt_with_pdf_text(
     return result
 
 
+@pytest.mark.parametrize("title", ["Canary Denver client briefing", "Canary Denver client brieﬁng"])
 def test_tp7_works_when_backend_ready_and_browser_pdf_verified(
-    tmp_path: Path, browser_receipt_with_pdf_text: dict[str, object]
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    browser_receipt_with_pdf_text: dict[str, object],
+    title: str,
 ) -> None:
+    monkeypatch.setattr(
+        verifier,
+        "_approval_packet_pdf_text",
+        lambda path: f"{title}\n$486\nPassed the travel policy check",
+    )
     rows = verifier.run_contract_report(
         browser_canary_result=browser_receipt_with_pdf_text,
         browser_artifact_dir=tmp_path,
