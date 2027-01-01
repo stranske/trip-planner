@@ -143,26 +143,39 @@ def test_make_test_matches_reusable_python_ci_pytest() -> None:
     assert recipe == ["python -m pytest"], f"Makefile test target recipe mismatch: {recipe!r}"
 
 
-def test_black_format_matches_pre_commit_gate() -> None:
-    """Keepalive and pre-commit Black gate: line length 100, exclude workflows-lib and node_modules."""
-    completed = subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "black",
-            "--check",
-            "--line-length",
-            "100",
-            "--exclude",
-            r"(\.workflows-lib|node_modules)",
-            ".",
-        ],
-        cwd=ROOT,
+def _run_black_check(root: Path) -> subprocess.CompletedProcess[str]:
+    # Keep Black's default build exclusion and the extensions in pyproject.toml.
+    return subprocess.run(
+        [sys.executable, "-m", "black", "--check", "."],
+        cwd=root,
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def test_black_format_matches_pre_commit_gate() -> None:
+    """Check source formatting using the repository's Black configuration."""
+    completed = _run_black_check(ROOT)
     assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_black_format_ignores_wheel_build_output(tmp_path: Path) -> None:
+    source = tmp_path / "scripts" / "example.py"
+    source.parent.mkdir()
+    source.write_text("value = 1\n", encoding="utf-8")
+    generated = tmp_path / "build" / "lib" / source.relative_to(tmp_path)
+    generated.parent.mkdir(parents=True)
+    unformatted_code = "value=1\n"
+    generated.write_text(unformatted_code, encoding="utf-8")
+
+    completed = _run_black_check(tmp_path)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+    source.write_text(unformatted_code, encoding="utf-8")
+    completed = _run_black_check(tmp_path)
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert f"would reformat {source}" in completed.stderr
 
 
 def test_gate_workflow_exposes_python_315_and_cross_repo_smoke_jobs() -> None:
