@@ -2322,7 +2322,11 @@ def _assess_tp7_browser_evidence(
         detail["reason"] = "Browser canary journey id does not match approval-packet-journey."
         return False, detail
 
-    result_commit = str(browser_result.get("git_commit") or "").strip()
+    result_commit = browser_result.get("git_commit")
+    if result_commit is not None and not isinstance(result_commit, str):
+        detail["reason"] = "Browser canary result git_commit must be a string."
+        return False, detail
+    result_commit = (result_commit or "").strip()
     if not result_commit:
         detail["reason"] = "Browser canary result omits git_commit."
         return False, detail

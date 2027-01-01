@@ -410,6 +410,23 @@ def test_tp7_rejects_noninteger_browser_result_schema_version(
     assert "schema_version" in evidence["reason"]
 
 
+def test_tp7_rejects_numeric_browser_result_git_commit(
+    tmp_path: Path, browser_receipt_with_pdf_text: dict[str, object]
+) -> None:
+    expected_commit = "1234567890123456789012345678901234567890"
+    browser_receipt_with_pdf_text["git_commit"] = int(expected_commit)
+
+    accepted, evidence = verifier._assess_tp7_browser_evidence(
+        browser_receipt_with_pdf_text,
+        browser_artifact_dir=tmp_path,
+        expected_commit=expected_commit,
+        expected_ci_run_id="1",
+    )
+
+    assert not accepted
+    assert evidence["reason"] == "Browser canary result git_commit must be a string."
+
+
 @pytest.mark.parametrize(
     ("field", "partial_text"),
     [
