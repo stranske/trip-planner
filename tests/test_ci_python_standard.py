@@ -151,18 +151,14 @@ def test_make_test_matches_reusable_python_ci_pytest() -> None:
 
 
 @pytest.mark.parametrize(
-    ("target", "target_options"),
+    "black_args",
     [
-        pytest.param(".", (), id="repository"),
-        pytest.param(
-            GATE_EVIDENCE_HELPER,
-            ("--target-version", "py314", "--diff"),
-            id="synced-gate-evidence-helper",
-        ),
+        pytest.param((".",), id="repository"),
+        pytest.param(("--diff", GATE_EVIDENCE_HELPER), id="synced-gate-evidence-helper"),
     ],
 )
-def test_black_format_matches_pre_commit_gate(target: str, target_options: tuple[str, ...]) -> None:
-    """Keepalive and pre-commit Black gate: line length 100, exclude workflows-lib and node_modules."""
+def test_black_format_matches_pre_commit_gate(black_args: tuple[str, ...]) -> None:
+    """Use the project's Black target inference in both the full and focused checks."""
     completed = subprocess.run(
         [
             sys.executable,
@@ -173,8 +169,7 @@ def test_black_format_matches_pre_commit_gate(target: str, target_options: tuple
             "100",
             "--exclude",
             r"(\.workflows-lib|node_modules)",
-            *target_options,
-            target,
+            *black_args,
         ],
         cwd=ROOT,
         capture_output=True,
