@@ -600,7 +600,7 @@ def _traveller_supplied_policy_fields(
         (
             row
             for row in rows
-            if row.component == "transport" and row.transport_category in {"air", "mixed"}
+            if row.component == "transport" and row.transport_category != "ground"
         ),
         None,
     )
@@ -630,9 +630,19 @@ def _traveller_supplied_policy_fields(
             "flight_duration_hours": None,
             "expenses": expenses or None,
         }
+    # A row saved before transport_category existed has none. Its airfare amount is unknown, but
+    # its cabin, flight time and attestation are still the traveller's own. An unattested row
+    # with no flight facts may be ground travel, so it says nothing about fare evidence.
+    describes_flight = (
+        flight.transport_category is not None
+        or flight.cabin_class is not None
+        or flight.flight_hours is not None
+    )
     return {
         "lowest_fare": flight.lowest_amount if comparison_evidence_url(flight) else None,
-        "fare_evidence_attached": bool(flight.evidence_attested),
+        "fare_evidence_attached": (
+            bool(flight.evidence_attested) if flight.evidence_attested or describes_flight else None
+        ),
         "cabin_class": flight.cabin_class,
         "flight_duration_hours": flight.flight_hours,
         "expenses": expenses or None,
