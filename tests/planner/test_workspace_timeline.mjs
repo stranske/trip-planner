@@ -78,17 +78,33 @@ test("destination-only route labels focus Denver and Seattle for the final fallb
   const stops = buildTimelineStops(routeSequence, 8, undefined, labels);
 
   assert.deepEqual(
-    stops.filter((stop) => isTimelineStopFocused(stop, selected)).map(({ label }) => label),
-    ["Denver", "Seattle"],
+    stops
+      .filter((stop) => isTimelineStopFocused(stop, selected))
+      .map(({ stopId, label }) => [stopId, label]),
+    [
+      ["dest-city-denver", "Denver"],
+      ["dest-city-seattle", "Seattle"],
+    ],
   );
 });
 
-test("destination-only route labels keep the departure leg in fallback segment review", () => {
+test("destination-only route labels allow selecting the departure leg in fallback review", () => {
   const segments = routeSegmentFocusesFor(destinationOnlyScenario);
 
   assert.deepEqual(
     segments.map(({ fromLabel, toLabel }) => [fromLabel, toLabel]),
     [["Boston", "Chicago"], ["Chicago", "Denver"], ["Denver", "Seattle"]],
+  );
+
+  const selected = resolveRouteSegmentFocus(destinationOnlyScenario, segments[0].id);
+  assert.equal(selected.fromStopId, "dest-origin-boston");
+  assert.equal(selected.toStopId, "dest-city-chicago");
+
+  const labels = timelineStopLabels(routeSequence, destinationOnlyScenario.route_stops);
+  const stops = buildTimelineStops(routeSequence, 8, undefined, labels);
+  assert.deepEqual(
+    stops.filter((stop) => isTimelineStopFocused(stop, selected)).map(({ stopId }) => stopId),
+    ["dest-city-chicago"],
   );
 });
 
