@@ -27,6 +27,7 @@ import math
 import re
 import sys
 from collections import Counter, defaultdict
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import date, timedelta
 from pathlib import Path, PurePosixPath
@@ -34,6 +35,7 @@ from typing import Any
 
 from jsonschema import Draft202012Validator, FormatChecker
 from referencing import Registry, Resource
+from referencing.jsonschema import DRAFT202012
 
 RUN_SCHEMA_VERSION = "run-contract/v1"
 DEFAULT_ARTIFACT_NAME = "run.json"
@@ -155,6 +157,14 @@ def _validate_iso_calendar_date_field(
     return True
 
 
+def _validate_tracked_variable_dates(report: Report, document: dict[str, Any]) -> None:
+    """Calendar-check the optional tracked-variable/v1 dates that are
+    present."""
+    for field_name in ("as_of", "period_end"):
+        if field_name in document:
+            _validate_iso_calendar_date_field(report, document[field_name], field_name, field_name)
+
+
 def _day_after_one_calendar_year(start: date) -> date:
     try:
         return date(start.year + 1, start.month, start.day)
@@ -255,16 +265,50 @@ def _load_schema(schema_dir: Path, name: str) -> dict[str, Any]:
     return _load_json(schema_dir / name)
 
 
+RFC3339_DATE_TIME_RE = re.compile(
+    r"([0-9]{4}-[0-9]{2}-[0-9]{2})T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]+)?"
+    r"(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])"
+)
+
+
+def _is_rfc3339_date_time(value: object) -> bool:
+    """Apply rfc3339-validator's rule without the package.
+
+    Most consumer repositories run this delivered script without that
+    optional package, so a missing provider must not stop them.
+    """
+    if not isinstance(value, str):
+        return True
+    match = RFC3339_DATE_TIME_RE.fullmatch(value.upper())
+    if match is None:
+        return False
+    try:
+        date.fromisoformat(match.group(1))
+    except ValueError:
+        return False
+    return True
+
+
+# Used only when jsonschema has no provider registered for the format.
+BUILTIN_FORMATS = {"date-time": _is_rfc3339_date_time}
+
+
 def _required_format_checker(*formats: str) -> FormatChecker:
-    """Fail closed when optional JSON Schema format implementations are
-    absent."""
-    missing = [name for name in formats if name not in FormatChecker.checkers]
+    """Check every format, and fail closed on one that nothing implements."""
+    builtin = [
+        name for name in formats if name in BUILTIN_FORMATS and name not in FormatChecker.checkers
+    ]
+    missing = [
+        name for name in formats if name not in FormatChecker.checkers and name not in builtin
+    ]
     if missing:
         raise RuntimeError(
             f"JSON Schema format checker(s) unavailable: {', '.join(missing)}; "
             "install jsonschema rfc3339-validator rfc3986-validator"
         )
-    checker = FormatChecker(formats=formats)
+    checker = FormatChecker(formats=[name for name in formats if name not in builtin])
+    for name in builtin:
+        checker.checks(name)(BUILTIN_FORMATS[name])
     invalid_probes = {"date-time": "not-a-timestamp", "uri": "not a uri"}
     ineffective = [
         name
@@ -279,45 +323,35 @@ def _required_format_checker(*formats: str) -> FormatChecker:
     return checker
 
 
+def _schema_formats(schema: dict[str, Any] | bool) -> Iterator[str]:
+    if isinstance(schema, dict) and "format" in schema:
+        yield schema["format"]
+    for subschema in DRAFT202012.subresources_of(schema):
+        yield from _schema_formats(subschema)
+
+
 def _validator_for_schema(schema_dir: Path, name: str) -> Draft202012Validator:
     schema = _load_schema(schema_dir, name)
-    if name == "identity-map-v1.schema.json":
-        return Draft202012Validator(schema, format_checker=_required_format_checker("date-time"))
-    if name == "mosaic-core-v1.schema.json":
-        # Explicitly request the checker so a missing rfc3339-validator dependency
-        # fails instead of silently accepting malformed checked_at timestamps.
-        # Also check date format for statement as_of fields.
-        return Draft202012Validator(
-            schema, format_checker=_required_format_checker("date-time", "date")
-        )
-    if name == "document-mirror-v1.schema.json":
-        # Explicitly request URI/date-time checks so malformed resolver links and
-        # catalog timestamps cannot pass as conformant.
-        return Draft202012Validator(
-            schema,
-            format_checker=_required_format_checker("date-time", "uri"),
-        )
-    if name not in {
-        "tracked-variable-v1.schema.json",
-        "fact-set-v1.schema.json",
-        "render-store-v1.schema.json",
-    }:
-        return Draft202012Validator(schema)
-    evidence = _load_schema(schema_dir, "evidence-object-v1.schema.json")
-    if name in {"tracked-variable-v1.schema.json", "render-store-v1.schema.json"}:
-        resources = [
-            (schema["$id"], Resource.from_contents(schema)),
-            (evidence["$id"], Resource.from_contents(evidence)),
-        ]
-    else:
-        tracked_variable = _load_schema(schema_dir, "tracked-variable-v1.schema.json")
-        resources = [
-            (schema["$id"], Resource.from_contents(schema)),
-            (tracked_variable["$id"], Resource.from_contents(tracked_variable)),
-            (evidence["$id"], Resource.from_contents(evidence)),
-        ]
-    registry = Registry().with_resources(resources)
-    return Draft202012Validator(schema, registry=registry)
+    dependencies = {
+        "tracked-variable-v1.schema.json": ("evidence-object-v1.schema.json",),
+        "fact-set-v1.schema.json": (
+            "tracked-variable-v1.schema.json",
+            "evidence-object-v1.schema.json",
+        ),
+        "render-store-v1.schema.json": ("evidence-object-v1.schema.json",),
+    }
+    referenced_schemas = [_load_schema(schema_dir, ref) for ref in dependencies.get(name, ())]
+    formats = sorted(
+        {fmt for resource in [schema, *referenced_schemas] for fmt in _schema_formats(resource)}
+    )
+    registry = Registry().with_resources(
+        (resource["$id"], Resource.from_contents(resource)) for resource in referenced_schemas
+    )
+    return Draft202012Validator(
+        schema,
+        registry=registry,
+        format_checker=_required_format_checker(*formats) if formats else None,
+    )
 
 
 def _is_finite_number(value: Any) -> bool:
@@ -405,6 +439,7 @@ def validate_tracked_variables(*, paths: list[Path], schema_dir: Path) -> Report
         ):
             report.fail(err.message, "/".join(str(p) for p in err.absolute_path))
         if isinstance(document, dict):
+            _validate_tracked_variable_dates(report, document)
             _check_document_page(document.get("evidence"), report, "evidence/")
     return report
 
@@ -543,6 +578,11 @@ def validate_fact_sets(
                 if value is None and as_reported_value is not None:
                     report.fail(
                         "as_reported_value must be null or omitted when value is null",
+                        f"{fact_prefix}as_reported_value",
+                    )
+                elif value is not None and as_reported_value is None:
+                    report.fail(
+                        "as_reported_value must be a finite number or omitted when value is present",
                         f"{fact_prefix}as_reported_value",
                     )
 
@@ -1082,6 +1122,7 @@ def _validate_consumer(
             if token == "evidence-object/v1":
                 _check_document_page(document, report)
             elif token == "tracked-variable/v1" and isinstance(document, dict):
+                _validate_tracked_variable_dates(report, document)
                 _check_document_page(document.get("evidence"), report, "evidence/")
             elif token == "fact-set/v1" and isinstance(document, dict):
                 for idx, fact in enumerate(document.get("facts", [])):
@@ -1270,9 +1311,9 @@ def validate_envelope(
     # --- producer / bridge: full run-contract/v1 emission validation ---
 
     # 2. Schema conformance against run-contract/v1.
-    run_schema = _load_schema(schema_dir, "run-contract-v1.schema.json")
+    run_validator = _validator_for_schema(schema_dir, "run-contract-v1.schema.json")
     for err in sorted(
-        Draft202012Validator(run_schema).iter_errors(envelope),
+        run_validator.iter_errors(envelope),
         key=lambda e: list(e.absolute_path),
     ):
         report.fail(err.message, "/".join(str(p) for p in err.absolute_path))
@@ -1305,8 +1346,8 @@ def validate_envelope(
     # 6. Manifest cross-check: every emitted artifact_id is in the manifest
     #    with a sha256, and the manifest itself validates.
     if manifest is not None:
-        manifest_schema = _load_schema(schema_dir, "artifact-manifest-v1.schema.json")
-        for err in Draft202012Validator(manifest_schema).iter_errors(manifest):
+        manifest_validator = _validator_for_schema(schema_dir, "artifact-manifest-v1.schema.json")
+        for err in manifest_validator.iter_errors(manifest):
             report.fail(f"manifest: {err.message}", "/".join(str(p) for p in err.absolute_path))
         artifacts = manifest.get("artifacts", []) if isinstance(manifest, dict) else []
         if not isinstance(artifacts, list):

@@ -761,17 +761,7 @@ def _collect_required_segments(
 
         require_all = group.get("require_all", False)
         state = _combine_states(matched_states, require_all=require_all) if matched_states else None
-        canonical_name: str | None = None
-        if matched_names:
-            seen: set[str] = set()
-            for candidate in matched_names:
-                lowered = candidate.casefold()
-                if lowered in seen:
-                    continue
-                seen.add(lowered)
-                canonical_name = candidate
-                break
-        display_label = label if require_all else canonical_name or label
+        display_label = matched_names[0] if matched_names and not require_all else label
         segments.append(f"{display_label}: {_badge(state)} {_display_state(state)}")
 
     return segments
@@ -869,9 +859,16 @@ def _format_coverage_delta_lines(
 
 
 BLOCKER_HEADING = "## Why this pull request is not merged"
+BLOCKER_API_CALL_BUDGET = 18
 GATE_STATUS_CONTEXT = "Gate / gate"
 _ERROR_LINE_PREFIXES = ("error:", "ERROR:", "FAILED ", "E  ")
-_MAX_ERROR_CHARS = 500
+_LOG_EXCERPT_BOUNDARIES = ("=====", "##[")
+_MAX_FAILING_TEST_CASES = 5
+_MAX_ERROR_CHARS = 1200
+# A parameter label may hold spaces, so a node ID ends at its closing bracket, not at a space.
+_FAILED_PYTEST_LINE = re.compile(r"^FAILED ([^\s\[]+(?:\[.*?\](?= - |\s*$))?)")
+_PATH_IN_ERROR = re.compile(r"(?:[\w.-]+/)*[\w.-]+\.[\w]+")
+_RUNNER_CHECKOUT = re.compile(r"^(?:.*/)?work/([^/]+)/\1/")
 _LOG_TIMESTAMP = re.compile(r"^\ufeff?\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?Z ?")
 _ANSI_ESCAPE = re.compile(r"\x1b\[[0-9;?]*[ -/]*[@-~]")
 _FAILED_STATES = {
@@ -883,6 +880,8 @@ _FAILED_STATES = {
     "action_required",
     "startup_failure",
 }
+# GitHub allows the merge in these states, even when an optional check has failed.
+_MERGEABLE_STATES = {"clean", "has_hooks", "unstable"}
 _WAITING_STATES = {"pending", "queued", "in_progress", "waiting", "requested", "expected"}
 
 
@@ -891,16 +890,138 @@ def _strip_log_timestamp(line: str) -> str:
     return _ANSI_ESCAPE.sub("", without_ts)
 
 
+def _truncate_error_text(text: str, *, limit: int = _MAX_ERROR_CHARS) -> str:
+    clean = text.rstrip()
+    if len(clean) <= limit:
+        return clean
+    return clean[: limit - 1].rstrip() + "…"
+
+
+def _iter_pytest_failures(log_text: str) -> Iterable[tuple[str, str]]:
+    lines = [_strip_log_timestamp(line) for line in log_text.splitlines()]
+    index = 0
+    while index < len(lines):
+        match = _FAILED_PYTEST_LINE.match(lines[index])
+        if not match:
+            index += 1
+            continue
+        test_id = match.group(1)
+        error_lines = [lines[index]]
+        index += 1
+        while index < len(lines):
+            stripped = lines[index].strip()
+            if _FAILED_PYTEST_LINE.match(lines[index]) or stripped.startswith(
+                _LOG_EXCERPT_BOUNDARIES
+            ):
+                break
+            error_lines.append(lines[index])
+            index += 1
+        yield test_id, _truncate_error_text("\n".join(error_lines))
+
+
+def _collect_pytest_failures_from_runs(
+    runs: Sequence[Mapping[str, object]],
+    *,
+    limit: int = _MAX_FAILING_TEST_CASES,
+) -> list[tuple[str, str]]:
+    seen: set[str] = set()
+    failures: list[tuple[str, str]] = []
+    for run in runs:
+        if not isinstance(run, Mapping):
+            continue
+        jobs = run.get("jobs")
+        if not isinstance(jobs, Sequence) or isinstance(jobs, str | bytes):
+            continue
+        for job in jobs:
+            if not isinstance(job, Mapping):
+                continue
+            state = _job_state(job)
+            if state not in _FAILED_STATES:
+                continue
+            log_text = _read_job_log(job)
+            if not log_text:
+                continue
+            for test_id, error in _iter_pytest_failures(log_text):
+                if test_id in seen:
+                    continue
+                seen.add(test_id)
+                failures.append((test_id, error))
+                if len(failures) >= limit:
+                    return failures
+    return failures
+
+
+def _error_path_names_file(token: str, filename: str) -> bool:
+    path = _RUNNER_CHECKOUT.sub("", token)
+    if path == filename:
+        return True
+    # A bare name could be a file in any folder, so it matches only a root-level file.
+    return ("/" in path and filename.endswith(f"/{path}")) or (
+        "/" in filename and path.endswith(f"/{filename}")
+    )
+
+
+def _pr_files_named_in_errors(
+    errors: Iterable[str],
+    pr_files: Sequence[str],
+) -> list[str]:
+    if not pr_files:
+        return []
+    normalized_files = [str(name) for name in pr_files if str(name).strip()]
+    if not normalized_files:
+        return []
+    matches: set[str] = set()
+    for error in errors:
+        if not error:
+            continue
+        for token in _PATH_IN_ERROR.findall(error):
+            for filename in normalized_files:
+                if _error_path_names_file(token, filename):
+                    matches.add(filename)
+    return sorted(matches)
+
+
+def _source_issue_fact_lines(source_issue: Mapping[str, object] | None) -> list[str]:
+    if not isinstance(source_issue, Mapping):
+        return ["- Source issue: not read."]
+    if not source_issue.get("read"):
+        reason = _safe_text(source_issue.get("reason")) or "not read"
+        return [f"- Source issue: {reason}."]
+    number = source_issue.get("number")
+    label = f"#{number}" if number is not None else "linked issue"
+    state = _safe_text(source_issue.get("state")) or "unknown"
+    if state == "closed":
+        closer = source_issue.get("closed_by_pr")
+        if closer:
+            return [f"- Source issue {label} is closed; PR #{closer} closed it."]
+        return [f"- Source issue {label} is closed."]
+    return [f"- Source issue {label} is {state}."]
+
+
+def _failing_tests_fact_lines(failures: Sequence[tuple[str, str]]) -> list[str]:
+    if not failures:
+        return []
+    lines: list[str] = ["- Failing tests:"]
+    for test_id, error in failures:
+        lines.append(f"  - `{test_id}`:")
+        lines.append("    ```text")
+        lines.extend(f"    {line}".replace("```", "'''") for line in error.splitlines())
+        lines.append("    ```")
+    return lines
+
+
 def _first_log_error(log_text: str) -> str | None:
-    """Return the first error line of a masked job log plus the two lines after it."""
+    """Return the first error line and up to two more lines before a log boundary."""
 
     lines = [_strip_log_timestamp(line) for line in log_text.splitlines()]
     for index, line in enumerate(lines):
         if line.startswith(_ERROR_LINE_PREFIXES):
-            excerpt = "\n".join(lines[index : index + 3]).rstrip()
-            if len(excerpt) > _MAX_ERROR_CHARS:
-                excerpt = excerpt[: _MAX_ERROR_CHARS - 1].rstrip() + "…"
-            return excerpt
+            excerpt = [line]
+            for following_line in lines[index + 1 : index + 3]:
+                if following_line.lstrip().startswith(_LOG_EXCERPT_BOUNDARIES):
+                    break
+                excerpt.append(following_line)
+            return _truncate_error_text("\n".join(excerpt))
     return None
 
 
@@ -945,8 +1066,12 @@ def _collect_blocker_section(
     check_runs: Sequence[Mapping[str, object]] | None = None,
     mergeable: Mapping[str, object] | None = None,
     gate_verdict: Mapping[str, object] | None = None,
+    pr_files: Sequence[str] | None = None,
+    source_issue: Mapping[str, object] | None = None,
+    include_waiting: bool = True,
 ) -> list[str]:
     """Build the "Why this pull request is not merged" section, or [] when nothing blocks."""
+    reported_states = _FAILED_STATES | (_WAITING_STATES if include_waiting else set())
 
     failed_entries: list[tuple[str, str | None]] = []
     waiting_jobs: list[str] = []
@@ -967,7 +1092,7 @@ def _collect_blocker_section(
                 log_text = _read_job_log(job)
                 error = _first_log_error(log_text) if log_text else None
                 failed_entries.append((name, error))
-            elif state in _WAITING_STATES:
+            elif state in reported_states:
                 waiting_jobs.append(name)
 
     has_non_summary_failure = any(name.casefold() != "summary" for name, _ in failed_entries)
@@ -1010,7 +1135,7 @@ def _collect_blocker_section(
 
     for status in statuses:
         state = str(status.get("state") or "").lower()
-        if state not in _FAILED_STATES and state not in _WAITING_STATES:
+        if state not in reported_states:
             continue
         badge = "❌" if state in _FAILED_STATES else "⏳"
         context = _safe_text(status.get("context")) or "status"
@@ -1021,7 +1146,7 @@ def _collect_blocker_section(
         if not isinstance(check, Mapping):
             continue
         state = _job_state(check)
-        if state is None or (state not in _FAILED_STATES and state not in _WAITING_STATES):
+        if state is None or state not in reported_states:
             continue
         badge = "❌" if state in _FAILED_STATES else "⏳"
         name = _safe_text(check.get("name")) or "check"
@@ -1033,9 +1158,54 @@ def _collect_blocker_section(
     if conflict:
         lines.append(conflict)
 
-    if not lines:
+    pytest_failures = _collect_pytest_failures_from_runs(runs)
+    if not lines and not pytest_failures:
         return []
+
+    error_texts = [error for _, error in pytest_failures if error]
+    error_texts.extend(error for error, _ in failed_groups.items() if error)
+    named_files = _pr_files_named_in_errors(error_texts, list(pr_files or []))
+    if pr_files is None:
+        lines.append("- Files in this pull request named in the error text: not read.")
+    elif named_files:
+        formatted = ", ".join(f"`{name}`" for name in named_files)
+        lines.append(f"- Files in this pull request named in the error text: {formatted}")
+    elif error_texts:
+        lines.append("- Files in this pull request named in the error text: none named.")
+
+    lines.extend(_failing_tests_fact_lines(pytest_failures))
+    lines.extend(_source_issue_fact_lines(source_issue))
+
     return [BLOCKER_HEADING, *lines]
+
+
+def build_blocker_comment(
+    *,
+    runs: Sequence[Mapping[str, object]],
+    commit_statuses: Sequence[Mapping[str, object]] | None = None,
+    check_runs: Sequence[Mapping[str, object]] | None = None,
+    mergeable: Mapping[str, object] | None = None,
+    gate_verdict: Mapping[str, object] | None = None,
+    pr_files: Sequence[str] | None = None,
+    source_issue: Mapping[str, object] | None = None,
+) -> str:
+    gate_passed = str((gate_verdict or {}).get("state") or "").lower() == "success"
+    merge_state = str((mergeable or {}).get("mergeable_state") or "").lower()
+    if gate_passed and merge_state in _MERGEABLE_STATES:
+        return ""
+    blocker_lines = _collect_blocker_section(
+        runs,
+        commit_statuses=commit_statuses,
+        check_runs=check_runs,
+        mergeable=mergeable,
+        gate_verdict=gate_verdict,
+        pr_files=pr_files,
+        source_issue=source_issue,
+        # This comment is refreshed only when Gate finishes. After a passing Gate, nothing would
+        # remove a line about a check that was still running.
+        include_waiting=not gate_passed,
+    )
+    return "\n".join(blocker_lines)
 
 
 def build_summary_comment(
@@ -1098,6 +1268,8 @@ def build_summary_comment(
         check_runs=check_runs,
         mergeable=mergeable,
         gate_verdict=gate_verdict,
+        pr_files=None,
+        source_issue=None,
     )
     body_parts: MutableSequence[str] = []
     if blocker_lines:
@@ -1140,6 +1312,22 @@ def _load_json_from_env(value: str | None) -> Mapping[str, object] | None:
     return parsed if isinstance(parsed, Mapping) else None
 
 
+def _load_string_list_from_env(value: str | None) -> list[str] | None:
+    if value is None:
+        return None
+    if not value:
+        return []
+    try:
+        parsed = json.loads(value)
+    except json.JSONDecodeError:
+        return None
+    if parsed is None:
+        return None
+    if not isinstance(parsed, list):
+        return None
+    return [str(item) for item in parsed if str(item).strip()]
+
+
 def _load_json_list_from_env(value: str | None) -> list[Mapping[str, object]]:
     if not value:
         return []
@@ -1175,6 +1363,36 @@ def main() -> None:
     required_groups_env = os.environ.get("REQUIRED_JOB_GROUPS_JSON")
     artifacts_root = Path(os.environ.get("GATE_ARTIFACTS_ROOT", "gate_artifacts"))
     triage_block = _collect_triage_block(artifacts_root, head_sha=head_sha)
+    pr_files = _load_string_list_from_env(os.environ.get("PR_FILES_JSON"))
+    source_issue = _load_json_from_env(os.environ.get("SOURCE_ISSUE_JSON"))
+    statuses = _load_json_list_from_env(os.environ.get("COMMIT_STATUSES_JSON"))
+    checks = _load_json_list_from_env(os.environ.get("CHECK_RUNS_JSON"))
+    mergeable = _load_json_from_env(os.environ.get("MERGEABLE_JSON"))
+    gate_verdict = _gate_verdict_from_env()
+
+    blocker_only = (os.environ.get("BLOCKER_ONLY") or "").strip().lower() in {
+        "1",
+        "true",
+        "yes",
+    }
+    if blocker_only:
+        body = build_blocker_comment(
+            runs=runs,
+            commit_statuses=statuses,
+            check_runs=checks,
+            mergeable=mergeable,
+            gate_verdict=gate_verdict,
+            pr_files=pr_files,
+            source_issue=source_issue,
+        )
+        output_path = os.environ.get("GITHUB_OUTPUT")
+        if output_path:
+            handle_path = Path(output_path)
+            with handle_path.open("a", encoding="utf-8") as handle:
+                handle.write(f"body<<EOF\n{body}\nEOF\n")
+        else:
+            print(body)
+        return
 
     body = build_summary_comment(
         runs=runs,
@@ -1184,10 +1402,10 @@ def main() -> None:
         coverage_delta=coverage_delta,
         required_groups_env=required_groups_env,
         triage_block=triage_block,
-        commit_statuses=_load_json_list_from_env(os.environ.get("COMMIT_STATUSES_JSON")),
-        check_runs=_load_json_list_from_env(os.environ.get("CHECK_RUNS_JSON")),
-        mergeable=_load_json_from_env(os.environ.get("MERGEABLE_JSON")),
-        gate_verdict=_gate_verdict_from_env(),
+        commit_statuses=statuses,
+        check_runs=checks,
+        mergeable=mergeable,
+        gate_verdict=gate_verdict,
     )
 
     output_path = os.environ.get("GITHUB_OUTPUT")
