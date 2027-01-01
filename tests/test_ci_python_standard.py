@@ -16,6 +16,11 @@ import yaml
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
 GATE_EVIDENCE_HELPER = "scripts/verifier/gate_deliberate_break_evidence.py"
+DELIBERATE_BREAK_ACCEPTANCE = (
+    "## Acceptance Criteria\n"
+    "- Deliberate-break: test=tests/test_example.py::test_example "
+    "test-file=tests/test_example.py break-file=scripts/example.py\n"
+)
 RUNTIME_KEYS = {
     "python-version",
     "python-versions",
@@ -151,7 +156,7 @@ def test_make_test_matches_reusable_python_ci_pytest() -> None:
         pytest.param(".", (), id="repository"),
         pytest.param(
             GATE_EVIDENCE_HELPER,
-            ("--target-version", "py314"),
+            ("--target-version", "py314", "--diff"),
             id="synced-gate-evidence-helper",
         ),
     ],
@@ -179,17 +184,22 @@ def test_black_format_matches_pre_commit_gate(target: str, target_options: tuple
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
-@pytest.mark.parametrize("prefix", ["", "9" * 641 + "\n"], ids=["markdown", "oversized-integer"])
-def test_gate_evidence_accepts_markdown_when_json_decoding_fails(prefix: str) -> None:
-    acceptance = (
-        "## Acceptance Criteria\n"
-        "- Deliberate-break: test=tests/test_example.py::test_example "
-        "test-file=tests/test_example.py break-file=scripts/example.py\n"
-    )
+@pytest.mark.parametrize(
+    "raw_input",
+    [
+        pytest.param(DELIBERATE_BREAK_ACCEPTANCE, id="markdown"),
+        pytest.param(
+            "9" * 641 + "\n" + DELIBERATE_BREAK_ACCEPTANCE,
+            id="oversized-integer",
+        ),
+        pytest.param(json.dumps([None, DELIBERATE_BREAK_ACCEPTANCE]), id="json-sections"),
+    ],
+)
+def test_gate_evidence_accepts_markdown_and_json(raw_input: str) -> None:
     completed = subprocess.run(
         [sys.executable, "-X", "int_max_str_digits=640", GATE_EVIDENCE_HELPER],
         cwd=ROOT,
-        input=prefix + acceptance,
+        input=raw_input,
         capture_output=True,
         text=True,
         check=False,
