@@ -5673,6 +5673,8 @@ describe("WorkspacePage", () => {
   });
 
   it("asks the traveler to reselect a stale saved route before submitting for approval", async () => {
+    const reselectionPrompt =
+      "Your saved route is no longer available. Reselect a route in Compare, then try again.";
     mockedSubmitTripForApproval.mockResolvedValue(null);
     mockedUseLoaderData.mockReturnValue({
       workspace: Promise.resolve({
@@ -5692,7 +5694,8 @@ describe("WorkspacePage", () => {
     const user = userEvent.setup();
     await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
 
-    expect(await screen.findByText(/Reselect a route in Compare/)).toBeInTheDocument();
+    const policyStatus = within(screen.getByTestId("policy-status-live-region"));
+    expect(await policyStatus.findByText(reselectionPrompt)).toBeInTheDocument();
     expect(mockedSubmitTripForApproval).not.toHaveBeenCalled();
 
     await selectWorkspaceTab("Compare");
@@ -5706,7 +5709,7 @@ describe("WorkspacePage", () => {
         "scenario:trip-leisure-kyoto-draft:2"
       );
     });
-    expect(screen.queryByText(/Reselect a route in Compare/)).not.toBeInTheDocument();
+    expect(screen.queryByText(reselectionPrompt)).not.toBeInTheDocument();
   });
 
   it("syncs the travel policy before submitting when the workspace has none", async () => {

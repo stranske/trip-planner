@@ -59,14 +59,13 @@ export function resolveSubmissionScenarioId(
 
 function selectedScenario(
   workspace: WorkspaceData,
-  scenarioId?: string | null
+  scenarioId: string | null
 ): ScenarioOption | null {
   const comparison = routeComparison(workspace);
-  const resolvedId = resolveSubmissionScenarioId(workspace, scenarioId);
-  if (!resolvedId) {
+  if (!scenarioId) {
     return comparison.scenarios[0] ?? null;
   }
-  return comparison.scenarios.find((scenario) => scenario.scenario_id === resolvedId) ?? null;
+  return comparison.scenarios.find((scenario) => scenario.scenario_id === scenarioId) ?? null;
 }
 
 export function readPolicyContext(workspace: WorkspaceData): PolicyContext | null {
@@ -113,11 +112,12 @@ export function buildProposalSubmissionPayload(
   workspace: WorkspaceData,
   scenarioId?: string | null
 ): ProposalSubmissionPayload {
+  const resolvedId = resolveSubmissionScenarioId(workspace, scenarioId);
+  const scenario = selectedScenario(workspace, resolvedId);
+  const resolvedScenarioId = scenario?.scenario_id ?? resolvedId;
   const trip = workspace.trip_record.trip;
   const tripId = trip.trip_id;
   const proposalId = `proposal:${tripId}`;
-  const scenario = selectedScenario(workspace, scenarioId);
-  const resolvedScenarioId = scenario?.scenario_id ?? resolveSubmissionScenarioId(workspace, scenarioId);
   const policyContext = readPolicyContext(workspace);
   if (policyContext == null) {
     throw new Error("Policy context is not available for this workspace.");
@@ -213,9 +213,9 @@ export function buildProposalEvaluationPayload(
   executionId: string,
   scenarioId?: string | null
 ): ProposalEvaluationPayload {
+  const resolvedScenarioId = resolveSubmissionScenarioId(workspace, scenarioId);
   const tripId = workspace.trip_record.trip.trip_id;
   const proposalId = `proposal:${tripId}`;
-  const resolvedScenarioId = resolveSubmissionScenarioId(workspace, scenarioId);
   const policyContext = readPolicyContext(workspace);
   if (policyContext == null) {
     throw new Error("Policy context is not available for this workspace.");

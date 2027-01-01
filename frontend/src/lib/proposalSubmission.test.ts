@@ -172,6 +172,9 @@ describe("proposal payload route selection", () => {
     (_name, savedId, explicitId, reverse, id, price) => {
       const workspace = businessWorkspaceWithSavedRoutes(reverse);
       workspace.session.current_saved_scenario_id = savedId;
+      if (reverse) {
+        workspace.runtime_scenario_comparison.scenarios.reverse();
+      }
 
       expect(buildProposalSubmissionPayload(workspace, explicitId)).toMatchObject({
         scenario_id: id,
