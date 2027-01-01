@@ -389,6 +389,25 @@ def test_tp7_cli_preserves_browser_result_load_failure(
     assert reason in tp7["evidence"]["tp7_browser_evidence"]["reason"]
 
 
+@pytest.mark.parametrize("schema_version", [True, 1.0], ids=["boolean", "float"])
+def test_tp7_rejects_noninteger_browser_result_schema_version(
+    tmp_path: Path,
+    browser_receipt_with_pdf_text: dict[str, object],
+    schema_version: bool | float,
+) -> None:
+    browser_receipt_with_pdf_text["schema_version"] = schema_version
+
+    accepted, evidence = verifier._assess_tp7_browser_evidence(
+        browser_receipt_with_pdf_text,
+        browser_artifact_dir=tmp_path,
+        expected_commit="abc",
+        expected_ci_run_id="1",
+    )
+
+    assert not accepted
+    assert "schema_version" in evidence["reason"]
+
+
 @pytest.mark.parametrize(
     ("pdf_text", "reason"),
     [

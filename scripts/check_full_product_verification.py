@@ -2313,7 +2313,8 @@ def _assess_tp7_browser_evidence(
     if browser_result.get("outcome") == "reject" and browser_result.get("reject_reason"):
         detail["reason"] = browser_result["reject_reason"]
         return False, detail
-    if browser_result.get("schema_version") != BROWSER_CANARY_RESULT_SCHEMA_VERSION:
+    schema_version = browser_result.get("schema_version")
+    if type(schema_version) is not int or schema_version != BROWSER_CANARY_RESULT_SCHEMA_VERSION:
         detail["reason"] = "Browser canary result schema_version is missing or unsupported."
         return False, detail
     if browser_result.get("journey") != APPROVAL_PACKET_JOURNEY_ID:
