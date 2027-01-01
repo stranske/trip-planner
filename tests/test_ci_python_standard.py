@@ -10,6 +10,7 @@ from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
 
+import pytest
 import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -143,7 +144,17 @@ def test_make_test_matches_reusable_python_ci_pytest() -> None:
     assert recipe == ["python -m pytest"], f"Makefile test target recipe mismatch: {recipe!r}"
 
 
-def test_black_format_matches_pre_commit_gate() -> None:
+@pytest.mark.parametrize(
+    "target",
+    [
+        pytest.param(".", id="repository"),
+        pytest.param(
+            "scripts/verifier/gate_deliberate_break_evidence.py",
+            id="synced-gate-evidence-helper",
+        ),
+    ],
+)
+def test_black_format_matches_pre_commit_gate(target: str) -> None:
     """Keepalive and pre-commit Black gate: line length 100, exclude workflows-lib and node_modules."""
     completed = subprocess.run(
         [
@@ -155,7 +166,7 @@ def test_black_format_matches_pre_commit_gate() -> None:
             "100",
             "--exclude",
             r"(\.workflows-lib|node_modules)",
-            ".",
+            target,
         ],
         cwd=ROOT,
         capture_output=True,
