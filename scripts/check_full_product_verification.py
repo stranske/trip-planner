@@ -26,18 +26,18 @@ from unicodedata import normalize
 from unittest.mock import patch
 from urllib import request as urllib_request
 
+from fastapi.testclient import TestClient
+from httpx import HTTPError
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
-from fastapi.testclient import TestClient
-from httpx import HTTPError
-
-from trip_planner.app.main import create_app
-from trip_planner.app.services.planner_runtime_config import (
+from trip_planner.app.main import create_app  # noqa: E402
+from trip_planner.app.services.planner_runtime_config import (  # noqa: E402
     build_planner_runtime_config,
 )
-from trip_planner.persistence.db import (
+from trip_planner.persistence.db import (  # noqa: E402
     ensure_database_ready,
     reset_database_state,
 )
