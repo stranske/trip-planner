@@ -22,6 +22,8 @@ DELIBERATE_BREAK_ACCEPTANCE = (
     "test-file=tests/test_example.py break-file=scripts/example.py\n"
 )
 ACCEPTANCE_WITHOUT_SPEC = "## Acceptance Criteria\n- The test suite passes.\n"
+GATE_JSON_INTEGER_DIGIT_LIMIT = 640
+OVERSIZED_JSON_INTEGER = "9" * (GATE_JSON_INTEGER_DIGIT_LIMIT + 1)
 RUNTIME_KEYS = {
     "python-version",
     "python-versions",
@@ -186,9 +188,14 @@ def test_black_format_matches_pre_commit_gate(black_args: tuple[str, ...]) -> No
         pytest.param(DELIBERATE_BREAK_ACCEPTANCE, True, id="markdown"),
         pytest.param(json.dumps(DELIBERATE_BREAK_ACCEPTANCE), True, id="json-string"),
         pytest.param(
-            "9" * 641 + "\n" + DELIBERATE_BREAK_ACCEPTANCE,
+            OVERSIZED_JSON_INTEGER + "\n" + DELIBERATE_BREAK_ACCEPTANCE,
             True,
-            id="oversized-integer",
+            id="oversized-integer-before-markdown",
+        ),
+        pytest.param(
+            OVERSIZED_JSON_INTEGER,
+            False,
+            id="oversized-json-integer-without-spec",
         ),
         pytest.param(
             json.dumps([None, ACCEPTANCE_WITHOUT_SPEC, DELIBERATE_BREAK_ACCEPTANCE]),
@@ -205,7 +212,12 @@ def test_gate_evidence_accepts_markdown_and_json(
     raw_input: str, requires_gate_evidence: bool
 ) -> None:
     completed = subprocess.run(
-        [sys.executable, "-X", "int_max_str_digits=640", GATE_EVIDENCE_HELPER],
+        [
+            sys.executable,
+            "-X",
+            f"int_max_str_digits={GATE_JSON_INTEGER_DIGIT_LIMIT}",
+            GATE_EVIDENCE_HELPER,
+        ],
         cwd=ROOT,
         input=raw_input,
         capture_output=True,
