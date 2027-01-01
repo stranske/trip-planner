@@ -7,6 +7,7 @@ import re
 from collections import Counter
 from pathlib import Path
 from typing import cast
+from unittest.mock import Mock
 
 import pytest
 from pypdf import PdfWriter
@@ -495,6 +496,44 @@ def test_tp7_broken_without_backend_even_when_browser_passes(
     tp7 = next(row for row in rows if row["id"] == "TP7")
     assert tp7["verdict"] == "BROKEN"
     assert tp7["evidence"]["tp7_browser_evidence"]["reason"] == "Backend proposal_state missing."
+
+
+@pytest.mark.parametrize(
+    ("has_saved_verdict", "supply_browser_result", "expected_verdict"),
+    [(False, True, "BROKEN"), (True, False, "PARTIAL"), (True, True, "WORKS")],
+)
+def test_tp7_requires_a_saved_backend_verdict(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    browser_receipt_with_pdf_text: dict[str, object],
+    has_saved_verdict: bool,
+    supply_browser_result: bool,
+    expected_verdict: str,
+) -> None:
+    monkeypatch.setattr(
+        verifier,
+        "_submit_probe_proposal",
+        Mock(return_value=("trip-1", {"proposal_state": {"execution_id": "execution-1"}})),
+    )
+    workspace = {"proposal_state": {"summary": {"has_saved_verdict": has_saved_verdict}}}
+    monkeypatch.setattr(verifier, "_observe", Mock(side_effect=[{}, workspace]))
+    evidence: dict[str, object] = {}
+
+    verdict = verifier._probe_packet(
+        Mock(),
+        evidence,
+        browser_result=browser_receipt_with_pdf_text if supply_browser_result else None,
+        browser_artifact_dir=tmp_path,
+        expected_commit="abc",
+        expected_ci_run_id="1",
+    )
+
+    assert verdict == expected_verdict
+    if not has_saved_verdict:
+        assert evidence["tp7_browser_evidence"] == {
+            "accepted": False,
+            "reason": "Backend proposal_state has no saved policy verdict.",
+        }
 
 
 def test_offline_contract_report_unchanged_without_browser_result() -> None:

@@ -2766,14 +2766,20 @@ def _probe_packet(
         },
     )
     workspace = _observe(client, evidence, "GET", f"/api/workspace/{trip_id}")
-    evidence["packet_state"] = workspace.get("proposal_state")
-    if not workspace.get("proposal_state"):
+    packet_state = workspace.get("proposal_state")
+    evidence["packet_state"] = packet_state
+    backend_issue = None
+    if not packet_state:
+        backend_issue = "Backend proposal_state missing."
+    elif (packet_state.get("summary") or {}).get("has_saved_verdict") is not True:
+        backend_issue = "Backend proposal_state has no saved policy verdict."
+    if backend_issue:
         evidence["print_export_observation"] = (
             "Backend packet readiness failed; browser evidence cannot promote TP7."
         )
         evidence["tp7_browser_evidence"] = {
             "accepted": False,
-            "reason": "Backend proposal_state missing.",
+            "reason": backend_issue,
         }
         return "BROKEN"
 
