@@ -46,8 +46,6 @@ const ACCEPTANCE_GATE_SCRIPT = path.resolve(__dirname, '../../scripts/runner_lib
 async function resolveAcceptanceMarkdown(markdown, issueNumber) {
   if (!issueNumber) return markdown;
   const body = markdown || '';
-  const commands = await extractAcceptanceCommands(body);
-  if (commands.length > 0) return markdown;
   const stdout = await new Promise((resolve, reject) => {
     const child = execFile(process.env.PYTHON || 'python3', [
       ACCEPTANCE_GATE_SCRIPT, '--resolve-markdown', '--issue', String(issueNumber),
@@ -281,7 +279,9 @@ function normalizePersistedKeepaliveState(state) {
 function classifyCompletion(output, exitCode, producedWork = false, pushOutcome = '') {
   // GitHub refused a .github/workflows/ file from the App (push_agent_changes.py). Record that
   // instead of no_progress/progressed even when the other changes were pushed (#6138).
-  if (String(pushOutcome || '').trim() === 'workflow_file_refused') return 'workflow_file_refused';
+  const outcome = String(pushOutcome || '').trim();
+  if (outcome === 'workflow_merge_push_refused') return 'workflow_merge_push_refused';
+  if (outcome === 'workflow_file_refused') return 'workflow_file_refused';
   if (producedWork === true) return 'progressed';
   const text = String(output || '');
   // Retry timing alone also occurs on connection and service failures; require
@@ -289,7 +289,7 @@ function classifyCompletion(output, exitCode, producedWork = false, pushOutcome 
   // Muse words it "API error 429 ...: Subscription quota exhausted ... (rate_limit_error)"; until
   // 2026-12-10 none of these matched it, so a spent weekly window read as "failed" and was retried.
   if (Number(exitCode) === 429 ||
-      /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*429|API\s+error\s+429|you['’]ve\s+hit\s+your\s+usage\s+limits?|rate[ -]?limit(?:s|ed)?\s+exceeded|usage\s+limits?\s+exceeded|quota\s+(?:exceeded|exhausted)|insufficient_quota|rate_limit_error)\b/i.test(text)) {
+      /\b(?:HTTP(?:\/\d(?:\.\d)?)?\s*[:=]?\s*429|API\s+error\s+429|you['’]ve\s+hit\s+your\s+(?:usage\s+limits?|(?:session|weekly)\s+limit)|individual\s+quota\s+reached|rate[ -]?limit(?:s|ed)?\s+exceeded|usage\s+limits?\s+exceeded|quota\s+(?:exceeded|exhausted)|insufficient_quota|rate_limit_error)\b/i.test(text)) {
     return 'rate_limited';
   }
   if (exitCode !== undefined && exitCode !== null && exitCode !== '' && Number(exitCode) !== 0) {
@@ -418,6 +418,57 @@ function workflowRefusalBlocksHead(completion, headSha, tasksText) {
     }
   }
   return open.length > 0 && open.every(task => taskNeedsOnlyRefusedFiles(task, refused));
+}
+
+/**
+ * True when the latest completion refused to flatten an unpushed merge and is bound to this head.
+ * Another hosted conflict round would repeat the same doomed push (#6414).
+ */
+function mergePushRefusedBlocksHead(completion, headSha) {
+  if (completion?.completion?.reason !== 'workflow_merge_push_refused') return false;
+  const head = String(headSha || '').trim();
+  const bound = String(completion.completion.refused_head_sha || completion.head_sha || '').trim();
+  return Boolean(head && bound && head === bound);
+}
+
+const WORKFLOW_CONFLICT_PREFIX = '.github/workflows/';
+
+/** True when the PR's base branch changed a workflow file since the PR merge base. */
+async function mainChangedWorkflowFilesSinceMergeBase(github, context, pr) {
+  if (!github?.rest?.repos?.compareCommits || !pr?.head?.sha) return false;
+  let baseBranch = pr.base?.ref || pr.base?.repo?.default_branch
+    || context.payload?.repository?.default_branch;
+  if (!baseBranch) {
+    try {
+      const { data: repo } = await github.rest.repos.get({
+        owner: context.repo.owner,
+        repo: context.repo.repo,
+      });
+      baseBranch = repo.default_branch;
+    } catch {
+      return false;
+    }
+  }
+  try {
+    const { data: span } = await github.rest.repos.compareCommits({
+      owner: context.repo.owner,
+      repo: context.repo.repo,
+      base: pr.head.sha,
+      head: baseBranch,
+    });
+    const mergeBase = span.merge_base_commit?.sha;
+    if (!mergeBase) return false;
+    const { data: onBase } = await github.rest.repos.compareCommits({
+      owner: context.repo.owner,
+      repo: context.repo.repo,
+      base: mergeBase,
+      head: baseBranch,
+    });
+    return (onBase.files || []).some((file) => String(file.filename || '')
+      .startsWith(WORKFLOW_CONFLICT_PREFIX));
+  } catch {
+    return false;
+  }
 }
 
 /** Read the latest terminal record bound to its authoritative runner reservation. */
@@ -1557,10 +1608,12 @@ const ACCEPTANCE_HEADING_PATTERNS = [
   /acceptance\s*criteria/i,
   /definition\s*of\s*done/i,
   /done\s*criteria/i,
+  // A bare `Acceptance` heading (issue_scope_parser alias), anchored so `Acceptance notes` does not match.
+  /^acceptance$/i,
 ];
 
 function isAcceptanceHeading(line) {
-  const stripped = line.replace(/^#{1,6}\s+/, '').replace(/\*\*/g, '').replace(/:?\s*$/, '').trim();
+  const stripped = line.replace(/^\s*#{1,6}\s+/, '').replace(/\*\*|__/g, '').replace(/:?\s*$/, '').trim();
   return ACCEPTANCE_HEADING_PATTERNS.some(pattern => pattern.test(stripped));
 }
 
@@ -2374,8 +2427,6 @@ async function resolveAppendixAcceptanceSections(normalisedSections, determinist
   const issueNumber = extractIssueNumberFromPull(pr);
   if (!issueNumber || !merged?.acceptance) return merged;
   if (!fs.existsSync(ACCEPTANCE_GATE_SCRIPT)) return merged;
-  const acceptanceCommands = await extractAcceptanceCommands(merged.acceptance);
-  if (acceptanceCommands.length > 0) return merged;
   const resolved = await resolveAcceptanceMarkdown(
     `### Acceptance Criteria\n${merged.acceptance}`,
     issueNumber,
@@ -4139,11 +4190,14 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
     // When forceRetry is active (user added agent:retry), reset the counter — the
     // human explicitly judged the agent productive enough to continue.
     const prevRoundsWithoutCompletion = toNumber(state.rounds_without_task_completion, 0);
+    // Surface the persisted streak in the agent prompt. Increment only in
+    // updateKeepaliveLoopSummary after a hosted agent round finishes; do not
+    // pre-increment here (that over-counted the next dispatch after Gate waits).
     const roundsWithoutTaskCompletion = forceRetry
       ? 0
       : tasksCompletedSinceLastRound > 0
         ? 0
-        : prevRoundsWithoutCompletion + (iteration > 0 ? 1 : 0);
+        : prevRoundsWithoutCompletion;
 
     // Track consecutive zero-activity rounds (no files + no tasks completed).
     // Treat the persisted state as the source of truth; updateKeepaliveLoopSummary
@@ -4264,8 +4318,19 @@ async function evaluateKeepaliveLoop({ github: rawGithub, context, core, payload
       reason = 'run-cap-zero';
     // Conflict resolution takes highest priority ONLY for definitive conflicts
     } else if (hasDefinitiveConflict && hasAgentLabel && keepaliveEnabled) {
-      action = 'conflict';
-      reason = `merge-conflict-${conflictResult.primarySource || 'detected'}`;
+      if (mergePushRefusedBlocksHead(completion, pr.head.sha)) {
+        action = 'skip';
+        reason = 'workflow-merge-push-refused';
+      } else if (await mainChangedWorkflowFilesSinceMergeBase(github, context, pr)) {
+        core?.info?.(
+          'The base branch changed workflow files since the merge base; handing conflict resolution to a local agent.',
+        );
+        action = 'skip';
+        reason = 'main-workflow-conflict-handoff';
+      } else {
+        action = 'conflict';
+        reason = `merge-conflict-${conflictResult.primarySource || 'detected'}`;
+      }
     } else if (['rate-limited-no-alternatives', 'rate-limited-delegation-failed',
       'install-failed-no-alternatives', 'install-failed-delegation-failed'].includes(delegationReason)) {
       action = 'wait';
@@ -5031,9 +5096,16 @@ async function updateKeepaliveLoopSummary({ github: rawGithub, context, core, in
       const liveTasksCompletedSinceLastRound =
         liveCompletionDelta > 0 ? liveCompletionDelta : 0;
       const prevRounds = toNumber(previousState?.rounds_without_task_completion, 0);
+      const agentRoundFinished = agentRoundRanForZeroActivity({
+        action,
+        runResult,
+        agentExecutionStarted,
+      });
       const recalculated = liveTasksCompletedSinceLastRound > 0
         ? 0
-        : prevRounds + (toNumber(previousState?.iteration ?? iteration, 0) > 0 ? 1 : 0);
+        : agentRoundFinished
+          ? prevRounds + (toNumber(previousState?.iteration ?? iteration, 0) > 0 ? 1 : 0)
+          : prevRounds;
       if (recalculated !== roundsWithoutTaskCompletion) {
         core?.info?.(
           `[summary] Recalculated rounds_without_task_completion from live counts: ` +
@@ -7301,6 +7373,30 @@ async function analyzeTaskCompletion({ github: rawGithub, context, prNumber, bas
  * @param {object} [params.core] - Optional core for logging
  * @returns {Promise<{updated: boolean, tasksChecked: number, details: string}>}
  */
+// Section labels issue_scope_parser.js accepts (its SECTION_DEFS aliases), bare, as `Label:`, or bold.
+const RECONCILE_SECTION_HEADING_LABELS = new Set([
+  'scope', 'issue scope', 'why', 'background', 'context', 'overview',
+  'tasks', 'task', 'task list', 'implementation', 'implementation notes', 'to do', 'todo', 'to-do',
+  'acceptance criteria', 'acceptance', 'definition of done', 'done criteria',
+]);
+
+// ATX headings keep their level; bold/underline, `Label:`, and bare section labels count as level 2.
+// Any other bold line is a subheading (level 7): it can never end an acceptance section.
+function parseReconcileHeading(line) {
+  const atx = parseHeading(line);
+  if (atx !== null) return atx;
+  const bold = line.match(/^\s*(?:\*\*|__)(.+?)(?:\*\*|__)\s*:?\s*$/);
+  if (bold && bold[1].trim()) {
+    const title = bold[1].trim().replace(/\s*:\s*$/, '');
+    return { level: RECONCILE_SECTION_HEADING_LABELS.has(title.toLowerCase()) ? 2 : 7, title };
+  }
+  const plain = String(line || '').trim().replace(/\s*:\s*$/, '').trim();
+  if (plain && RECONCILE_SECTION_HEADING_LABELS.has(plain.toLowerCase())) {
+    return { level: 2, title: plain };
+  }
+  return null;
+}
+
 async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSha, headSha, llmCompletedTasks, core }) {
   // Wrap github client with rate-limit-aware retry
   let github;
@@ -7336,11 +7432,13 @@ async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSh
     return { updated: false, tasksChecked: 0, details: `Failed to get PR: ${error.message}` };
   }
 
-  const sections = parseScopeTasksAcceptanceSections(pr.body || '');
+  const sections = parseKeepaliveChecklistSections(pr.body || '');
   // Only auto-reconcile TASK checkboxes, never acceptance criteria.
   // Acceptance criteria must be independently verified — auto-checking them
   // was a key failure mode in PR #228 where criteria were marked met without
-  // actual verification.
+  // actual verification. parseKeepaliveChecklistSections also surfaces duplicate
+  // unchecked copies of the same task text outside the canonical Tasks heading
+  // (issue-body echo); parseScopeTasksAcceptanceSections alone left those at 8/12.
   const taskText = sections.tasks || '';
 
   if (!taskText) {
@@ -7402,10 +7500,74 @@ async function autoReconcileTasks({ github: rawGithub, context, prNumber, baseSh
   for (const match of highConfidence) {
     // Escape special regex characters in task text
     const escaped = match.task.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
-    const pattern = new RegExp(`(^|\\n)(\\s*(?:[-*+]|\\d+[.)])\\s*)\\[\\s*\\](\\s*${escaped})`, 'i');
+    // Every copy of the task (#2099 echoes), but only the WHOLE task text and never a line in an
+    // acceptance section or code fence: a prefix match checked `Add x without regressions` for
+    // `Add x` (#2117).
+    const pattern = new RegExp(`^(\\s*(?:[-*+]|\\d+[.)])\\s*)\\[\\s*\\](\\s*${escaped}\\s*)$`, 'i');
+    let codeFence = null;
+    let inHtmlComment = false;
+    let acceptanceLevel = null;
+    let replaced = false;
+    const lines = updatedBody.split('\n');
+    for (let index = 0; index < lines.length; index++) {
+      const line = lines[index].replace(/\r$/, '');
+      if (codeFence === null) {
+        // Fence markers inside an open HTML comment are not fences (issue_scope_parser.js).
+        const fenceMatch = !inHtmlComment && line.match(/^\s*(`{3,}|~{3,})(.*)$/);
+        if (fenceMatch) {
+          if (!(fenceMatch[1][0] === '`' && fenceMatch[2].includes('`'))) {
+            codeFence = { char: fenceMatch[1][0], length: fenceMatch[1].length };
+          }
+          continue;
+        }
+      } else {
+        const closeMatch = line.match(/^\s*(`{3,}|~{3,})\s*$/);
+        if (closeMatch && closeMatch[1][0] === codeFence.char && closeMatch[1].length >= codeFence.length) {
+          codeFence = null;
+        }
+        continue;
+      }
+      // Drop <!-- ... --> spans (which may span lines) so commented headings and checkboxes are inert.
+      let visibleLine = '';
+      let offset = 0;
+      while (offset < line.length) {
+        if (inHtmlComment) {
+          const end = line.indexOf('-->', offset);
+          if (end < 0) break;
+          inHtmlComment = false;
+          offset = end + 3;
+        } else {
+          const start = line.indexOf('<!--', offset);
+          if (start < 0) {
+            visibleLine += line.slice(offset);
+            break;
+          }
+          visibleLine += line.slice(offset, start);
+          inHtmlComment = true;
+          offset = start + 4;
+        }
+      }
+      const heading = parseReconcileHeading(visibleLine);
+      if (heading !== null) {
+        if (isAcceptanceHeading(visibleLine)) {
+          acceptanceLevel = acceptanceLevel === null ? heading.level : Math.min(acceptanceLevel, heading.level);
+        } else if (acceptanceLevel !== null && heading.level <= acceptanceLevel) {
+          acceptanceLevel = null;
+        }
+        continue;
+      }
+      if (acceptanceLevel !== null) continue;
+      const visibleMatch = visibleLine.match(pattern);
+      // Rewrite only when the visible checkbox sits at the same offset in the original line.
+      if (!visibleMatch || !line.startsWith(`${visibleMatch[1]}[`)) continue;
+      const cr = lines[index].endsWith('\r') ? '\r' : '';
+      const prefix = visibleMatch[1];
+      lines[index] = prefix + line.slice(prefix.length).replace(/^\[\s*\]/, '[x]') + cr;
+      replaced = true;
+    }
 
-    if (pattern.test(updatedBody)) {
-      updatedBody = updatedBody.replace(pattern, '$1$2[x]$3');
+    if (replaced) {
+      updatedBody = lines.join('\n');
       checkedCount++;
       if (match.source === 'llm') llmTasksChecked++;
       log(`Auto-checked task: ${match.task.slice(0, 50)}... (${match.reason})`);
@@ -7608,6 +7770,8 @@ module.exports = {
   heldAgentsFromRouteWeights,
   classifyCompletion,
   workflowRefusalBlocksHead,
+  mergePushRefusedBlocksHead,
+  mainChangedWorkflowFilesSinceMergeBase,
   completionProducedWork,
   loadLatestCompletion,
   acceptanceGatePlan,
