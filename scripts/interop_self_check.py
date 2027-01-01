@@ -18,7 +18,7 @@ ROOT = Path(__file__).resolve().parents[1]
 if str(ROOT) not in sys.path:
     sys.path.insert(0, str(ROOT))
 
-from scripts import validate_run_contract as vrc  # noqa: E402
+from scripts import validate_run_contract as vrc
 
 SCHEMA_DIR = ROOT / "docs" / "contracts" / "schemas"
 DICTIONARY_PATH = ROOT / "docs" / "contracts" / "dictionary" / "terms.json"

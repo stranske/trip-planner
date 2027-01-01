@@ -21,7 +21,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 
 def acceptance_cites_deliberate_break_pytest(acceptance: str | list[str]) -> bool:
-    from scripts.check_deliberate_break import parse_deliberate_break_spec  # noqa: E402
+    from scripts.check_deliberate_break import parse_deliberate_break_spec
 
     sections = acceptance if isinstance(acceptance, list) else [acceptance]
     for section in sections:
