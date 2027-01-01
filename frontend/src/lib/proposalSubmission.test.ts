@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { WorkspaceData } from "../api/workspace";
 import {
@@ -156,8 +156,12 @@ describe("proposal payload route selection", () => {
       (_name, build) => {
         const workspace = businessWorkspaceWithSavedRoutes(reverse);
         workspace.session.current_saved_scenario_id = "saved:missing";
+        const tripRecord = workspace.trip_record;
+        const readTripRecord = vi.fn(() => tripRecord);
+        Object.defineProperty(workspace, "trip_record", { get: readTripRecord });
 
         expect(() => build(workspace)).toThrow(new Error(reselectionPrompt));
+        expect(readTripRecord).not.toHaveBeenCalled();
       }
     );
   });
