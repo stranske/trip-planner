@@ -153,20 +153,11 @@ def test_make_test_matches_reusable_python_ci_pytest() -> None:
     assert recipe == ["python -m pytest"], f"Makefile test target recipe mismatch: {recipe!r}"
 
 
-def _check_black(*args: str) -> subprocess.CompletedProcess[str]:
+def _run_black_check(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
+    # Keep Black's default build exclusion and the extensions in pyproject.toml.
     return subprocess.run(
-        [
-            sys.executable,
-            "-m",
-            "black",
-            "--check",
-            "--line-length",
-            "100",
-            "--exclude",
-            r"(\.workflows-lib|node_modules)",
-            *args,
-        ],
-        cwd=ROOT,
+        [sys.executable, "-m", "black", "--check", *(args or (".",))],
+        cwd=root,
         capture_output=True,
         text=True,
         check=False,
@@ -174,9 +165,27 @@ def _check_black(*args: str) -> subprocess.CompletedProcess[str]:
 
 
 def test_black_format_matches_pre_commit_gate() -> None:
-    """Run the repository-wide pre-commit Black check."""
-    completed = _check_black(".")
+    """Check source formatting using the repository's Black configuration."""
+    completed = _run_black_check(ROOT)
     assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_black_format_ignores_wheel_build_output(tmp_path: Path) -> None:
+    source = tmp_path / "scripts" / "example.py"
+    source.parent.mkdir()
+    source.write_text("value = 1\n", encoding="utf-8")
+    generated = tmp_path / "build" / "lib" / source.relative_to(tmp_path)
+    generated.parent.mkdir(parents=True)
+    unformatted_code = "value=1\n"
+    generated.write_text(unformatted_code, encoding="utf-8")
+
+    completed = _run_black_check(tmp_path)
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+    source.write_text(unformatted_code, encoding="utf-8")
+    completed = _run_black_check(tmp_path)
+    assert completed.returncode == 1, completed.stdout + completed.stderr
+    assert f"would reformat {source}" in completed.stderr
 
 
 def test_sync_gate_evidence_helper_format_on_python_314() -> None:
@@ -184,7 +193,7 @@ def test_sync_gate_evidence_helper_format_on_python_314() -> None:
     assert (
         ROOT / GATE_EVIDENCE_HELPER
     ).is_file(), f"Synced helper is missing: {GATE_EVIDENCE_HELPER}"
-    completed = _check_black("--diff", "--target-version", "py314", GATE_EVIDENCE_HELPER)
+    completed = _run_black_check(ROOT, "--diff", "--target-version", "py314", GATE_EVIDENCE_HELPER)
     assert completed.returncode == 0, (
         f"Black's Python 3.14 check failed for {GATE_EVIDENCE_HELPER}\n"
         f"{completed.stdout}{completed.stderr}"

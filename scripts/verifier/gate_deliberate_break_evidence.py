@@ -21,7 +21,7 @@ if str(_REPO_ROOT) not in sys.path:
 
 
 def acceptance_cites_deliberate_break_pytest(acceptance: str | list[str]) -> bool:
-    from scripts.check_deliberate_break import parse_deliberate_break_spec
+    from scripts.check_deliberate_break import parse_deliberate_break_spec  # noqa: E402
 
     sections = acceptance if isinstance(acceptance, list) else [acceptance]
     for section in sections:
@@ -77,7 +77,7 @@ def main() -> None:
     raw = sys.stdin.read()
     try:
         parsed = json.loads(raw)
-    except ValueError:  # Includes JSONDecodeError and failures converting JSON numbers.
+    except ValueError:
         parsed = raw
     if isinstance(parsed, list):
         cited = acceptance_cites_deliberate_break_pytest(parsed)
