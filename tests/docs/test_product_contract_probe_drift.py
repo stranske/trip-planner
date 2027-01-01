@@ -6,6 +6,7 @@ import json
 import re
 from collections import Counter
 from pathlib import Path
+from typing import cast
 
 import pytest
 from pypdf import PdfWriter
@@ -329,10 +330,8 @@ def test_tp7_partial_when_browser_evidence_incomplete(
     if updates is not None:
         result = browser_receipt_with_pdf_text
         if "document_assertions" in updates:
-            assertions = result["document_assertions"]
-            changed_assertions = updates["document_assertions"]
-            assert isinstance(assertions, dict) and isinstance(changed_assertions, dict)
-            assertions.update(changed_assertions)
+            assertions = cast(dict[str, bool], result["document_assertions"])
+            assertions.update(cast(dict[str, bool], updates["document_assertions"]))
         else:
             result.update(updates)
         if omitted_field is not None:
@@ -345,6 +344,7 @@ def test_tp7_partial_when_browser_evidence_incomplete(
     )
     tp7 = next(row for row in rows if row["id"] == "TP7")
     assert tp7["verdict"] == "PARTIAL"
+    assert "reason" in tp7["evidence"]["tp7_browser_evidence"]
     assert reason in tp7["evidence"]["tp7_browser_evidence"]["reason"]
 
 
