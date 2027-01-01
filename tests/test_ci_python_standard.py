@@ -185,17 +185,21 @@ def test_black_format_matches_pre_commit_gate(target: str, target_options: tuple
 
 
 @pytest.mark.parametrize(
-    "raw_input",
+    ("raw_input", "requires_gate_evidence"),
     [
-        pytest.param(DELIBERATE_BREAK_ACCEPTANCE, id="markdown"),
+        pytest.param(DELIBERATE_BREAK_ACCEPTANCE, True, id="markdown"),
         pytest.param(
             "9" * 641 + "\n" + DELIBERATE_BREAK_ACCEPTANCE,
+            True,
             id="oversized-integer",
         ),
-        pytest.param(json.dumps([None, DELIBERATE_BREAK_ACCEPTANCE]), id="json-sections"),
+        pytest.param(json.dumps([None, DELIBERATE_BREAK_ACCEPTANCE]), True, id="json-sections"),
+        pytest.param("## Acceptance Criteria\n- The test suite passes.\n", False, id="no-spec"),
     ],
 )
-def test_gate_evidence_accepts_markdown_and_json(raw_input: str) -> None:
+def test_gate_evidence_accepts_markdown_and_json(
+    raw_input: str, requires_gate_evidence: bool
+) -> None:
     completed = subprocess.run(
         [sys.executable, "-X", "int_max_str_digits=640", GATE_EVIDENCE_HELPER],
         cwd=ROOT,
@@ -205,9 +209,19 @@ def test_gate_evidence_accepts_markdown_and_json(raw_input: str) -> None:
         check=False,
     )
     assert completed.returncode == 0, completed.stderr
-    (binding,) = json.loads(completed.stdout)
-    assert binding["artifact_family"] == "gate-deliberate-break"
-    assert binding["required"] is True
+    expected_bindings = []
+    if requires_gate_evidence:
+        expected_bindings = [
+            {
+                "artifact_family": "gate-deliberate-break",
+                "artifact_name": "gate-deliberate-break",
+                "artifact_filename": "gate-deliberate-break.json",
+                "workflow_path": ".github/workflows/pr-00-gate.yml",
+                "job_id": "test-quality",
+                "required": True,
+            }
+        ]
+    assert json.loads(completed.stdout) == expected_bindings
 
 
 def test_gate_workflow_exposes_python_315_and_cross_repo_smoke_jobs() -> None:
