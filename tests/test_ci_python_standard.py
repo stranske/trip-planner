@@ -21,6 +21,7 @@ DELIBERATE_BREAK_ACCEPTANCE = (
     "- Deliberate-break: test=tests/test_example.py::test_example "
     "test-file=tests/test_example.py break-file=scripts/example.py\n"
 )
+ACCEPTANCE_WITHOUT_SPEC = "## Acceptance Criteria\n- The test suite passes.\n"
 RUNTIME_KEYS = {
     "python-version",
     "python-versions",
@@ -183,13 +184,21 @@ def test_black_format_matches_pre_commit_gate(black_args: tuple[str, ...]) -> No
     ("raw_input", "requires_gate_evidence"),
     [
         pytest.param(DELIBERATE_BREAK_ACCEPTANCE, True, id="markdown"),
+        pytest.param(json.dumps(DELIBERATE_BREAK_ACCEPTANCE), True, id="json-string"),
         pytest.param(
             "9" * 641 + "\n" + DELIBERATE_BREAK_ACCEPTANCE,
             True,
             id="oversized-integer",
         ),
-        pytest.param(json.dumps([None, DELIBERATE_BREAK_ACCEPTANCE]), True, id="json-sections"),
-        pytest.param("## Acceptance Criteria\n- The test suite passes.\n", False, id="no-spec"),
+        pytest.param(
+            json.dumps([None, ACCEPTANCE_WITHOUT_SPEC, DELIBERATE_BREAK_ACCEPTANCE]),
+            True,
+            id="json-sections",
+        ),
+        pytest.param(
+            json.dumps([None, ACCEPTANCE_WITHOUT_SPEC]), False, id="json-sections-no-spec"
+        ),
+        pytest.param(ACCEPTANCE_WITHOUT_SPEC, False, id="markdown-no-spec"),
     ],
 )
 def test_gate_evidence_accepts_markdown_and_json(
