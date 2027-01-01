@@ -16,7 +16,10 @@ from sqlalchemy.orm import Session
 
 from trip_planner.app.services import policy_codes
 from trip_planner.app.services.auth import AuthenticatedUser
-from trip_planner.app.services.planner_in_trip import persist_in_trip_event
+from trip_planner.app.services.planner_in_trip import (
+    InTripEventPostCommitError,
+    persist_in_trip_event,
+)
 from trip_planner.app.services.planner_memory import (
     build_planner_memory_payload,
     ensure_planner_memory_persisted,
@@ -2564,4 +2567,9 @@ def submit_in_trip_event(
 ) -> dict[str, Any]:
     persist_in_trip_event(db_session, user=user, trip_id=trip_id, event=event)
     db_session.commit()
-    return _planner_session_payload(db_session, user=user, trip_id=trip_id)
+    try:
+        return _planner_session_payload(db_session, user=user, trip_id=trip_id)
+    except WorkspacePlannerTripNotFoundError:
+        raise
+    except ValueError as error:
+        raise InTripEventPostCommitError(str(error)) from error

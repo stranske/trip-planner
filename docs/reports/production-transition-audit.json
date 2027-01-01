@@ -137,6 +137,14 @@
       "limit": "Intercepted external TPP responses exercise the consumer payload without claiming remote policy-service acceptance."
     },
     {
+      "file": "tests/app/test_proposal_payload_truth.py",
+      "test": "test_an_unclassified_transport_price_keeps_its_saved_flight_facts",
+      "seam": "lineage-adjacent",
+      "classification": "exercised_offline",
+      "boundary": "Saved transport price without a category -> native proposal submission -> captured TPP plan with the saved cabin, flight time and attestation and no airfare amount.",
+      "limit": "Intercepted external TPP responses exercise the consumer payload without claiming remote policy-service acceptance."
+    },
+    {
       "file": "tests/integrations/test_canonical_state_seam.py",
       "test": "test_canonical_state_seam_persists_planner_turn_and_proposal_lifecycle",
       "seam": "restart",

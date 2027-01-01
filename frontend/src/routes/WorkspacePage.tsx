@@ -1,7 +1,7 @@
 import { startTransition, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
 import { Link, useLoaderData, useLocation, useNavigate } from "react-router-dom";
 
-import { getApiClientErrorStatus } from "../lib/api/errors";
+import { getApiClientErrorStatus, getErrorMessage } from "../lib/api/errors";
 import { readPolicyContext } from "../lib/proposalSubmission";
 
 import { fetchCurrentSession } from "../api/auth";
@@ -26,6 +26,10 @@ import {
   searchTripFlights,
   setNotebookFocus,
   setWorkspaceActiveSavedScenario,
+  submitInTripPlannerEvent,
+  IN_TRIP_CHANGE_SCOPES,
+  IN_TRIP_TRIGGER_KINDS,
+  IN_TRIP_TRIGGER_SEVERITIES,
   submitPlannerTurn,
   submitRouteOptionAction,
   submitTripForApproval,
@@ -40,6 +44,10 @@ import {
   type PlannerMessage,
   type PlannerSessionResponse,
   type PlannerStructuredBlock,
+  type InTripChangeScope,
+  type InTripTriggerEventPayload,
+  type InTripTriggerKind,
+  type InTripTriggerSeverity,
   type PlanningMode,
   type PlanningNotebookFocus,
   type PlanningNotebookItem,
@@ -1600,6 +1608,13 @@ function WorkspacePageContent({
   const [plannerOptionFeedbackBlocked, setPlannerOptionFeedbackBlocked] = useState(false);
   const [planningModeBusy, setPlanningModeBusy] = useState(false);
   const [planningModeError, setPlanningModeError] = useState<string | null>(null);
+  const [inTripSummary, setInTripSummary] = useState("");
+  const [inTripKind, setInTripKind] = useState<InTripTriggerKind>("closure");
+  const [inTripSeverity, setInTripSeverity] = useState<InTripTriggerSeverity>("disruptive");
+  const [inTripScope, setInTripScope] = useState<InTripChangeScope>("day_segment");
+  const [inTripBusy, setInTripBusy] = useState(false);
+  const [inTripError, setInTripError] = useState<string | null>(null);
+  const [inTripNotice, setInTripNotice] = useState<string | null>(null);
   const [showWorkspaceDebugDetails, setShowWorkspaceDebugDetails] = useState(false);
   const [budgetError, setBudgetError] = useState<string | null>(null);
   const [tripPrices, setTripPrices] = useState<TripPricesState | null>(null);
@@ -1657,6 +1672,10 @@ function WorkspacePageContent({
   const isMountedRef = useRef(true);
   const proposalRefreshVersion = useRef(0);
   const portalHandoffAttempt = useRef<{ cancelled: boolean } | null>(null);
+  const inTripRequestRef = useRef<{
+    payload: InTripTriggerEventPayload;
+    rejected: boolean;
+  } | null>(null);
   const plannerConversationTextareaRef = useRef<HTMLTextAreaElement | null>(null);
   const previousWorkspaceRef = useRef(workspace);
   const isCompactLayout = useCompactWorkspaceLayout();
@@ -2115,6 +2134,129 @@ function WorkspacePageContent({
       return;
     }
     await runActiveSavedScenarioSwitch(tripId, savedScenarioId);
+  }
+
+  function clearInTripRequest() {
+    inTripRequestRef.current = null;
+  }
+
+  function inTripRequestForDraft(
+    tripId: string,
+    sessionStateId: string,
+    summary: string
+  ): InTripTriggerEventPayload {
+    const retained =
+      inTripRequestRef.current?.payload.trip_id === tripId ? inTripRequestRef.current : null;
+    // A lost response may hide a saved event, so replay exactly what was sent first.
+    if (retained !== null && !retained.rejected) {
+      return retained.payload;
+    }
+    // After a 400 the traveller may have fixed the workspace, so read it again. Keeping the
+    // event ID means the server still cannot save this draft twice.
+    const payload: InTripTriggerEventPayload = {
+      trigger_event_id: retained?.payload.trigger_event_id ?? `trigger:${crypto.randomUUID()}`,
+      trip_id: tripId,
+      session_state_id: sessionStateId,
+      trigger_kind: inTripKind,
+      severity: inTripSeverity,
+      change_scope: inTripScope,
+      observed_at: retained?.payload.observed_at ?? new Date().toISOString(),
+      summary,
+      affected_saved_scenario_id: currentWorkspace.session.current_saved_scenario_id,
+      affected_checkpoint_id: currentWorkspace.planner_memory.current_checkpoint_id,
+    };
+    inTripRequestRef.current = { payload, rejected: false };
+    return payload;
+  }
+
+  function resetInTripDisruptionForm() {
+    setInTripSummary("");
+    setInTripKind("closure");
+    setInTripSeverity("disruptive");
+    setInTripScope("day_segment");
+  }
+
+  async function handleInTripEventSubmit(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    const summary = inTripSummary.trim();
+    if (summary.length === 0 || summary.length > 600) {
+      setInTripError(
+        summary.length === 0
+          ? "Describe what happened before reporting the disruption."
+          : "Keep the summary to 600 characters or fewer."
+      );
+      return;
+    }
+    const sessionStateId = currentWorkspace.trip_record.artifact_refs.session_state_id;
+    if (sessionStateId === null) {
+      setInTripError("This trip does not have an active planner session yet.");
+      return;
+    }
+    const tripId = trip.trip_id;
+    const payload = inTripRequestForDraft(tripId, sessionStateId, summary);
+    let eventAccepted = false;
+    setInTripBusy(true);
+    setInTripError(null);
+    setInTripNotice(null);
+    try {
+      const nextPlannerSession = await submitInTripPlannerEvent(tripId, payload);
+      eventAccepted = true;
+      const refreshedWorkspace = await fetchWorkspace(tripId);
+      if (
+        !isMountedRef.current ||
+        currentWorkspaceRef.current.trip_record.trip.trip_id !== tripId ||
+        refreshedWorkspace.trip_record.trip.trip_id !== tripId
+      ) {
+        return;
+      }
+      clearInTripRequest();
+      const installsFreshPanel = canInstallPlannerSessionPanel(
+        refreshedWorkspace,
+        nextPlannerSession,
+        rejectedPresentationIdsRef.current
+      );
+      const mergedWorkspace = installsFreshPanel
+        ? mergePlannerSessionState(
+            refreshedWorkspace,
+            nextPlannerSession,
+            rejectedPresentationIdsRef.current
+          )
+        : refreshedWorkspace;
+      invalidatePendingFeedbackResponses();
+      if (installsFreshPanel) {
+        invalidateStaleFeedbackRecovery(true);
+        setPlannerError(null);
+        setPlannerBusyLabel(null);
+        setPlannerConversationBusyLabel(null);
+      }
+      currentWorkspaceRef.current = mergedWorkspace;
+      startTransition(() => {
+        if (installsFreshPanel) {
+          setPlannerSession(nextPlannerSession);
+        }
+        setCurrentWorkspace(mergedWorkspace);
+        setScenarioSelection((current) => reconcileScenarioSelection(current, mergedWorkspace));
+        resetInTripDisruptionForm();
+        setInTripNotice(
+          "Saved a proposed revision under Saved ideas. Choose Use this idea when you are ready to switch."
+        );
+      });
+    } catch (error) {
+      if (
+        !eventAccepted &&
+        getApiClientErrorStatus(error) === 400 &&
+        inTripRequestRef.current?.payload === payload
+      ) {
+        inTripRequestRef.current.rejected = true;
+      }
+      if (isMountedRef.current) {
+        setInTripError(getErrorMessage(error, "The in-trip event could not be applied."));
+      }
+    } finally {
+      if (isMountedRef.current) {
+        setInTripBusy(false);
+      }
+    }
   }
 
   async function handlePlanningModeChange(mode: PlanningMode) {
@@ -3549,6 +3691,108 @@ function WorkspacePageContent({
           </section>
           }
         />
+
+        {currentWorkspace.session.selected_planning_mode === "in-trip" ? (
+          <section
+            className={STATUS_CARD_CLASS}
+            aria-labelledby="in-trip-event-form-title"
+            data-testid="in-trip-event-form"
+          >
+            <p className="status-label">Mid-trip change</p>
+            <h2 id="in-trip-event-form-title">Report what changed</h2>
+            <p className="muted-copy">
+              Describe the disruption. The planner will save a revised route idea without changing
+              your active plan until you choose it.
+            </p>
+            {inTripNotice ? (
+              <p className="planner-inline-success" role="status">
+                {inTripNotice}
+              </p>
+            ) : null}
+            {inTripError ? (
+              <p className="planner-inline-error" role="alert">
+                {inTripError}
+              </p>
+            ) : null}
+            <form className="planner-conversation-form" onSubmit={handleInTripEventSubmit}>
+              <label htmlFor="in-trip-summary">
+                What happened
+                <textarea
+                  id="in-trip-summary"
+                  name="summary"
+                  rows={4}
+                  maxLength={600}
+                  value={inTripSummary}
+                  disabled={inTripBusy}
+                  onChange={(changeEvent) => {
+                    clearInTripRequest();
+                    setInTripSummary(changeEvent.target.value);
+                  }}
+                />
+              </label>
+              <label htmlFor="in-trip-kind">
+                Kind of change
+                <select
+                  id="in-trip-kind"
+                  name="trigger_kind"
+                  value={inTripKind}
+                  disabled={inTripBusy}
+                  onChange={(changeEvent) => {
+                    clearInTripRequest();
+                    setInTripKind(changeEvent.target.value as InTripTriggerKind);
+                  }}
+                >
+                  {IN_TRIP_TRIGGER_KINDS.map((kind) => (
+                    <option key={kind} value={kind}>
+                      {formatTravelerToken(kind, kind)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label htmlFor="in-trip-severity">
+                Severity
+                <select
+                  id="in-trip-severity"
+                  name="severity"
+                  value={inTripSeverity}
+                  disabled={inTripBusy}
+                  onChange={(changeEvent) => {
+                    clearInTripRequest();
+                    setInTripSeverity(changeEvent.target.value as InTripTriggerSeverity);
+                  }}
+                >
+                  {IN_TRIP_TRIGGER_SEVERITIES.map((severity) => (
+                    <option key={severity} value={severity}>
+                      {formatTravelerToken(severity, severity)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <label htmlFor="in-trip-scope">
+                Scope
+                <select
+                  id="in-trip-scope"
+                  name="change_scope"
+                  value={inTripScope}
+                  disabled={inTripBusy}
+                  onChange={(changeEvent) => {
+                    clearInTripRequest();
+                    setInTripScope(changeEvent.target.value as InTripChangeScope);
+                  }}
+                >
+                  {IN_TRIP_CHANGE_SCOPES.map((scope) => (
+                    <option key={scope} value={scope}>
+                      {formatTravelerToken(scope, scope)}
+                    </option>
+                  ))}
+                </select>
+              </label>
+              <button type="submit" disabled={inTripBusy} data-testid="in-trip-event-submit">
+                {inTripBusy ? "Reporting…" : "Report disruption"}
+              </button>
+            </form>
+          </section>
+        ) : null}
 
         <details className="workspace-plan-disclosure">
           <summary>Planning details</summary>

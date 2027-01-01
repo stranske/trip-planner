@@ -1,6 +1,7 @@
 """The typed planner entry point keeps one canonical decision, scenario, and turn."""
 
 import json
+import re
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 from pathlib import Path
@@ -15,6 +16,8 @@ from tests.restart_harness import (
 from trip_planner.app.routes import workspace as workspace_routes
 from trip_planner.app.services import planner, planner_in_trip, policy
 from trip_planner.integrations.tpp import TPPResponseEnvelope
+from trip_planner.persistence.db import get_session_factory
+from trip_planner.persistence.models.scenario import PersistedSavedScenario
 
 
 def _checked(response):
@@ -197,7 +200,13 @@ def test_typed_closure_rolls_back_after_flush_and_checks_decision_id_limit(tmp_p
 
             with monkeypatch.context() as fail:
                 fail.setattr(planner_in_trip, "_record_planner_action", fail_action)
-                assert writer.post(event_path, json=event.to_dict()).status_code == 400
+                failed = writer.post(event_path, json=event.to_dict())
+            assert failed.status_code == 400
+            assert "simulate failure" not in failed.text
+            assert re.fullmatch(
+                r"The in-trip event could not be applied\. Reference ID: [0-9a-f]{32}\.",
+                failed.json()["detail"],
+            )
             assert reached_action
             after = _checked(writer.get(workspace_path))
             assert after["saved_scenarios"] == before["saved_scenarios"]
@@ -206,3 +215,70 @@ def test_typed_closure_rolls_back_after_flush_and_checks_decision_id_limit(tmp_p
             assert _checked(writer.get(planner_path))["messages"] == planner_before["messages"]
             _checked(writer.post(event_path, json=event.to_dict()))
             _revision_and_turn(writer, trip_id, event.trigger_event_id)
+
+
+def test_in_trip_event_without_scenario_search_returns_traveller_safe_reason(tmp_path, monkeypatch):
+    with sequential_restart_clients(
+        tmp_path / "in-trip-missing-search.sqlite",
+        monkeypatch,
+        email="in-trip-missing-search@example.test",
+    ) as (clients, _):
+        with clients() as writer:
+            trip_id = _business_trip(writer)
+            workspace_path = f"/api/workspace/{trip_id}"
+            event_path = f"/api/planner/{trip_id}/in-trip-events"
+            before = _checked(writer.get(workspace_path))
+            session = before["session"]
+            scenario_id = session["current_saved_scenario_id"]
+            assert scenario_id is not None
+            with get_session_factory()() as db:
+                saved = db.get(PersistedSavedScenario, scenario_id)
+                assert saved is not None
+                versions = [dict(version) for version in saved.versions]
+                for index, version in enumerate(versions):
+                    if version["version_id"] != saved.current_version_id:
+                        continue
+                    snapshot_refs = dict(version.get("snapshot_refs") or {})
+                    snapshot_refs.pop("scenario_search_id", None)
+                    versions[index] = {**version, "snapshot_refs": snapshot_refs}
+                    break
+                saved.versions = versions
+                db.commit()
+            event = replace(
+                _load_event("closure_driven_replan.json"),
+                trip_id=trip_id,
+                session_state_id=session["session_state_id"],
+                affected_saved_scenario_id=scenario_id,
+                affected_checkpoint_id=session["current_checkpoint_id"],
+            )
+            response = writer.post(event_path, json=event.to_dict())
+            assert response.status_code == 400
+            assert (
+                "The saved scenario must reference a scenario search." in response.json()["detail"]
+            )
+
+
+def test_in_trip_event_with_stale_session_state_id_returns_traveller_safe_reason(
+    tmp_path, monkeypatch
+):
+    with sequential_restart_clients(
+        tmp_path / "in-trip-stale-session.sqlite",
+        monkeypatch,
+        email="in-trip-stale-session@example.test",
+    ) as (clients, _):
+        with clients() as writer:
+            trip_id = _business_trip(writer)
+            workspace_path = f"/api/workspace/{trip_id}"
+            event_path = f"/api/planner/{trip_id}/in-trip-events"
+            before = _checked(writer.get(workspace_path))
+            session = before["session"]
+            event = replace(
+                _load_event("closure_driven_replan.json"),
+                trip_id=trip_id,
+                session_state_id="session-state:stale",
+                affected_saved_scenario_id=session["current_saved_scenario_id"],
+                affected_checkpoint_id=session["current_checkpoint_id"],
+            )
+            response = writer.post(event_path, json=event.to_dict())
+            assert response.status_code == 400
+            assert "The planner session is out of date." in response.json()["detail"]

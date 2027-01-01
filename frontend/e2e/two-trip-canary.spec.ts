@@ -2,7 +2,8 @@
  * Required browser canary for the first-use journey.
  *
  * Covered: account signup, trip creation, workspace navigation, workspace title,
- * scenario comparison, and returning to the persisted trip list.
+ * scenario comparison, returning to the persisted trip list, and an in-trip
+ * disruption whose saved revision survives a reload.
  * Not covered: live travel-provider calls, paid map rendering, planner-LLM output,
  * policy approval, or production deployment/authentication configuration.
  */
@@ -57,7 +58,7 @@ async function createTripThroughApp(page: Page, input: TripInput): Promise<strin
   });
 }
 
-test("signup, trip creation, and workspace navigation work in the real app", async ({ page }, testInfo: TestInfo) => {
+async function signUpThroughApp(page: Page): Promise<void> {
   await test.step("signup through the real interface", async () => {
     const uniqueEmail = `two-trip-canary-${Date.now()}@example.com`;
     await page.goto("/signup");
@@ -67,6 +68,10 @@ test("signup, trip creation, and workspace navigation work in the real app", asy
     await page.getByRole("button", { name: "Create account", exact: true }).click();
     await expect(page).toHaveURL(/\/trips$/);
   });
+}
+
+test("signup, trip creation, and workspace navigation work in the real app", async ({ page }, testInfo: TestInfo) => {
+  await signUpThroughApp(page);
 
   const businessUrl = await createTripThroughApp(page, {
     title: "Canary Washington DC client visit",
@@ -121,4 +126,66 @@ test("signup, trip creation, and workspace navigation work in the real app", asy
     body: Buffer.from(JSON.stringify({ businessUrl, leisureUrl }, null, 2)),
     contentType: "application/json",
   });
+});
+
+type SavedRevision = { saved_scenario_id: string; versions: { label: string; title: string }[] };
+
+async function readInTripRevisions(page: Page, action: () => Promise<unknown>): Promise<SavedRevision[]> {
+  const [response] = await Promise.all([
+    page.waitForResponse(
+      (candidate) =>
+        candidate.request().method() === "GET" &&
+        /^\/api\/workspace\/trip-[^/]+$/.test(new URL(candidate.url()).pathname),
+    ),
+    action(),
+  ]);
+  expect(response.ok()).toBe(true);
+  const workspace = (await response.json()) as { saved_scenarios: SavedRevision[] };
+  return workspace.saved_scenarios.filter((saved) => saved.versions[0].label === "in_trip_revision");
+}
+
+test("in-trip disruption saves a revision that survives a reload", async ({ page }) => {
+  await signUpThroughApp(page);
+  await createTripThroughApp(page, {
+    title: "Canary Kyoto disruption",
+    summary: "A Kyoto week interrupted by a museum closure.",
+    mode: "leisure",
+    origin: "Chicago",
+    regions: "Kyoto",
+    startDate: isoDate(90),
+    endDate: isoDate(96),
+    durationDays: "7",
+    travelerKind: "solo",
+    travelerCount: "1",
+    travelerNotes: "Moderate budget and cultural sites.",
+  });
+  await page.getByRole("tab", { name: "Plan", exact: true }).click();
+  await page.getByRole("radiogroup", { name: "Planning mode" }).getByText("In-trip", { exact: true }).click();
+  await expect(page.getByRole("radio", { name: /In-trip/ })).toBeChecked();
+
+  const form = page.getByTestId("in-trip-event-form");
+  await form.getByLabel("What happened").fill("The museum is closed today.");
+  await form.locator("#in-trip-kind").selectOption("closure");
+  await form.locator("#in-trip-severity").selectOption("disruptive");
+  const saved = await readInTripRevisions(page, () => form.getByTestId("in-trip-event-submit").click());
+  expect(saved).toHaveLength(1);
+
+  const savedIdea = page
+    .locator("section")
+    .filter({ has: page.getByText("Saved ideas", { exact: true }) })
+    .last()
+    .getByRole("heading", { name: saved[0].versions[0].title, exact: true });
+  const showSavedIdea = async () => {
+    if (!(await savedIdea.isVisible())) {
+      await page.getByText("Planning details", { exact: true }).click();
+    }
+    await expect(savedIdea).toBeVisible();
+  };
+  await expect(form.getByText(/Saved a proposed revision/)).toBeVisible();
+  await showSavedIdea();
+
+  const reloaded = await readInTripRevisions(page, () => page.reload());
+  expect(reloaded).toEqual(saved);
+  await expect(page.getByTestId("in-trip-event-form")).toBeVisible();
+  await showSavedIdea();
 });

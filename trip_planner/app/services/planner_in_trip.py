@@ -31,6 +31,14 @@ class InTripEventConflictError(ValueError):
     """An event ID was reused with a different payload."""
 
 
+class InTripEventRejectedError(ValueError):
+    """An expected rejection whose fixed message is safe to show the traveller."""
+
+
+class InTripEventPostCommitError(Exception):
+    """The event was saved but the planner session response could not be built."""
+
+
 def _save_revision(
     db: Session,
     *,
@@ -84,7 +92,9 @@ def persist_in_trip_event(
 ) -> None:
     """Write the activity, session change, scenario and planner turn atomically."""
     if event.trip_id != trip_id or len(event.summary) > 600:
-        raise ValueError("The event must match the trip and fit the activity summary.")
+        raise InTripEventRejectedError(
+            "The event must match the trip and fit the activity summary."
+        )
 
     _lock_workspace_trip(db, trip_id=trip_id, user_id=user.user_id)
 
@@ -100,14 +110,18 @@ def persist_in_trip_event(
     trip = _get_owned_trip_record(db, user=user, trip_id=trip_id)
     record = _get_or_create_workspace_session_record(db, record=trip)
     session = PlanningSessionState.from_dict(_serialize_session_record(record))
+    if event.session_state_id != session.session_state_id:
+        raise InTripEventRejectedError(
+            "The planner session is out of date. Refresh the page and try again."
+        )
     scenario_id = session.current_saved_scenario_id
     if event.affected_saved_scenario_id not in {None, scenario_id}:
-        raise ValueError("The event must refer to the current saved scenario.")
+        raise InTripEventRejectedError("The event must refer to the current saved scenario.")
     if event.affected_checkpoint_id not in {None, session.current_checkpoint_id}:
-        raise ValueError("The event must refer to the current checkpoint.")
+        raise InTripEventRejectedError("The event must refer to the current checkpoint.")
     saved = db.get(PersistedSavedScenario, scenario_id) if scenario_id else None
     if saved is None or saved.trip_id != trip_id:
-        raise ValueError("Save a scenario before processing an in-trip event.")
+        raise InTripEventRejectedError("Save a scenario before processing an in-trip event.")
     base = ScenarioVersion.from_dict(
         next(
             version
@@ -117,7 +131,7 @@ def persist_in_trip_event(
     )
     search_id = base.snapshot_refs.scenario_search_id
     if search_id is None:
-        raise ValueError("The saved scenario must reference a scenario search.")
+        raise InTripEventRejectedError("The saved scenario must reference a scenario search.")
     occurred_at = _isoformat(datetime.now(UTC))
     context = InTripAdjustmentContext(
         session_state=session,
@@ -146,7 +160,7 @@ def persist_in_trip_event(
     )
     # PostgreSQL enforces the same length for both activity and action links.
     if decision_id is not None and len(decision_id) > 96:
-        raise ValueError("The derived in-trip decision ID exceeds 96 characters.")
+        raise InTripEventRejectedError("The derived in-trip decision ID exceeds 96 characters.")
     activity = result.activity_event
     db.add(
         PersistedActivityLogEvent(

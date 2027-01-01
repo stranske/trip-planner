@@ -167,7 +167,7 @@ def test_weekly_review_carry_true_airfare_and_independent_quote_evidence_into_tp
             "lowest_evidence_url": comparison_url,
             "cabin_class": "business",
             "flight_hours": 8.5,
-            "evidence_attested": category in {"air", "mixed"},
+            "evidence_attested": True,
         },
     )
     assert saved.status_code == 200, saved.text
@@ -191,7 +191,8 @@ def test_weekly_review_carry_true_airfare_and_independent_quote_evidence_into_tp
     )
     assert plan["estimated_cost"] == 620.0
     assert plan["lowest_fare"] == expected_lowest
-    has_flight = category in {"air", "mixed"}
+    # An unclassified row withholds its airfare amount, not the flight facts saved beside it.
+    has_flight = category != "ground"
     assert plan["fare_evidence_attached"] is (True if has_flight else None)
     assert plan["cabin_class"] == ("business" if has_flight else None)
     assert plan["flight_duration_hours"] == (8.5 if has_flight else None)
@@ -208,6 +209,49 @@ def test_weekly_review_carry_true_airfare_and_independent_quote_evidence_into_tp
         assert comparable["vendor"] != "Selected booking"
         assert f"Comparison fare link: {comparison_url}" in comparable["notes"]
         assert all(selected_url not in note for note in comparable["notes"])
+
+
+@pytest.mark.parametrize(
+    ("saved_facts", "expected"),
+    [
+        (
+            {"cabin_class": "business", "flight_hours": 8.5, "evidence_attested": True},
+            ("business", 8.5, True),
+        ),
+        ({"evidence_attested": True}, (None, None, True)),
+        ({"cabin_class": "economy"}, ("economy", None, False)),
+        ({"flight_hours": 8.5}, (None, 8.5, False)),
+        ({}, (None, None, None)),
+    ],
+    ids=["all-facts", "attested-only", "cabin-only", "hours-only", "no-flight-facts"],
+)
+def test_an_unclassified_transport_price_keeps_its_saved_flight_facts(
+    client: TestClient, saved_facts: dict[str, Any], expected: tuple[Any, ...]
+) -> None:
+    """Rows saved before transport_category existed have no category after the migration.
+
+    Nobody said how much of the amount is airfare, so that stays unsent. The cabin, flight
+    time and attestation are the traveller's own entries and do not depend on the split.
+    """
+
+    trip_id = _business_trip(client)
+    _seed_policy(client, trip_id)
+    saved = client.put(
+        f"/api/workspace/{trip_id}/prices",
+        json={"component": "transport", "amount": 620.0, "lowest_amount": 600.0, **saved_facts},
+    )
+    assert saved.status_code == 200, saved.text
+
+    assert _submit(client, trip_id).status_code == 200
+    plan = _SENT[-1]
+    assert (
+        plan["cabin_class"],
+        plan["flight_duration_hours"],
+        plan["fare_evidence_attached"],
+    ) == expected
+    assert plan["selected_fare"] is None
+    assert plan["lowest_fare"] is None
+    assert plan["expected_costs"] == {"other": 620.0}
 
 
 def test_an_unpriced_trip_is_refused_rather_than_sent_as_zero(client: TestClient) -> None:

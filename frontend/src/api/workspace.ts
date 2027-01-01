@@ -931,6 +931,66 @@ export async function submitPlannerTurn(
   });
 }
 
+export const IN_TRIP_TRIGGER_KINDS = [
+  "closure",
+  "delay",
+  "fatigue_shift",
+  "budget_drift",
+  "preference_change",
+  "weather",
+] as const;
+
+export const IN_TRIP_TRIGGER_SEVERITIES = [
+  "informational",
+  "advisory",
+  "disruptive",
+  "critical",
+] as const;
+
+export const IN_TRIP_CHANGE_SCOPES = [
+  "local_stop",
+  "day_segment",
+  "full_day",
+  "trip_wide",
+] as const;
+
+export type InTripTriggerKind = (typeof IN_TRIP_TRIGGER_KINDS)[number];
+export type InTripTriggerSeverity = (typeof IN_TRIP_TRIGGER_SEVERITIES)[number];
+export type InTripChangeScope = (typeof IN_TRIP_CHANGE_SCOPES)[number];
+
+export type InTripTriggerEventPayload = {
+  trigger_event_id: string;
+  trip_id: string;
+  session_state_id: string;
+  trigger_kind: InTripTriggerKind;
+  severity: InTripTriggerSeverity;
+  change_scope: InTripChangeScope;
+  observed_at: string;
+  summary: string;
+  actor?: string;
+  source?: string;
+  trigger_codes?: string[];
+  affected_option_ids?: string[];
+  affected_checkpoint_id?: string | null;
+  affected_saved_scenario_id?: string | null;
+  metadata?: Record<string, string>;
+};
+
+export async function submitInTripPlannerEvent(
+  tripId: string,
+  event: InTripTriggerEventPayload
+): Promise<PlannerSessionResponse> {
+  return fetchJson<PlannerSessionResponse>({
+    path: `/api/planner/${tripId}/in-trip-events`,
+    method: "POST",
+    credentials: "include",
+    headers: {
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify(event),
+  });
+}
+
 export type ProposalReoptimizationPlan = {
   source_version?: {
     version_id: string;
