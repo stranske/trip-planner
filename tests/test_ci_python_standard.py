@@ -153,7 +153,7 @@ def test_black_format_matches_pre_commit_gate() -> None:
             "--check",
             "--line-length",
             "100",
-            "--exclude",
+            "--extend-exclude",
             r"(\.workflows-lib|node_modules)",
             ".",
         ],
