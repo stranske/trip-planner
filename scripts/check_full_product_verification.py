@@ -2381,13 +2381,20 @@ def _assess_tp7_browser_evidence(
         )
         return False, detail
 
-    snippets: dict[str, str] = {}
-    for field in ("trip_title", "fare_text", "verdict_text"):
+    # Match the fixture in frontend/e2e/approval-packet-journey.spec.ts.
+    expected_snippets = {
+        "trip_title": "Canary Denver client briefing",
+        "fare_text": "$486",
+        "verdict_text": "Passed the travel policy check",
+    }
+    for field, expected_text in expected_snippets.items():
         value = browser_result.get(field)
         if not isinstance(value, str) or not value.strip():
             detail["reason"] = f"Browser canary result requires nonempty {field} text."
             return False, detail
-        snippets[field] = value.strip()
+        if normalize("NFKC", value.strip()) != expected_text:
+            detail["reason"] = f"Browser canary result has unexpected {field} text."
+            return False, detail
 
     if browser_result.get("pdf_filename") != APPROVAL_PACKET_PDF_NAME:
         detail["reason"] = (
@@ -2399,9 +2406,9 @@ def _assess_tp7_browser_evidence(
     pdf_path = artifact_dir / APPROVAL_PACKET_PDF_NAME
     pdf_rejection = _verify_approval_packet_pdf(
         pdf_path,
-        trip_title=snippets["trip_title"],
-        fare_text=snippets["fare_text"],
-        verdict_text=snippets["verdict_text"],
+        trip_title=expected_snippets["trip_title"],
+        fare_text=expected_snippets["fare_text"],
+        verdict_text=expected_snippets["verdict_text"],
         forbidden_text=("Print / Export", "Compare", "Notebook"),
     )
     if pdf_rejection is not None:

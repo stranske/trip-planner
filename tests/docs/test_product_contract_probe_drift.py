@@ -411,6 +411,33 @@ def test_tp7_rejects_noninteger_browser_result_schema_version(
 
 
 @pytest.mark.parametrize(
+    ("field", "partial_text"),
+    [
+        ("trip_title", "Denver"),
+        ("fare_text", "486"),
+        ("verdict_text", "travel policy"),
+    ],
+)
+def test_tp7_rejects_receipts_with_partial_canary_text(
+    tmp_path: Path,
+    browser_receipt_with_pdf_text: dict[str, object],
+    field: str,
+    partial_text: str,
+) -> None:
+    browser_receipt_with_pdf_text[field] = partial_text
+
+    accepted, evidence = verifier._assess_tp7_browser_evidence(
+        browser_receipt_with_pdf_text,
+        browser_artifact_dir=tmp_path,
+        expected_commit="abc",
+        expected_ci_run_id="1",
+    )
+
+    assert not accepted
+    assert f"unexpected {field}" in evidence["reason"]
+
+
+@pytest.mark.parametrize(
     ("pdf_text", "reason"),
     [
         pytest.param(
