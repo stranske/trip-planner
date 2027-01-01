@@ -5672,6 +5672,43 @@ describe("WorkspacePage", () => {
     expect(screen.queryByText(/Policy check completed:|Submitted for approval:/)).toBeNull();
   });
 
+  it("asks the traveler to reselect a stale saved route before submitting for approval", async () => {
+    mockedSubmitTripForApproval.mockResolvedValue(null);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+        session: {
+          ...workspacePayload.session,
+          current_saved_scenario_id: "saved-scenario:missing",
+        },
+        proposal_state: null,
+      }),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+    await selectWorkspaceTab("Policy");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
+
+    expect(await screen.findByText(/Reselect a route in Compare/)).toBeInTheDocument();
+    expect(mockedSubmitTripForApproval).not.toHaveBeenCalled();
+
+    await selectWorkspaceTab("Compare");
+    await user.click(screen.getByRole("button", { name: /^Compare 2\./ }));
+    await selectWorkspaceTab("Policy");
+    await user.click(screen.getByRole("button", { name: "Submit for approval" }));
+
+    await waitFor(() => {
+      expect(mockedSubmitTripForApproval).toHaveBeenCalledWith(
+        expect.anything(),
+        "scenario:trip-leisure-kyoto-draft:2"
+      );
+    });
+    expect(screen.queryByText(/Reselect a route in Compare/)).not.toBeInTheDocument();
+  });
+
   it("syncs the travel policy before submitting when the workspace has none", async () => {
     // Issue #1731: policy_state was absent for every trip, so buildProposalSubmissionPayload
     // threw "Policy context is not available for this workspace" and the button appeared

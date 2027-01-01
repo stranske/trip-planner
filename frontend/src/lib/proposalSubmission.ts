@@ -34,16 +34,23 @@ export function resolveSubmissionScenarioId(
     return scenarioId;
   }
 
-  const savedScenario =
-    workspace.saved_scenarios.find(
-      (record) => record.saved_scenario_id === workspace.session.current_saved_scenario_id
-    ) ?? workspace.saved_scenarios[0];
-  const activeVersion = savedScenario?.versions.find(
-    (version) => version.version_id === savedScenario.current_version_id
-  );
-  const itineraryScenarioId = activeVersion?.snapshot_refs.itinerary_scenario_id;
-  if (itineraryScenarioId) {
-    return itineraryScenarioId;
+  const savedScenarioId = workspace.session.current_saved_scenario_id;
+  if (savedScenarioId) {
+    const savedScenario = workspace.saved_scenarios.find(
+      (record) => record.saved_scenario_id === savedScenarioId
+    );
+    if (savedScenario == null) {
+      throw new Error(
+        "Your saved route is no longer available. Reselect a route in Compare, then try again."
+      );
+    }
+    const activeVersion = savedScenario.versions.find(
+      (version) => version.version_id === savedScenario.current_version_id
+    );
+    const itineraryScenarioId = activeVersion?.snapshot_refs.itinerary_scenario_id;
+    if (itineraryScenarioId) {
+      return itineraryScenarioId;
+    }
   }
 
   const comparison = routeComparison(workspace);

@@ -2,7 +2,7 @@ import { startTransition, useEffect, useMemo, useRef, useState, type FormEvent, 
 import { Link, useLoaderData, useLocation, useNavigate } from "react-router-dom";
 
 import { getApiClientErrorStatus, getErrorMessage } from "../lib/api/errors";
-import { readPolicyContext } from "../lib/proposalSubmission";
+import { readPolicyContext, resolveSubmissionScenarioId } from "../lib/proposalSubmission";
 
 import { fetchCurrentSession } from "../api/auth";
 import type { TripRecord } from "../api/trips";
@@ -3091,6 +3091,10 @@ function WorkspacePageContent({
     const refreshVersion = ++proposalRefreshVersion.current;
     try {
       let submissionWorkspace = currentWorkspace;
+      // The map can display a fallback route. Only a traveler selection can override a stale saved ID.
+      if (!scenarioSelection.isExplicit) {
+        resolveSubmissionScenarioId(submissionWorkspace);
+      }
       const hadExpiredPolicy = isPolicyStateExpired(submissionWorkspace.policy_state);
       if (readPolicyContext(submissionWorkspace) == null || hadExpiredPolicy) {
         // The step nothing ever performed. Without it buildProposalSubmissionPayload

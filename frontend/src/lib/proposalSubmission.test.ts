@@ -108,6 +108,85 @@ function businessWorkspaceWithAmount(
   } as unknown as WorkspaceData;
 }
 
+function businessWorkspaceWithSavedRoutes(reverseSavedOrder: boolean): WorkspaceData {
+  const workspace = businessWorkspaceWithAmount(100);
+  const comparison = workspace.runtime_scenario_comparison;
+  const leadRoute = comparison.scenarios[0]!;
+  const alternateRoute = {
+    ...leadRoute,
+    scenario_id: "scenario:tokyo:2",
+    title: "Alternate Tokyo route",
+    rank: 2,
+    metrics: {
+      ...leadRoute.metrics,
+      estimated_total: { currency: "USD", typical_amount: 200 },
+    },
+  };
+  comparison.scenarios.push(alternateRoute);
+  const savedRoutes = reverseSavedOrder ? [alternateRoute, leadRoute] : [leadRoute, alternateRoute];
+  workspace.saved_scenarios = savedRoutes.map((route) => ({
+    saved_scenario_id: `saved:${route.rank}`,
+    current_version_id: `version:${route.rank}`,
+    versions: [
+      {
+        version_id: `version:${route.rank}`,
+        title: route.title,
+        label: route.title,
+        summary: route.summary,
+        snapshot_refs: { itinerary_scenario_id: route.scenario_id },
+      },
+    ],
+  }));
+  return workspace;
+}
+
+describe("proposal payload route selection", () => {
+  const reselectionPrompt =
+    "Your saved route is no longer available. Reselect a route in Compare, then try again.";
+
+  describe.each([false, true])("with saved record order reversed: %s", (reverse) => {
+    it.each([
+      ["submission", buildProposalSubmissionPayload],
+      [
+        "evaluation",
+        (workspace: WorkspaceData) => buildProposalEvaluationPayload(workspace, "exec:test"),
+      ],
+    ] satisfies [string, (workspace: WorkspaceData) => unknown][])(
+      "rejects stale saved selection before building %s payload",
+      (_name, build) => {
+        const workspace = businessWorkspaceWithSavedRoutes(reverse);
+        workspace.session.current_saved_scenario_id = "saved:missing";
+
+        expect(() => build(workspace)).toThrow(new Error(reselectionPrompt));
+      }
+    );
+  });
+
+  it.each([
+    ["explicit route", "saved:missing", "scenario:tokyo:2", false, "scenario:tokyo:2", 200],
+    ["valid saved selection", "saved:2", undefined, false, "scenario:tokyo:2", 200],
+    ["no saved selection", null, undefined, true, "scenario:tokyo:1", 100],
+    ["empty saved selection", "", undefined, true, "scenario:tokyo:1", 100],
+  ] satisfies [string, string | null, string | undefined, boolean, string, number][])(
+    "selects the expected route and price with %s",
+    (_name, savedId, explicitId, reverse, id, price) => {
+      const workspace = businessWorkspaceWithSavedRoutes(reverse);
+      workspace.session.current_saved_scenario_id = savedId;
+
+      expect(buildProposalSubmissionPayload(workspace, explicitId)).toMatchObject({
+        scenario_id: id,
+        proposal: {
+          selected_options: [
+            { option_id: id, estimated_cost: { currency: "USD", typical_amount: price } },
+          ],
+          cost_summary: { currency: "USD", total_estimated_cost: price },
+        },
+      });
+      expect(buildProposalEvaluationPayload(workspace, "exec:test", explicitId).scenario_id).toBe(id);
+    }
+  );
+});
+
 describe("buildProposalSubmissionPayload", () => {
   it("submits and fetches evaluation with public policy context and no debug sections", () => {
     const workspace = businessWorkspaceWithAmount(1250);
