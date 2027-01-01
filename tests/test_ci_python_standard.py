@@ -181,6 +181,9 @@ def test_black_format_matches_pre_commit_gate() -> None:
 
 def test_sync_gate_evidence_helper_format_on_python_314() -> None:
     """Check the synced helper against the consumer's Python 3.14 syntax target."""
+    assert (
+        ROOT / GATE_EVIDENCE_HELPER
+    ).is_file(), f"Synced helper is missing: {GATE_EVIDENCE_HELPER}"
     completed = _check_black("--diff", "--target-version", "py314", GATE_EVIDENCE_HELPER)
     assert completed.returncode == 0, (
         f"Black's Python 3.14 check failed for {GATE_EVIDENCE_HELPER}\n"
@@ -193,6 +196,19 @@ def test_sync_gate_evidence_helper_format_on_python_314() -> None:
     [
         pytest.param(DELIBERATE_BREAK_ACCEPTANCE, True, id="markdown"),
         pytest.param(json.dumps(DELIBERATE_BREAK_ACCEPTANCE), True, id="json-string"),
+        pytest.param(
+            "## Acceptance Criteria\n"
+            "- Named test: `tests/test_example.py::test_example` passes with the fix.\n"
+            "- Deliberate-break: revert `scripts/example.py` and verify the test fails.\n",
+            True,
+            id="markdown-named-test",
+        ),
+        pytest.param(
+            "## Acceptance Criteria\n"
+            "- Deliberate-break: test=tests/test_example.py::test_example\n",
+            True,
+            id="malformed-marker-still-requires-evidence",
+        ),
         pytest.param(
             OVERSIZED_JSON_INTEGER + "\n" + DELIBERATE_BREAK_ACCEPTANCE,
             True,
