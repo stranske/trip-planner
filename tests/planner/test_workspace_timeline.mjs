@@ -3,7 +3,10 @@ import test from "node:test";
 
 import {
   buildTimelineStops,
+  isTimelineStopFocused,
   namedRouteOrigin,
+  resolveRouteSegmentFocus,
+  routeSegmentFocusesFor,
   timelineStopLabels,
 } from "../../frontend/src/routes/workspace/timeline.ts";
 
@@ -47,6 +50,39 @@ test("aligned route stops preserve the departure name when the ID loses the orig
 test("destination-only route_stops do not replace the explicit origin departure name", () => {
   const destOnlyStops = ["Chicago", "Denver", "Seattle"];
   assert.equal(namedRouteOrigin(destOnlyStops, routeSequence, markers), "Boston");
+});
+
+const destinationOnlyScenario = {
+  scenario_id: "destination-only",
+  route_sequence: routeSequence,
+  route_stops: routeStops.slice(1),
+  feasible: true,
+  metrics: { travel_minutes: 795 },
+};
+
+test("destination-only route labels focus Denver and Seattle for the final fallback leg", () => {
+  const segments = routeSegmentFocusesFor(destinationOnlyScenario);
+  const lastLeg = segments.find(({ fromLabel, toLabel }) =>
+    fromLabel === "Denver" && toLabel === "Seattle"
+  );
+  assert.ok(lastLeg);
+  const selected = resolveRouteSegmentFocus(destinationOnlyScenario, lastLeg.id);
+  const labels = timelineStopLabels(routeSequence, destinationOnlyScenario.route_stops);
+  const stops = buildTimelineStops(routeSequence, 8, undefined, labels);
+
+  assert.deepEqual(
+    stops.filter((stop) => isTimelineStopFocused(stop, selected)).map(({ label }) => label),
+    ["Denver", "Seattle"],
+  );
+});
+
+test("destination-only route labels keep the departure leg in fallback segment review", () => {
+  const segments = routeSegmentFocusesFor(destinationOnlyScenario);
+
+  assert.deepEqual(
+    segments.map(({ fromLabel, toLabel }) => [fromLabel, toLabel]),
+    [["Boston", "Chicago"], ["Chicago", "Denver"], ["Denver", "Seattle"]],
+  );
 });
 
 test("destination-only route stops preserve day-plan labels when IDs lose the original spelling", () => {

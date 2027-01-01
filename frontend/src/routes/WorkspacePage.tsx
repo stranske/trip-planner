@@ -95,10 +95,11 @@ import { PlanPanel } from "./workspace/PlanPanel";
 import { PolicyPanel as PolicyTabPanel } from "./workspace/PolicyPanel";
 import {
   buildTimelineStops,
+  isTimelineStopFocused,
   namedRouteOrigin,
-  readableInternalStop,
+  resolveRouteSegmentFocus,
   timelineStopLabels,
-  type TimelineStop,
+  type RouteSegmentFocus,
 } from "./workspace/timeline";
 import { formatMoney } from "../lib/money";
 import { googleFlightsSearchUrl } from "../lib/fareSearch";
@@ -113,21 +114,6 @@ type LoaderData = {
 
 type WorkspaceTestWindow = Window & {
   __TRIP_PLANNER_WORKSPACE_BREAK__?: boolean;
-};
-
-type RouteSegmentFocus = {
-  id: string;
-  fromStopId: string | null;
-  toStopId: string | null;
-  fromMarkerId: string | null;
-  toMarkerId: string | null;
-  fromLabel: string;
-  toLabel: string;
-  fromIndex: number;
-  toIndex: number;
-  durationMinutes: number | null;
-  confidence: "high" | "medium" | "low";
-  unavailableReason: string | null;
 };
 
 type ScenarioReviewMetric = {
@@ -270,13 +256,6 @@ function formatDateRange(startDate: string | null, endDate: string | null): stri
   return `${formatDate(startDate)} to ${formatDate(endDate)}`;
 }
 
-/** Place names for a route, origin first; internal stop ids only when nothing better exists. */
-function displayStops(scenario: { route_sequence: string[]; route_stops?: string[] }): string[] {
-  return scenario.route_stops && scenario.route_stops.length > 0
-    ? scenario.route_stops
-    : scenario.route_sequence.map((stop) => readableInternalStop(stop, []));
-}
-
 type ScenarioSelectionState = {
   scenarioId: string | null;
   isExplicit: boolean;
@@ -370,108 +349,6 @@ function reconcileScenarioSelection(
     scenarioId: resolveMapScenarioId(nextWorkspace),
     isExplicit: false,
   };
-}
-
-function isTimelineStopFocused(
-  stop: TimelineStop,
-  segment: RouteSegmentFocus | null,
-  duplicateStopIds?: ReadonlySet<string>
-): boolean {
-  if (segment == null) {
-    return false;
-  }
-  if (
-    stop.markerId != null &&
-    (segment.fromMarkerId != null || segment.toMarkerId != null)
-  ) {
-    return stop.markerId === segment.fromMarkerId || stop.markerId === segment.toMarkerId;
-  }
-  if (segment.fromStopId != null || segment.toStopId != null) {
-    const needsIndexMatch = duplicateStopIds?.has(stop.stopId) ?? false;
-    return (
-      (stop.stopId === segment.fromStopId && (!needsIndexMatch || stop.routeIndex === segment.fromIndex)) ||
-      (stop.stopId === segment.toStopId && (!needsIndexMatch || stop.routeIndex === segment.toIndex))
-    );
-  }
-  return stop.routeIndex === segment.fromIndex || stop.routeIndex === segment.toIndex;
-}
-
-function fallbackSegmentId(scenarioId: string, routeSequence: string[], index: number): string {
-  const fromStop = routeSequence[index];
-  const toStop = routeSequence[index + 1];
-  return `${scenarioId}-${fromStop}-${index}-${scenarioId}-${toStop}-${index + 1}`;
-}
-
-function routeSegmentFocusesFor(
-  scenario: RuntimeScenarioComparison["scenarios"][number] | null
-): RouteSegmentFocus[] {
-  if (scenario == null) {
-    return [];
-  }
-
-  const markers = scenario.map_view?.place_markers ?? [];
-  const markerById = new Map(markers.map((marker) => [marker.id, marker]));
-  const providerSegments = scenario.map_view?.rough_route_geometry ?? [];
-  if (providerSegments.length > 0) {
-    return providerSegments.flatMap((segment) => {
-      const fromMarker = markerById.get(segment.from_marker_id);
-      const toMarker = markerById.get(segment.to_marker_id);
-      if (fromMarker == null || toMarker == null) {
-        return [];
-      }
-      return [
-        {
-          id: segment.id,
-          fromStopId: segment.from_stop_id ?? fromMarker.source_id,
-          toStopId: segment.to_stop_id ?? toMarker.source_id,
-          fromMarkerId: segment.from_marker_id,
-          toMarkerId: segment.to_marker_id,
-          fromLabel: segment.from_label,
-          toLabel: segment.to_label,
-          fromIndex: segment.from_route_index ?? fromMarker.route_index,
-          toIndex: segment.to_route_index ?? toMarker.route_index,
-          durationMinutes: segment.duration_minutes ?? null,
-          confidence: segment.confidence ?? scenario.map_view?.confidence.level ?? "medium",
-          unavailableReason: segment.unavailable_reason ?? null,
-        },
-      ];
-    });
-  }
-
-  const stops = displayStops(scenario);
-  const rawStops =
-    scenario.route_stops && scenario.route_stops.length > 0
-      ? scenario.route_stops
-      : scenario.route_sequence;
-  return stops.slice(0, -1).map((fromStop, index) => ({
-    id: fallbackSegmentId(scenario.scenario_id, rawStops, index),
-    fromStopId: scenario.route_sequence[index] ?? rawStops[index] ?? null,
-    toStopId: scenario.route_sequence[index + 1] ?? rawStops[index + 1] ?? null,
-    fromMarkerId: null,
-    toMarkerId: null,
-    fromLabel: fromStop,
-    toLabel: stops[index + 1],
-    fromIndex: index,
-    toIndex: index + 1,
-    durationMinutes:
-      stops.length > 1
-        ? Math.max(0, Math.round(scenario.metrics.travel_minutes / (stops.length - 1)))
-        : null,
-    confidence: scenario.feasible ? "medium" : "low",
-    unavailableReason:
-      "Provider distance is not available; duration is estimated from ranked scenario timing.",
-  }));
-}
-
-function resolveRouteSegmentFocus(
-  scenario: RuntimeScenarioComparison["scenarios"][number] | null,
-  selectedSegmentId: string | null
-): RouteSegmentFocus | null {
-  const segments = routeSegmentFocusesFor(scenario);
-  if (segments.length === 0) {
-    return null;
-  }
-  return segments.find((segment) => segment.id === selectedSegmentId) ?? segments[0];
 }
 
 function timelineFocusNotes(
