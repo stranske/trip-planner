@@ -317,6 +317,7 @@ def test_tp7_works_when_backend_ready_and_browser_pdf_verified(
         pytest.param(
             {"verdict_text": 1}, None, "abc", "nonempty verdict_text", id="nontext-verdict"
         ),
+        pytest.param({}, "pdf_filename", "abc", "requires pdf_filename", id="missing-pdf-name"),
     ],
 )
 def test_tp7_partial_when_browser_evidence_incomplete(
@@ -510,6 +511,13 @@ def test_tp7_broken_without_backend_even_when_browser_passes(
             "PARTIAL",
             "Browser canary result ci_run_id must be a string.",
             id="nontext-run-id",
+        ),
+        pytest.param(
+            True,
+            {"pdf_filename": None},
+            "PARTIAL",
+            "Browser canary result requires pdf_filename to be 'approval-packet-print.pdf'.",
+            id="null-pdf-name",
         ),
     ],
 )

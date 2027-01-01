@@ -2227,6 +2227,7 @@ CONTRACT_VERDICTS = ("WORKS", "PARTIAL", "BROKEN", "FABRICATED")
 BROWSER_CANARY_RESULT_SCHEMA_VERSION = 1
 APPROVAL_PACKET_BROWSER_RESULT_NAME = "approval-packet-browser-result.json"
 APPROVAL_PACKET_JOURNEY_ID = "approval-packet-journey"
+APPROVAL_PACKET_PDF_NAME = "approval-packet-print.pdf"
 
 
 def _git_head_commit() -> str:
@@ -2388,9 +2389,14 @@ def _assess_tp7_browser_evidence(
             return False, detail
         snippets[field] = value.strip()
 
-    pdf_name = str(browser_result.get("pdf_filename") or "approval-packet-print.pdf")
+    if browser_result.get("pdf_filename") != APPROVAL_PACKET_PDF_NAME:
+        detail["reason"] = (
+            f"Browser canary result requires pdf_filename to be {APPROVAL_PACKET_PDF_NAME!r}."
+        )
+        return False, detail
+
     artifact_dir = browser_artifact_dir or Path(".")
-    pdf_path = artifact_dir / pdf_name
+    pdf_path = artifact_dir / APPROVAL_PACKET_PDF_NAME
     pdf_rejection = _verify_approval_packet_pdf(
         pdf_path,
         trip_title=snippets["trip_title"],
