@@ -153,16 +153,8 @@ def test_make_test_matches_reusable_python_ci_pytest() -> None:
     assert recipe == ["python -m pytest"], f"Makefile test target recipe mismatch: {recipe!r}"
 
 
-@pytest.mark.parametrize(
-    "black_args",
-    [
-        pytest.param((".",), id="repository"),
-        pytest.param(("--diff", GATE_EVIDENCE_HELPER), id="synced-gate-evidence-helper"),
-    ],
-)
-def test_black_format_matches_pre_commit_gate(black_args: tuple[str, ...]) -> None:
-    """Use the project's Black target inference in both the full and focused checks."""
-    completed = subprocess.run(
+def _check_black(*args: str) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
         [
             sys.executable,
             "-m",
@@ -172,13 +164,24 @@ def test_black_format_matches_pre_commit_gate(black_args: tuple[str, ...]) -> No
             "100",
             "--exclude",
             r"(\.workflows-lib|node_modules)",
-            *black_args,
+            *args,
         ],
         cwd=ROOT,
         capture_output=True,
         text=True,
         check=False,
     )
+
+
+def test_black_format_matches_pre_commit_gate() -> None:
+    """Run the repository-wide pre-commit Black check."""
+    completed = _check_black(".")
+    assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+def test_sync_gate_evidence_helper_format_on_python_314() -> None:
+    """Reproduce the sync failure with Black's Python 3.14 formatting rules."""
+    completed = _check_black("--target-version", "py314", "--diff", GATE_EVIDENCE_HELPER)
     assert completed.returncode == 0, completed.stdout + completed.stderr
 
 
