@@ -15,6 +15,7 @@ import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOWS = ROOT / ".github" / "workflows"
+GATE_EVIDENCE_HELPER = "scripts/verifier/gate_deliberate_break_evidence.py"
 RUNTIME_KEYS = {
     "python-version",
     "python-versions",
@@ -149,7 +150,7 @@ def test_make_test_matches_reusable_python_ci_pytest() -> None:
     [
         pytest.param(".", (), id="repository"),
         pytest.param(
-            "scripts/verifier/gate_deliberate_break_evidence.py",
+            GATE_EVIDENCE_HELPER,
             ("--target-version", "py314"),
             id="synced-gate-evidence-helper",
         ),
@@ -176,6 +177,27 @@ def test_black_format_matches_pre_commit_gate(target: str, target_options: tuple
         check=False,
     )
     assert completed.returncode == 0, completed.stdout + completed.stderr
+
+
+@pytest.mark.parametrize("prefix", ["", "9" * 641 + "\n"], ids=["markdown", "oversized-integer"])
+def test_gate_evidence_accepts_markdown_when_json_decoding_fails(prefix: str) -> None:
+    acceptance = (
+        "## Acceptance Criteria\n"
+        "- Deliberate-break: test=tests/test_example.py::test_example "
+        "test-file=tests/test_example.py break-file=scripts/example.py\n"
+    )
+    completed = subprocess.run(
+        [sys.executable, "-X", "int_max_str_digits=640", GATE_EVIDENCE_HELPER],
+        cwd=ROOT,
+        input=prefix + acceptance,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr
+    (binding,) = json.loads(completed.stdout)
+    assert binding["artifact_family"] == "gate-deliberate-break"
+    assert binding["required"] is True
 
 
 def test_gate_workflow_exposes_python_315_and_cross_repo_smoke_jobs() -> None:
