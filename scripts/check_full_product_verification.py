@@ -1247,8 +1247,8 @@ def _assert_native_live_tpp_verdict_readback(
 
 
 @contextmanager
-def _record_producer_evaluations() -> Iterator[dict[str, dict[str, Any]]]:
-    """Observe the producer fields before the adapter supplies request-side defaults."""
+def _record_producer_proposal_responses() -> Iterator[dict[str, dict[str, Any]]]:
+    """Capture submission and evaluation responses before the adapter normalizes them."""
     from trip_planner.integrations.tpp.client import HTTPTPPIntegrationClient
 
     responses: dict[str, dict[str, Any]] = {}
@@ -1257,7 +1257,10 @@ def _record_producer_evaluations() -> Iterator[dict[str, dict[str, Any]]]:
     def observe(client: HTTPTPPIntegrationClient, **kwargs: Any) -> dict[str, Any]:
         response = request_json(client, **kwargs)
         path = kwargs["path"]
-        if kwargs["method"] == "GET" and path.endswith("/evaluation-result"):
+        method = kwargs["method"]
+        if (method == "POST" and path == "/api/planner/proposals") or (
+            method == "GET" and path.endswith("/evaluation-result")
+        ):
             responses[path] = response
         return response
 
@@ -1282,6 +1285,15 @@ def _assert_live_tpp_compliant_response(
             field=field,
         )
         identity[field] = str(value)
+
+    submission = responses.get("/api/planner/proposals")
+    submitted_result = submission.get("result_payload") if isinstance(submission, Mapping) else None
+    _require(
+        isinstance(submitted_result, Mapping)
+        and submitted_result.get("execution_id") == identity["execution_id"],
+        "live TPP native submission response must issue the execution ID used for evaluation",
+        **identity,
+    )
 
     response = responses.get(
         f"/api/planner/executions/{identity['execution_id']}/evaluation-result"
@@ -1603,7 +1615,7 @@ def _run_live_tpp_journey(
             configured_organization_id = os.environ["TPP_ORGANIZATION_ID"]
             with (
                 _record_client_transitions(client) as observed_transitions,
-                _record_producer_evaluations() as producer_evaluations,
+                _record_producer_proposal_responses() as producer_responses,
             ):
                 policy_response = client.post(
                     f"/api/workspace/{trip_id}/policy/sync",
@@ -1850,7 +1862,7 @@ def _run_live_tpp_journey(
                     trip_id=trip_id,
                     submitted_state=submitted_state,
                     readback_state=readback_state,
-                    responses=producer_evaluations,
+                    responses=producer_responses,
                 )
             if reoptimization_plan is not None:
                 plan_source_version = dict(reoptimization_plan.get("source_version") or {})

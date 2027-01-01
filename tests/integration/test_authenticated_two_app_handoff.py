@@ -19,7 +19,7 @@ from fastapi.testclient import TestClient
 from scripts.build_section15_receipt import COMPLIANT_HANDOFF_PROPERTY
 from scripts.check_full_product_verification import (
     _assert_live_tpp_compliant_response,
-    _record_producer_evaluations,
+    _record_producer_proposal_responses,
 )
 from tests.integration.test_tpp_portal_contract import http_service
 from trip_planner.app.main import create_app
@@ -216,7 +216,7 @@ def _submit_compliant_proposal(consumer, workspace, trip_id):
         },
     )
     assert quote.status_code == 200, quote.text
-    with _record_producer_evaluations() as responses:
+    with _record_producer_proposal_responses() as responses:
         submitted = consumer.post(proposal_path + "/submit", json={})
         assert submitted.status_code == 200, submitted.text
         refreshed = consumer.post(proposal_path + "/refresh")
