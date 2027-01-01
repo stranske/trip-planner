@@ -5,6 +5,8 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
+import pytest
+
 from scripts import check_full_product_verification as verifier
 from scripts.check_full_product_verification import (
     CheckResult,
@@ -476,7 +478,10 @@ def test_started_tpp_service_preserves_explicit_portal_state_env(monkeypatch, tm
         assert "TPP_PORTAL_STATE_PATH" not in captured_env
 
 
-def test_required_live_tpp_accepts_ready_prerequisite_after_success(monkeypatch) -> None:
+@pytest.mark.parametrize("omit_compliant_trip_id", [False, True])
+def test_required_live_tpp_checks_compliant_producer_response(
+    monkeypatch, capsys, omit_compliant_trip_id
+) -> None:
     for name in (
         "TPP_BASE_URL",
         "TPP_ACCESS_TOKEN",
@@ -490,34 +495,20 @@ def test_required_live_tpp_accepts_ready_prerequisite_after_success(monkeypatch)
     monkeypatch.setenv("TPP_BASE_URL", "https://tpp.example.test")
     monkeypatch.setenv("TPP_ACCESS_TOKEN", "token")
     monkeypatch.setenv("TPP_OIDC_PROVIDER", "google")
+    _stub_frontend(monkeypatch)
+    calls = _install_live_tpp_transport_stub(
+        monkeypatch, omit_compliant_trip_id=omit_compliant_trip_id
+    )
 
-    def fake_live_journey(
-        _client, trip_id: str, _env: dict[str, str], **_: object
-    ) -> dict[str, object]:
-        return {
-            "base_url": "https://tpp.example.test",
-            "trip_id": trip_id,
-            "proposal_id": f"proposal:{trip_id}",
-            "execution_id": "exec-test",
-            "status_poll": "succeeded",
-            "evaluation_status": "non_compliant",
-            "follow_up_status": "reoptimized",
-            "native_transitions": {
-                "policy_sync": f"POST /api/workspace/{trip_id}/policy/sync",
-                "proposal_submit": f"POST /api/workspace/{trip_id}/proposal/submit",
-                "proposal_refresh": f"POST /api/workspace/{trip_id}/proposal/refresh",
-                "verdict_readback": f"GET /api/workspace/{trip_id}/proposal",
-                "reoptimize": f"POST /api/workspace/{trip_id}/proposal/reoptimize",
-            },
-        }
-
-    monkeypatch.setattr(verifier, "_run_live_tpp_journey", fake_live_journey)
-
-    checks = run_product_journeys(live_tpp="required")
-    by_name = {check.name: check for check in checks}
-
-    assert by_name["live-tpp"].status == "PASS"
-    assert by_name["live-tpp"].details["status_poll"] == "succeeded"
+    assert verifier.main(["--live-tpp=required"]) == int(omit_compliant_trip_id)
+    output = capsys.readouterr()
+    assert calls.count(("POST", "/api/planner/proposals")) == 2
+    if omit_compliant_trip_id:
+        assert "response and readback must match the submitted proposal identity" in output.err
+    else:
+        assert "PASS live-tpp" in output.out
+        assert '"follow_up_status": "reoptimized"' in output.out
+        assert '"producer_evaluation": {' in output.out
 
 
 def test_frontend_runtime_smoke_reports_subprocess_success(monkeypatch) -> None:
@@ -697,7 +688,9 @@ def test_contract_report_mode_does_not_write_strict_result(monkeypatch, tmp_path
     assert not result_path.exists()
 
 
-def _install_live_tpp_transport_stub(monkeypatch) -> list[tuple[str, str]]:
+def _install_live_tpp_transport_stub(
+    monkeypatch, *, omit_compliant_trip_id: bool = False
+) -> list[tuple[str, str]]:
     from trip_planner.integrations.tpp import client as tpp_client_module
 
     calls: list[tuple[str, str]] = []
@@ -881,7 +874,11 @@ def _install_live_tpp_transport_stub(monkeypatch) -> list[tuple[str, str]]:
             proposal_version = str(json_payload.get("proposal_version") or "v1")
             outcome = outcomes_by_execution.get(execution_id, "non_compliant")
             return {
-                "trip_id": trip_id,
+                **(
+                    {}
+                    if omit_compliant_trip_id and outcome == "compliant"
+                    else {"trip_id": trip_id}
+                ),
                 "proposal_id": proposal_id,
                 "proposal_version": proposal_version,
                 "execution_id": execution_id,

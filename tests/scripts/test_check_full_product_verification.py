@@ -400,11 +400,14 @@ def _business_details(
     "broken_evidence, message",
     [
         (None, None),
+        ("missing-submission", "native submission response"),
+        ("wrong-submission-execution", "native submission response"),
         ("missing-response", "actual compliant evaluation response"),
         ("missing-proposal-id", "match the submitted proposal identity"),
         ("wrong-proposal-id", "match the submitted proposal identity"),
         ("wrong-readback-version", "match the submitted proposal identity"),
         ("missing-evaluation-id", "match the persisted evaluation identity"),
+        ("wrong-readback-status", "match the persisted evaluation identity and status"),
     ],
 )
 def test_compliant_response_needs_producer_proof_for_the_same_proposal(broken_evidence, message):
@@ -415,15 +418,12 @@ def test_compliant_response_needs_producer_proof_for_the_same_proposal(broken_ev
         "execution_id": "execution-1",
     }
     response = {**identity, "outcome": "compliant", "request_id": "evaluation-1"}
-    readback = {
-        **identity,
-        "evaluation": {
-            "evaluation_result": {
-                "evaluation_id": "evaluation-1",
-                "proposal_id": identity["proposal_id"],
-            }
-        },
+    evaluation = {
+        "evaluation_id": "evaluation-1",
+        "proposal_id": identity["proposal_id"],
+        "status": "compliant",
     }
+    readback = {**identity, "evaluation": {"evaluation_result": evaluation}}
     if broken_evidence == "missing-proposal-id":
         response.pop("proposal_id")
     elif broken_evidence == "wrong-proposal-id":
@@ -432,16 +432,25 @@ def test_compliant_response_needs_producer_proof_for_the_same_proposal(broken_ev
         readback["proposal_version"] = "proposal-v4"
     elif broken_evidence == "missing-evaluation-id":
         response.pop("request_id")
+    elif broken_evidence == "wrong-readback-status":
+        evaluation["status"] = "non_compliant"
+
+    responses = {
+        "/api/planner/proposals": {"result_payload": {"execution_id": "execution-1"}},
+        "/api/planner/executions/execution-1/evaluation-result": response,
+    }
+    if broken_evidence == "missing-submission":
+        responses.pop("/api/planner/proposals")
+    elif broken_evidence == "wrong-submission-execution":
+        responses["/api/planner/proposals"] = {"result_payload": {"execution_id": "execution-2"}}
+    elif broken_evidence == "missing-response":
+        responses.pop("/api/planner/executions/execution-1/evaluation-result")
 
     kwargs = {
         "trip_id": identity["trip_id"],
         "submitted_state": identity,
         "readback_state": readback,
-        "responses": (
-            {}
-            if broken_evidence == "missing-response"
-            else {"/api/planner/executions/execution-1/evaluation-result": response}
-        ),
+        "responses": responses,
     }
     if message:
         with pytest.raises(verifier.VerificationFailure, match=message):
