@@ -24,8 +24,15 @@ const markers = routeSequence.map((stopId, index) => ({
   route_index: index,
 }));
 const segments = [256, 264, 277].map((duration, index) => ({
+  id: `route-segment:${index + 1}`,
   from_marker_id: markers[index].id,
   to_marker_id: markers[index + 1].id,
+  from_stop_id: markers[index].source_id,
+  to_stop_id: markers[index + 1].source_id,
+  from_route_index: index,
+  to_route_index: index + 1,
+  from_label: markers[index].label,
+  to_label: markers[index + 1].label,
   duration_minutes: duration,
 }));
 
@@ -83,6 +90,28 @@ test("destination-only route labels keep the departure leg in fallback segment r
     segments.map(({ fromLabel, toLabel }) => [fromLabel, toLabel]),
     [["Boston", "Chicago"], ["Chicago", "Denver"], ["Denver", "Seattle"]],
   );
+});
+
+test("destination-only labels keep departure and final leg focus with map_view", () => {
+  const mapView = {
+    place_markers: markers,
+    rough_route_geometry: segments,
+    confidence: { level: "medium" },
+  };
+  const scenario = { ...destinationOnlyScenario, map_view: mapView };
+  const labels = timelineStopLabels(routeSequence, scenario.route_stops);
+  const stops = buildTimelineStops(routeSequence, 8, segments, labels, markers);
+  const reviewLegs = routeSegmentFocusesFor(scenario);
+
+  const focusedStopLabels = (from, to) => {
+    const leg = reviewLegs.find(({ fromLabel, toLabel }) => fromLabel === from && toLabel === to);
+    assert.ok(leg, `Expected a review leg from ${from} to ${to}`);
+    const selected = resolveRouteSegmentFocus(scenario, leg.id);
+    return stops.filter((stop) => isTimelineStopFocused(stop, selected)).map(({ label }) => label);
+  };
+
+  assert.deepEqual(focusedStopLabels("Boston", "Chicago"), ["Chicago"]);
+  assert.deepEqual(focusedStopLabels("Denver", "Seattle"), ["Denver", "Seattle"]);
 });
 
 test("destination-only route stops preserve day-plan labels when IDs lose the original spelling", () => {
