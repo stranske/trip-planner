@@ -224,7 +224,6 @@ def _submit_compliant_proposal(consumer, workspace, trip_id):
     persisted = consumer.get(proposal_path)
     assert persisted.status_code == 200, persisted.text
     state = persisted.json()["proposal_state"]
-    assert state["evaluation"]["evaluation_result"]["status"] == "compliant"
     _assert_live_tpp_compliant_response(
         trip_id=trip_id,
         submitted_state=submitted.json()["proposal_state"],
@@ -319,6 +318,9 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
             assert preparation["handoff"]["source_snapshot_hash"] == source_snapshot_hash
             prepared_receipt = _retained_producer_receipt(original_identity["proposal_state_id"])
             assert prepared_receipt.state == "prepared"
+            assert prepared_receipt.snapshot_version == snapshot_hash(
+                {"source_snapshot_hash": source_snapshot_hash, "traveler_answers": two_app.answers}
+            )
             review = traveler.post("/portal/handoff/receipt", data=preparation["fields"])
             assert review.status_code == 200, review.text
             draft = next(iter(store.portal_drafts_by_id.values()))

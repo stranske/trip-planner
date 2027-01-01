@@ -1318,8 +1318,9 @@ def _assert_live_tpp_compliant_response(
         isinstance(evaluation_id, str)
         and bool(evaluation_id.strip())
         and evaluation.get("evaluation_id") == evaluation_id
-        and evaluation.get("proposal_id") == identity["proposal_id"],
-        "live TPP compliant evaluation did not match the persisted evaluation identity",
+        and evaluation.get("proposal_id") == identity["proposal_id"]
+        and evaluation.get("status") == response["outcome"],
+        "live TPP compliant evaluation did not match the persisted evaluation identity and status",
         **identity,
     )
     return {**identity, "evaluation_id": str(evaluation_id), "status": response["outcome"]}
