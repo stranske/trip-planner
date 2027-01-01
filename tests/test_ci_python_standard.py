@@ -180,8 +180,8 @@ def test_black_format_matches_pre_commit_gate() -> None:
 
 
 def test_sync_gate_evidence_helper_format_on_python_314() -> None:
-    """Exercise the synced helper with the same Black configuration as the repository gate."""
-    completed = _check_black("--diff", GATE_EVIDENCE_HELPER)
+    """Check the synced helper against the consumer's Python 3.14 syntax target."""
+    completed = _check_black("--diff", "--target-version", "py314", GATE_EVIDENCE_HELPER)
     assert completed.returncode == 0, (
         f"Black's Python 3.14 check failed for {GATE_EVIDENCE_HELPER}\n"
         f"{completed.stdout}{completed.stderr}"
