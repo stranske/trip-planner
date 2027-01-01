@@ -2202,7 +2202,7 @@ def run_product_journeys(
                 live_details = _run_live_tpp_journey(
                     client,
                     business_trip_id,
-                    {key: str(value) for key, value in tpp_status.details.items()},
+                    live_tpp_env,
                     expected_evaluation_status=expected_business_evaluation_status,
                     offline_control=local_business_details,
                 )
@@ -2211,6 +2211,19 @@ def run_product_journeys(
                     expected_evaluation_status=expected_business_evaluation_status,
                     live_details=live_details,
                 )
+                if expected_business_evaluation_status != "compliant":
+                    compliant_trip_id = _create_trip(
+                        client,
+                        mode="business",
+                        title="Full-product compliant control",
+                        region="Chicago",
+                    )
+                    live_details["compliant_control"] = _run_live_tpp_journey(
+                        client,
+                        compliant_trip_id,
+                        live_tpp_env,
+                        expected_evaluation_status="compliant",
+                    )
                 results.append(CheckResult("live-tpp", "PASS", live_details))
             else:
                 results.append(tpp_status)

@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -30,15 +30,10 @@ from trip_planner.persistence.models.account import UserAccount
 
 
 @pytest.fixture
-def saved_portal_handoff(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, request: pytest.FixtureRequest
-) -> Iterator[tuple[Session, AuthenticatedUser, str, dict[str, Any]]]:
-    """Prepare the production route's form from a persisted trip, price and verdict.
-
-    Only the policy evaluation uses the existing serialized TPP fixtures; the
-    browser portal contract must still run against the real sibling application.
-    Indirect parameters supply flight quote details saved before the policy check.
-    """
+def portal_handoff_trip(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> Iterator[tuple[Session, AuthenticatedUser, str, date]]:
+    """Create the traveler and business trip before any policy or proposal exists."""
     monkeypatch.setenv("TRIP_PLANNER_ENV", "test")
     monkeypatch.setenv("TPP_PORTAL_BASE_URL", "https://tpp.example")
     monkeypatch.setenv("TRIP_PLANNER_DATABASE_URL", f"sqlite:///{tmp_path / 'handoff.db'}")
@@ -72,81 +67,91 @@ def saved_portal_handoff(
                 traveler_notes="",
             )
             trip_id = trip["trip_id"]
-            proposal_id = f"proposal:{trip_id}"
-            save_trip_price(
-                session,
-                user=user,
-                trip_id=trip_id,
-                component="transport",
-                amount=430.0,
-                note="United.com quote",
-                **getattr(request, "param", {}),
-            )
-            fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "integrations" / "tpp"
-            submission = json.loads((fixtures / "proposal_submit_deferred.json").read_text())
-            submission["request"].update(trip_id=trip_id, proposal_id=proposal_id)
-            submission["request"]["payload"]["proposal_ref"] = proposal_id
-            proposal = {
-                "proposal_id": proposal_id,
-                "trip_id": trip_id,
-                "mode": "business",
-                "traveler_context": {
-                    "employee_type": "employee",
-                    "traveler_experience": "frequent",
-                    "home_airport": "ORD",
-                },
-                "selected_options": [
-                    {
-                        "category": "airfare",
-                        "option_id": "flight-1",
-                        "label": "United flight",
-                        "vendor": "United",
-                        "booking_channel": "Navan",
-                        "estimated_cost": {
-                            "currency": "USD",
-                            "typical_amount": 430.0,
-                            "min_amount": 430.0,
-                            "max_amount": 430.0,
-                        },
-                    }
-                ],
-                "cost_summary": {
-                    "currency": "USD",
-                    "total_estimated_cost": 430.0,
-                    "category_estimates": {"airfare": 430.0},
-                },
-            }
-            save_workspace_proposal_submission(
-                session,
-                user=user,
-                trip_id=trip_id,
-                proposal_payload=proposal,
-                request_payload=submission["request"],
-                response_payload=submission["response"],
-                proposal_version="proposal-v3",
-                scenario_id=None,
-            )
-            evaluation = json.loads((fixtures / "results" / "approved_evaluation.json").read_text())
-            evaluation["request"].update(trip_id=trip_id, proposal_id=proposal_id)
-            result = evaluation["response"]["result_payload"]
-            result.update(trip_id=trip_id, proposal_id=proposal_id, scenario_id=None)
-            result["evaluation_result"]["proposal_id"] = proposal_id
-            save_workspace_proposal_evaluation(
-                session,
-                user=user,
-                trip_id=trip_id,
-                request_payload=evaluation["request"],
-                response_payload=evaluation["response"],
-                proposal_version="proposal-v3",
-                scenario_id=None,
-            )
-            handoff = prepare_workspace_proposal_portal_handoff(
-                trip_id=trip_id,
-                _payload=WorkspaceProposalHandoffRequest(),
-                response=Response(),
-                user=user,
-                db_session=session,
-            ).model_dump()
-            yield session, user, trip_id, handoff
+            yield session, user, trip_id, departure
     finally:
         reset_database_state()
+
+
+@pytest.fixture
+def saved_portal_handoff(
+    portal_handoff_trip: tuple[Session, AuthenticatedUser, str, date],
+    request: pytest.FixtureRequest,
+) -> tuple[Session, AuthenticatedUser, str, dict[str, Any]]:
+    """Seed a verdict for tests of the portal flow in isolation."""
+    session, user, trip_id, _ = portal_handoff_trip
+    proposal_id = f"proposal:{trip_id}"
+    save_trip_price(
+        session,
+        user=user,
+        trip_id=trip_id,
+        component="transport",
+        amount=430.0,
+        note="United.com quote",
+        **getattr(request, "param", {}),
+    )
+    fixtures = Path(__file__).resolve().parents[1] / "fixtures" / "integrations" / "tpp"
+    submission = json.loads((fixtures / "proposal_submit_deferred.json").read_text())
+    submission["request"].update(trip_id=trip_id, proposal_id=proposal_id)
+    submission["request"]["payload"]["proposal_ref"] = proposal_id
+    proposal = {
+        "proposal_id": proposal_id,
+        "trip_id": trip_id,
+        "mode": "business",
+        "traveler_context": {
+            "employee_type": "employee",
+            "traveler_experience": "frequent",
+            "home_airport": "ORD",
+        },
+        "selected_options": [
+            {
+                "category": "airfare",
+                "option_id": "flight-1",
+                "label": "United flight",
+                "vendor": "United",
+                "booking_channel": "Navan",
+                "estimated_cost": {
+                    "currency": "USD",
+                    "typical_amount": 430.0,
+                    "min_amount": 430.0,
+                    "max_amount": 430.0,
+                },
+            }
+        ],
+        "cost_summary": {
+            "currency": "USD",
+            "total_estimated_cost": 430.0,
+            "category_estimates": {"airfare": 430.0},
+        },
+    }
+    save_workspace_proposal_submission(
+        session,
+        user=user,
+        trip_id=trip_id,
+        proposal_payload=proposal,
+        request_payload=submission["request"],
+        response_payload=submission["response"],
+        proposal_version="proposal-v3",
+        scenario_id=None,
+    )
+    evaluation = json.loads((fixtures / "results" / "approved_evaluation.json").read_text())
+    evaluation["request"].update(trip_id=trip_id, proposal_id=proposal_id)
+    result = evaluation["response"]["result_payload"]
+    result.update(trip_id=trip_id, proposal_id=proposal_id, scenario_id=None)
+    result["evaluation_result"]["proposal_id"] = proposal_id
+    save_workspace_proposal_evaluation(
+        session,
+        user=user,
+        trip_id=trip_id,
+        request_payload=evaluation["request"],
+        response_payload=evaluation["response"],
+        proposal_version="proposal-v3",
+        scenario_id=None,
+    )
+    handoff = prepare_workspace_proposal_portal_handoff(
+        trip_id=trip_id,
+        _payload=WorkspaceProposalHandoffRequest(),
+        response=Response(),
+        user=user,
+        db_session=session,
+    ).model_dump()
+    return session, user, trip_id, handoff

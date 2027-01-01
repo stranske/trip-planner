@@ -7,7 +7,7 @@ import subprocess
 import threading
 import time
 from contextlib import contextmanager
-from datetime import date, timedelta
+from datetime import timedelta
 from importlib import import_module
 from pathlib import Path
 from types import SimpleNamespace
@@ -17,9 +17,14 @@ import uvicorn
 from fastapi.testclient import TestClient
 
 from scripts.build_section15_receipt import COMPLIANT_HANDOFF_PROPERTY
+from scripts.check_full_product_verification import (
+    _assert_live_tpp_compliant_response,
+    _record_producer_evaluations,
+)
 from tests.integration.test_tpp_portal_contract import http_service
 from trip_planner.app.main import create_app
 from trip_planner.app.services.auth import SESSION_COOKIE_NAME, create_session_for_user
+from trip_planner.integrations.tpp.portal_handoff import snapshot_hash
 from trip_planner.integrations.tpp.portal_receipt import (
     TPPPortalReceipt,
     validate_portal_receipt,
@@ -30,9 +35,9 @@ from trip_planner.persistence.models.proposal import PersistedProposalState
 
 
 @contextmanager
-def real_two_app(saved_portal_handoff, monkeypatch, tmp_path):
+def real_two_app(portal_handoff_trip, monkeypatch, tmp_path):
     """Serve the pinned producer over HTTP with issued traveler and manager identities."""
-    session, user, trip_id, original = saved_portal_handoff
+    session, user, trip_id, departure = portal_handoff_trip
     auth = import_module("travel_plan_permission.planner_auth")
     permission = import_module("travel_plan_permission.security").Permission
     monkeypatch.setenv("TPP_OIDC_PROVIDER", "google")
@@ -77,6 +82,9 @@ def real_two_app(saved_portal_handoff, monkeypatch, tmp_path):
     origin = f"http://127.0.0.1:{sock.getsockname()[1]}"
     monkeypatch.setenv("TPP_BASE_URL", origin)
     monkeypatch.setenv("TPP_PORTAL_BASE_URL", origin)
+    monkeypatch.setenv("TPP_ACCESS_TOKEN", token)
+    monkeypatch.setenv("TPP_ORGANIZATION_ID", "org-acme")
+    monkeypatch.delenv("TRIP_PLANNER_ALLOW_FIXTURE_TPP_RESPONSES", raising=False)
     server = uvicorn.Server(uvicorn.Config(producer_app, log_level="error", lifespan="off"))
     thread = threading.Thread(target=lambda: server.run(sockets=[sock]), daemon=True)
     thread.start()
@@ -86,14 +94,7 @@ def real_two_app(saved_portal_handoff, monkeypatch, tmp_path):
     assert server.started
     answers = {
         "destination_zip": "20001",
-        "booking_date": (
-            date.fromisoformat(original["fields"]["depart_date"]) - timedelta(days=30)
-        ).isoformat(),
-        "selected_fare": "430.00",
-        "lowest_fare": "430.00",
-        "fare_evidence_attached": "true",
-        "cabin_class": "economy",
-        "flight_duration_hours": "2.5",
+        "booking_date": (departure - timedelta(days=30)).isoformat(),
     }
     cookie, _ = create_session_for_user(session, user=session.get(UserAccount, user.user_id))
     try:
@@ -115,16 +116,25 @@ def real_two_app(saved_portal_handoff, monkeypatch, tmp_path):
 
 
 @pytest.mark.parametrize("action,decision", [("approve", "approved"), ("reject", "rejected")])
+@pytest.mark.usefixtures("saved_portal_handoff")
 def test_authenticated_real_two_app_approval_status_roundtrip(
-    saved_portal_handoff, monkeypatch, tmp_path, action, decision
+    portal_handoff_trip, monkeypatch, tmp_path, action, decision
 ):
-    with real_two_app(saved_portal_handoff, monkeypatch, tmp_path) as two_app:
+    with real_two_app(portal_handoff_trip, monkeypatch, tmp_path) as two_app:
         _approval_status_roundtrip(two_app, action, decision)
 
 
 def _approval_status_roundtrip(two_app, action, decision):
     token, manager_token = two_app.token, two_app.manager_token
-    store, producer_app, answers = two_app.store, two_app.producer_app, two_app.answers
+    store, producer_app = two_app.store, two_app.producer_app
+    answers = {
+        **two_app.answers,
+        "selected_fare": "430.00",
+        "lowest_fare": "430.00",
+        "fare_evidence_attached": "true",
+        "cabin_class": "economy",
+        "flight_duration_hours": "2.5",
+    }
     cookie, path = two_app.cookie, two_app.path
     with TestClient(create_app()) as consumer, TestClient(producer_app) as traveler:
         assert not consumer.app.dependency_overrides
@@ -184,6 +194,59 @@ def _retained_producer_receipt(proposal_state_id):
         return TPPPortalReceipt.model_validate(proposal.portal_handoff["receipt"])
 
 
+def _submit_compliant_proposal(consumer, workspace, trip_id):
+    proposal_path = workspace + "/proposal"
+    initial = consumer.get(proposal_path)
+    assert initial.status_code == 200, initial.text
+    assert initial.json()["proposal_state"] is None, "trip already has a seeded proposal"
+    policy = consumer.post(workspace + "/policy/sync", json={})
+    assert policy.status_code == 200, policy.text
+    quote = consumer.put(
+        workspace + "/prices",
+        json={
+            "component": "transport",
+            "transport_category": "air",
+            "amount": 430.0,
+            "evidence_url": "https://example.com/selected-fare",
+            "lowest_amount": 430.0,
+            "lowest_evidence_url": "https://example.com/comparison-fare",
+            "evidence_attested": True,
+            "cabin_class": "economy",
+            "flight_hours": 2.5,
+        },
+    )
+    assert quote.status_code == 200, quote.text
+    with _record_producer_evaluations() as responses:
+        submitted = consumer.post(proposal_path + "/submit", json={})
+        assert submitted.status_code == 200, submitted.text
+        refreshed = consumer.post(proposal_path + "/refresh")
+        assert refreshed.status_code == 200, refreshed.text
+    persisted = consumer.get(proposal_path)
+    assert persisted.status_code == 200, persisted.text
+    state = persisted.json()["proposal_state"]
+    assert state["evaluation"]["evaluation_result"]["status"] == "compliant"
+    _assert_live_tpp_compliant_response(
+        trip_id=trip_id,
+        submitted_state=submitted.json()["proposal_state"],
+        readback_state=state,
+        responses=responses,
+    )
+    return state
+
+
+def _native_verdict_snapshot_hash(state):
+    with get_session_factory()() as session:
+        record = session.get(PersistedProposalState, state["proposal_state_id"])
+        assert record is not None and record.portal_handoff is not None
+        snapshot = record.portal_handoff["source_snapshot"]
+    for field in ("trip_id", "proposal_id", "proposal_version", "execution_id"):
+        assert snapshot[field] == state[field]
+    assert snapshot["verdict"]["result"] == state["evaluation"]["evaluation_result"]
+    assert snapshot["verdict"]["status"] == "compliant"
+    assert snapshot_hash(snapshot) == state["portal_handoff"]["source_snapshot_hash"]
+    return state["portal_handoff"]["source_snapshot_hash"]
+
+
 def _compliant_producer_review(store, receipt):
     draft = store.lookup_portal_draft(receipt.draft_id)
     assert draft is not None and draft.submission_response is not None, "no producer submission"
@@ -227,10 +290,10 @@ def _reopen_trip(cookie, workspace, path, original_identity, source_snapshot_has
 
 
 def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_decision_on_the_same_trip(
-    saved_portal_handoff, monkeypatch, tmp_path, request
+    portal_handoff_trip, monkeypatch, tmp_path, request
 ):
     """The pinned producer, not a saved fixture, issues the compliant verdict for this trip."""
-    with real_two_app(saved_portal_handoff, monkeypatch, tmp_path) as two_app:
+    with real_two_app(portal_handoff_trip, monkeypatch, tmp_path) as two_app:
         trip_id, store, path = two_app.trip_id, two_app.store, two_app.path
         workspace = f"/api/workspace/{trip_id}"
         with (
@@ -238,14 +301,18 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
             TestClient(two_app.producer_app) as traveler,
         ):
             consumer.cookies.set(SESSION_COOKIE_NAME, two_app.cookie)
-            original = consumer.get(workspace + "/proposal")
-            assert original.status_code == 200, original.text
-            original_state = original.json()["proposal_state"]
-            identity_fields = ("trip_id", "proposal_state_id", "proposal_id", "proposal_version")
+            original_state = _submit_compliant_proposal(consumer, workspace, trip_id)
+            identity_fields = (
+                "trip_id",
+                "proposal_state_id",
+                "proposal_id",
+                "proposal_version",
+                "execution_id",
+            )
             original_identity = {field: original_state[field] for field in identity_fields}
             assert original_identity["trip_id"] == trip_id
             assert original_identity["proposal_id"] == f"proposal:{trip_id}"
-            source_snapshot_hash = original_state["portal_handoff"]["source_snapshot_hash"]
+            source_snapshot_hash = _native_verdict_snapshot_hash(original_state)
             prepared = consumer.post(path, json={"traveler_answers": two_app.answers})
             assert prepared.status_code == 200, prepared.text
             preparation = prepared.json()
@@ -286,6 +353,7 @@ def test_weekly_review_prove_a_producer_issued_compliant_verdict_and_manager_dec
             two_app.cookie, workspace, path, original_identity, source_snapshot_hash
         )
         decision = saved_state["portal_handoff"]
+        assert _native_verdict_snapshot_hash(saved_state) == source_snapshot_hash
         final_receipt = _retained_producer_receipt(saved_state["proposal_state_id"])
         validate_portal_receipt(final_receipt, binding=prepared_receipt, previous=producer_receipt)
         decided_review = store.lookup_manager_review(manager_review.review_id)
