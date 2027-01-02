@@ -268,18 +268,30 @@ def browser_receipt_with_pdf_text(
     return result
 
 
-@pytest.mark.parametrize("title", ["Canary Denver client briefing", "Canary Denver client brieﬁng"])
+@pytest.mark.parametrize(
+    "pdf_text",
+    [
+        pytest.param(
+            "Canary Denver client briefing\n$486\nPassed the travel policy check",
+            id="plain",
+        ),
+        pytest.param(
+            "Canary Denver client brieﬁng\n$486\nPassed the travel policy check",
+            id="ligature",
+        ),
+        pytest.param(
+            "Canary Denver\nclient briefing  $486  Passed the\ntravel policy check",
+            id="wrapped-whitespace",
+        ),
+    ],
+)
 def test_tp7_works_when_backend_ready_and_browser_pdf_verified(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
     browser_receipt_with_pdf_text: dict[str, object],
-    title: str,
+    pdf_text: str,
 ) -> None:
-    monkeypatch.setattr(
-        verifier,
-        "_approval_packet_pdf_text",
-        lambda path: f"{title}\n$486\nPassed the travel policy check",
-    )
+    monkeypatch.setattr(verifier, "_approval_packet_pdf_text", lambda path: pdf_text)
     rows = verifier.run_contract_report(
         browser_canary_result=browser_receipt_with_pdf_text,
         browser_artifact_dir=tmp_path,
@@ -601,6 +613,73 @@ def test_tp7_requires_a_saved_backend_verdict(
         assert browser_evidence["reason"] == expected_reason
         if not has_saved_verdict:
             assert browser_evidence["accepted"] is False
+
+
+def test_tp7_rejects_wrapped_print_controls_in_pdf(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    browser_receipt_with_pdf_text: dict[str, object],
+) -> None:
+    monkeypatch.setattr(
+        verifier,
+        "_approval_packet_pdf_text",
+        lambda path: "Canary Denver client briefing\n$486\nPassed the travel policy check\nPrint /\nExport",
+    )
+    accepted, evidence = verifier._assess_tp7_browser_evidence(
+        browser_receipt_with_pdf_text,
+        browser_artifact_dir=tmp_path,
+        expected_commit="abc",
+        expected_ci_run_id="1",
+    )
+
+    assert not accepted
+    assert "Print / Export" in evidence["reason"]
+
+
+def test_tp7_rejects_nonstring_reject_reason_as_string(
+    tmp_path: Path,
+    browser_receipt_with_pdf_text: dict[str, object],
+) -> None:
+    browser_receipt_with_pdf_text["outcome"] = "reject"
+    browser_receipt_with_pdf_text["reject_reason"] = ["unexpected", "list"]
+
+    accepted, evidence = verifier._assess_tp7_browser_evidence(
+        browser_receipt_with_pdf_text,
+        browser_artifact_dir=tmp_path,
+        expected_commit="abc",
+        expected_ci_run_id="1",
+    )
+
+    assert not accepted
+    assert isinstance(evidence["reason"], str)
+    assert "outcome is 'reject'" in evidence["reason"]
+
+
+def test_tp7_cli_handles_missing_tp7_row_when_browser_result_supplied(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    receipt = tmp_path / "approval-packet-browser-result.json"
+    receipt.write_text("{}", encoding="utf-8")
+    monkeypatch.setattr(verifier, "run_product_journeys", lambda **kwargs: [])
+    monkeypatch.setattr(verifier, "run_contract_report", lambda **_kwargs: [])
+    report = tmp_path / "report.json"
+
+    assert (
+        verifier.main(
+            [
+                "--live-tpp",
+                "off",
+                "--contract-report",
+                str(report),
+                "--browser-canary-result",
+                str(receipt),
+            ]
+        )
+        == 0
+    )
+    assert "product-probe browser-canary: not promoted (TP7 not WORKS)" in capsys.readouterr().out
 
 
 def test_offline_contract_report_unchanged_without_browser_result() -> None:

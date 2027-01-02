@@ -2270,6 +2270,10 @@ def _approval_packet_pdf_text(pdf_path: Path) -> str:
     return "".join(page.extract_text() or "" for page in reader.pages)
 
 
+def _normalize_pdf_text(text: str) -> str:
+    return re.sub(r"\s+", " ", normalize("NFKC", text)).strip()
+
+
 def _verify_approval_packet_pdf(
     pdf_path: Path,
     *,
@@ -2281,18 +2285,18 @@ def _verify_approval_packet_pdf(
     if not pdf_path.is_file():
         return f"Verified PDF missing: {pdf_path}"
     try:
-        # Chromium can encode font ligatures as single characters in the PDF.
-        text = normalize("NFKC", _approval_packet_pdf_text(pdf_path))
+        # Chromium can encode font ligatures as single characters or wrap text across lines.
+        text = _normalize_pdf_text(_approval_packet_pdf_text(pdf_path))
     except Exception as exc:  # noqa: BLE001 - surface parse/read failures as rejection reasons.
         return f"Could not read approval packet PDF: {type(exc).__name__}: {exc}"
-    if normalize("NFKC", trip_title) not in text:
+    if _normalize_pdf_text(trip_title) not in text:
         return f"PDF text missing trip title {trip_title!r}."
-    if normalize("NFKC", fare_text) not in text:
+    if _normalize_pdf_text(fare_text) not in text:
         return f"PDF text missing fare snippet {fare_text!r}."
-    if normalize("NFKC", verdict_text) not in text:
+    if _normalize_pdf_text(verdict_text) not in text:
         return f"PDF text missing verdict snippet {verdict_text!r}."
     for fragment in forbidden_text:
-        if fragment in text:
+        if _normalize_pdf_text(fragment) in text:
             return f"PDF text must not include workspace or print chrome {fragment!r}."
     return None
 
@@ -2311,8 +2315,13 @@ def _assess_tp7_browser_evidence(
 
     detail["evidence_level"] = "browser_canary"
     detail["journey"] = browser_result.get("journey")
-    if browser_result.get("outcome") == "reject" and browser_result.get("reject_reason"):
-        detail["reason"] = browser_result["reject_reason"]
+    reject_reason = browser_result.get("reject_reason")
+    if (
+        browser_result.get("outcome") == "reject"
+        and isinstance(reject_reason, str)
+        and reject_reason.strip()
+    ):
+        detail["reason"] = reject_reason.strip()
         return False, detail
     schema_version = browser_result.get("schema_version")
     if type(schema_version) is not int or schema_version != BROWSER_CANARY_RESULT_SCHEMA_VERSION:
@@ -3221,12 +3230,15 @@ def main(argv: list[str] | None = None) -> int:
         args.contract_report.parent.mkdir(parents=True, exist_ok=True)
         args.contract_report.write_text(json.dumps(rows, indent=2) + "\n", encoding="utf-8")
         if args.browser_canary_result is not None:
+            tp7 = next((row for row in rows if row.get("id") == "TP7"), None)
+            tp7_evidence = (tp7 or {}).get("evidence") or {}
+            tp7_browser_evidence = tp7_evidence.get("tp7_browser_evidence") or {}
             print(
                 "product-probe browser-canary: "
                 + (
                     "accepted for TP7"
-                    if rows[6]["verdict"] == "WORKS"
-                    else f"not promoted ({rows[6]['evidence'].get('tp7_browser_evidence', {}).get('reason', 'TP7 not WORKS')})"
+                    if tp7 is not None and tp7.get("verdict") == "WORKS"
+                    else f"not promoted ({tp7_browser_evidence.get('reason', 'TP7 not WORKS')})"
                 )
             )
         print(contract_headline(rows))
