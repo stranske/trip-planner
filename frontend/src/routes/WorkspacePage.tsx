@@ -3352,7 +3352,7 @@ function WorkspacePageContent({
         onRetry: handlePolicyServiceRetry,
         onSatisfyPrecondition: handlePrepareApprovalPacket,
       }),
-    [currentWorkspace, trip.trip_id]
+    [currentWorkspace, scenarioSelection, trip.trip_id]
   );
 
   if (

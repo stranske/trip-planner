@@ -5675,17 +5675,22 @@ describe("WorkspacePage", () => {
   it("asks the traveler to reselect a stale saved route before submitting for approval", async () => {
     const reselectionPrompt =
       "Your saved route is no longer available. Reselect a route in Compare, then try again.";
+    const staleWorkspace = {
+      ...workspacePayload,
+      trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+      session: {
+        ...workspacePayload.session,
+        current_saved_scenario_id: "saved-scenario:missing",
+      },
+      proposal_state: null,
+    };
     mockedSubmitTripForApproval.mockResolvedValue(null);
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: staleWorkspace.session,
+    });
     mockedUseLoaderData.mockReturnValue({
-      workspace: Promise.resolve({
-        ...workspacePayload,
-        trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
-        session: {
-          ...workspacePayload.session,
-          current_saved_scenario_id: "saved-scenario:missing",
-        },
-        proposal_state: null,
-      }),
+      workspace: Promise.resolve(staleWorkspace),
       trips: Promise.resolve(tripComparisonPayload),
     });
 
