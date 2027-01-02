@@ -6366,6 +6366,9 @@ describe("WorkspacePage", () => {
       workspace: Promise.resolve(workspace),
       trips: Promise.resolve(tripComparisonPayload),
     });
+    // Hold the background planner load so the preview changes only the route selection.
+    const plannerSession = deferred<PlannerSessionResponse>();
+    mockedFetchPlannerSession.mockReturnValue(plannerSession.promise);
     mockedSubmitTripForApproval.mockResolvedValue(null);
 
     const user = userEvent.setup();
@@ -6384,9 +6387,12 @@ describe("WorkspacePage", () => {
 
     await waitFor(() => {
       expect(mockedSubmitTripForApproval).toHaveBeenCalledExactlyOnceWith(
-        expect.objectContaining({ trip_record: workspace.trip_record }),
+        workspace,
         workspace.runtime_scenario_comparison.scenarios[1].scenario_id
       );
+    });
+    await act(async () => {
+      plannerSession.resolve(plannerSessionPayload);
     });
   });
 
@@ -10523,6 +10529,11 @@ describe("WorkspacePage", () => {
       const actions = screen.getByLabelText("Kyoto base with Uji day trip route actions");
       fireEvent.click(within(actions).getByRole("button", { name: "Reject" }));
       expect(await screen.findByText("All measured routes have been rejected.")).toBeInTheDocument();
+      expect(mockedSubmitRouteOptionAction).toHaveBeenCalledExactlyOnceWith(
+        soleActiveWorkspace.trip_record.trip.trip_id,
+        "scenario:trip-leisure-kyoto-draft:1",
+        "reject"
+      );
 
       await selectWorkspaceTab("Map");
       expect(screen.getByRole("heading", { name: "No active route" })).toBeInTheDocument();

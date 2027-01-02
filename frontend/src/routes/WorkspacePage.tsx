@@ -3235,12 +3235,6 @@ function WorkspacePageContent({
     }
   }
 
-  const policyPanelView = derivePolicyPanelView(currentWorkspace, {
-    onPrepare: handlePrepareApprovalPacket,
-    onRetry: handlePolicyServiceRetry,
-    onSatisfyPrecondition: handlePrepareApprovalPacket,
-  });
-
   if (
     typeof window !== "undefined" &&
     (window as WorkspaceTestWindow).__TRIP_PLANNER_WORKSPACE_BREAK__
@@ -4219,7 +4213,11 @@ function WorkspacePageContent({
         <PolicyTabPanel labelledBy={workspaceTabButtonId("policy")}>
           <WorkspacePolicyPanel
             grid
-            view={policyPanelView}
+            view={derivePolicyPanelView(currentWorkspace, {
+              onPrepare: handlePrepareApprovalPacket,
+              onRetry: handlePolicyServiceRetry,
+              onSatisfyPrecondition: handlePrepareApprovalPacket,
+            })}
             busy={Boolean(proposalBusyLabel)}
             statusMessage={proposalStatusMessage ?? proposalBusyLabel ?? proposalError}
             lifecycleContent={
