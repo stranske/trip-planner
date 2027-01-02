@@ -2169,6 +2169,7 @@ function WorkspacePageContent({
         workspaceIncludesActivity(currentWorkspaceRef.current, nextWorkspace) &&
         (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
       if (canReplacePanel) {
+        routeStateVersionRef.current += 1;
         invalidatePendingFeedbackResponses();
         invalidateStaleFeedbackRecovery(true);
         setPlannerError(null);
@@ -2229,6 +2230,7 @@ function WorkspacePageContent({
         workspaceIncludesActivity(currentWorkspaceRef.current, nextWorkspace) &&
         (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
       if (canReplacePanel) {
+        routeStateVersionRef.current += 1;
         invalidatePendingFeedbackResponses();
         invalidateStaleFeedbackRecovery(true);
         setPlannerError(null);

@@ -10486,8 +10486,12 @@ describe("WorkspacePage", () => {
     return { soleActiveWorkspace, soleRejectedWorkspace };
   }
 
-  it("keeps the sole route rejected when an earlier price-save refresh arrives", async () => {
+  it.each([
+    "route rejection",
+    "planning mode change",
+  ])("keeps the sole route rejected when an earlier price-save refresh arrives after a %s", async (update) => {
     const { soleActiveWorkspace, soleRejectedWorkspace } = soleRouteWorkspaces();
+    const tripId = soleActiveWorkspace.trip_record.trip.trip_id;
     const pendingRefresh = deferred<WorkspaceData>();
     const prices = {
       components: [
@@ -10507,7 +10511,6 @@ describe("WorkspacePage", () => {
     const fetchPrices = vi.spyOn(workspaceApi, "fetchTripPrices").mockResolvedValue(prices);
     const savePrice = vi.spyOn(workspaceApi, "saveTripPrice").mockResolvedValue(prices);
     mockedFetchWorkspace.mockReturnValueOnce(pendingRefresh.promise);
-    mockedSubmitRouteOptionAction.mockResolvedValueOnce(soleRejectedWorkspace);
     mockedUseLoaderData.mockReturnValue({
       workspace: Promise.resolve(soleActiveWorkspace),
       trips: Promise.resolve(tripComparisonPayload),
@@ -10520,23 +10523,34 @@ describe("WorkspacePage", () => {
         await screen.findByRole("button", { name: "Update Flights and ground travel" })
       );
       await waitFor(() => {
-        expect(mockedFetchWorkspace).toHaveBeenCalledWith(soleActiveWorkspace.trip_record.trip.trip_id);
+        expect(mockedFetchWorkspace).toHaveBeenCalledExactlyOnceWith(tripId);
       });
 
-      await selectWorkspaceTab("Compare");
-      const details = screen.getByTestId("compare-detail-disclosure");
-      fireEvent.click(within(details).getByText("Compare in detail, and keep or reject a route"));
-      const actions = screen.getByLabelText("Kyoto base with Uji day trip route actions");
-      fireEvent.click(within(actions).getByRole("button", { name: "Reject" }));
-      expect(await screen.findByText("All measured routes have been rejected.")).toBeInTheDocument();
-      expect(mockedSubmitRouteOptionAction).toHaveBeenCalledExactlyOnceWith(
-        soleActiveWorkspace.trip_record.trip.trip_id,
-        "scenario:trip-leisure-kyoto-draft:1",
-        "reject"
-      );
+      if (update === "route rejection") {
+        mockedSubmitRouteOptionAction.mockResolvedValueOnce(soleRejectedWorkspace);
+        await selectWorkspaceTab("Compare");
+        const details = screen.getByTestId("compare-detail-disclosure");
+        fireEvent.click(within(details).getByText("Compare in detail, and keep or reject a route"));
+        const actions = screen.getByLabelText("Kyoto base with Uji day trip route actions");
+        fireEvent.click(within(actions).getByRole("button", { name: "Reject" }));
+        expect(mockedSubmitRouteOptionAction).toHaveBeenCalledExactlyOnceWith(
+          tripId,
+          "scenario:trip-leisure-kyoto-draft:1",
+          "reject"
+        );
+      } else {
+        // The mode change returns a full workspace reflecting a rejection made elsewhere.
+        mockedUpdateWorkspacePlanningMode.mockResolvedValueOnce({
+          ...soleRejectedWorkspace,
+          session: { ...soleRejectedWorkspace.session, selected_planning_mode: "delegated" },
+        });
+        await selectWorkspaceTab("Plan");
+        await userEvent.setup().click(screen.getByRole("radio", { name: /Delegated/ }));
+        expect(mockedUpdateWorkspacePlanningMode).toHaveBeenCalledExactlyOnceWith(tripId, "delegated");
+      }
 
       await selectWorkspaceTab("Map");
-      expect(screen.getByRole("heading", { name: "No active route" })).toBeInTheDocument();
+      expect(await screen.findByRole("heading", { name: "No active route" })).toBeInTheDocument();
       await act(async () => {
         pendingRefresh.resolve(soleActiveWorkspace);
       });

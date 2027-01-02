@@ -10,9 +10,9 @@ import { fileURLToPath } from "node:url";
 const frontend = new URL("../../frontend/", import.meta.url);
 const vitest = fileURLToPath(new URL("node_modules/vitest/vitest.mjs", frontend));
 
-for (const name of [
-  "keeps the sole route rejected when an earlier price-save refresh arrives",
-  "submits the newly previewed route from the Policy panel",
+for (const [name, expectedPassCount] of [
+  ["keeps the sole route rejected when an earlier price-save refresh arrives", 2],
+  ["submits the newly previewed route from the Policy panel", 1],
 ]) {
   test(name, async (t) => {
     const reportDirectory = await mkdtemp(join(tmpdir(), "workspace-regression-"));
@@ -36,6 +36,6 @@ for (const name of [
     const [exitCode, signal] = await once(child, "exit");
     assert.equal(exitCode, 0, `Vitest failed for ${name} (${signal ?? `exit ${exitCode}`})`);
     const report = JSON.parse(await readFile(reportPath, "utf8"));
-    assert.equal(report.numPassedTests, 1, `Expected to run the regression: ${name}`);
+    assert.equal(report.numPassedTests, expectedPassCount, `Expected all regressions for ${name}`);
   });
 }
