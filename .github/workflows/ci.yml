@@ -142,7 +142,7 @@ jobs:
           python scripts/check_full_product_verification.py --live-tpp off \
             --contract-report product-probe.json --browser-canary-result "${BROWSER_RESULT}" \
             | tee product-probe.log
-          grep -E '^product-probe(:| browser-canary:)' product-probe.log >> "$GITHUB_STEP_SUMMARY" || true
+          grep -E '^product-probe(:| browser-canary:)' product-probe.log >> "$GITHUB_STEP_SUMMARY"
       - name: Upload observed verdicts
         if: always()
         uses: actions/upload-artifact@v4
