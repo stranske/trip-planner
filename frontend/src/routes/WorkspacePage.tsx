@@ -94,6 +94,7 @@ import { MapPanel } from "./workspace/MapPanel";
 import { NotebookPanel } from "./workspace/NotebookPanel";
 import { PlanPanel } from "./workspace/PlanPanel";
 import { PolicyPanel as PolicyTabPanel } from "./workspace/PolicyPanel";
+import { refreshWorkspaceAfterPriceSave } from "./workspace/priceSaveRefresh";
 import {
   buildTimelineStops,
   isTimelineStopFocused,
@@ -1541,6 +1542,7 @@ function WorkspacePageContent({
   const planningModeBusyOwner = useRef(0);
   const decisionAnswerRequestVersionRef = useRef(0);
   const activeSavedScenarioAppliedVersionRef = useRef(0);
+  const routeStateVersionRef = useRef(0);
   const workspaceEpochRef = useRef(0);
   const rejectedPresentationIdsRef = useRef<Set<string>>(new Set());
   const answeredDecisionIdsDuringRecoveryRef = useRef<Set<string>>(new Set());
@@ -1602,6 +1604,7 @@ function WorkspacePageContent({
           return;
         }
         activeSavedScenarioAppliedVersionRef.current += 1;
+        routeStateVersionRef.current += 1;
         currentWorkspaceRef.current = mergeActiveSavedScenarioSwitch(
           currentWorkspaceRef.current,
           nextWorkspace
@@ -2104,6 +2107,7 @@ function WorkspacePageContent({
             rejectedPresentationIdsRef.current
           )
         : refreshedWorkspace;
+      routeStateVersionRef.current += 1;
       invalidatePendingFeedbackResponses();
       if (installsFreshPanel) {
         invalidateStaleFeedbackRecovery(true);
@@ -2171,6 +2175,7 @@ function WorkspacePageContent({
         workspaceIncludesActivity(currentWorkspaceRef.current, nextWorkspace) &&
         (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
       if (canReplacePanel) {
+        routeStateVersionRef.current += 1;
         invalidatePendingFeedbackResponses();
         invalidateStaleFeedbackRecovery(true);
         setPlannerError(null);
@@ -2231,6 +2236,7 @@ function WorkspacePageContent({
         workspaceIncludesActivity(currentWorkspaceRef.current, nextWorkspace) &&
         (!plannerOptionFeedbackBlockedRef.current || nextPresentationId !== null);
       if (canReplacePanel) {
+        routeStateVersionRef.current += 1;
         invalidatePendingFeedbackResponses();
         invalidateStaleFeedbackRecovery(true);
         setPlannerError(null);
@@ -2293,6 +2299,7 @@ function WorkspacePageContent({
       const answeredDecisionIds = new Set(answeredDecisionIdsDuringRecoveryRef.current);
       answeredDecisionIdsDuringRecoveryRef.current.clear();
       staleFeedbackRecoveryInstallVersion.current += 1;
+      routeStateVersionRef.current += 1;
       currentWorkspaceRef.current = mergeStalePlannerRefresh(
         currentWorkspaceRef.current,
         refreshedWorkspace,
@@ -2363,6 +2370,7 @@ function WorkspacePageContent({
         staleFeedbackConflictVersionRef.current === startConflictVersion
       ) {
         feedbackResponseFloorRef.current = requestVersion;
+        routeStateVersionRef.current += 1;
         invalidateStaleFeedbackRecovery(true);
         currentWorkspaceRef.current = nextWorkspace;
         setCurrentWorkspace(nextWorkspace);
@@ -2425,6 +2433,7 @@ function WorkspacePageContent({
     plannerSessionLoadVersion.current += 1;
     try {
       const nextWorkspace = await submitRouteOptionAction(trip.trip_id, optionId, actionType);
+      routeStateVersionRef.current += 1;
       invalidatePendingFeedbackResponses();
       invalidateStaleFeedbackRecovery(true);
       setPlannerError(null);
@@ -2705,19 +2714,34 @@ function WorkspacePageContent({
       setTripPrices(next);
       // Until the authoritative refresh succeeds, do not pair new prices with an old verdict.
       setCurrentWorkspace((current) => ({ ...current, proposal_state: null, view_model: null }));
-      // Re-read the workspace so the entered figure reaches Compare and the approval
-      // packet in the same interaction, rather than after a reload the traveller has no
-      // reason to expect.
-      const refreshed = await fetchWorkspace(trip.trip_id);
-      startTransition(() => {
-        setCurrentWorkspace(refreshed);
-        setScenarioSelection((current) => reconcileScenarioSelection(current, refreshed));
-        setProposalStatusMessage(
-          refreshed.proposal_state == null || refreshed.proposal_state.summary.evaluation_result_status === "stale"
-            ? "Needs a new policy check — re-run the policy check before approval."
-            : null
-        );
-      });
+      // Re-read the workspace so Compare and the approval packet show the saved price.
+      await refreshWorkspaceAfterPriceSave(
+        () => fetchWorkspace(trip.trip_id),
+        () => {
+          if (
+            !isMountedRef.current ||
+            currentWorkspaceRef.current.trip_record.trip.trip_id !== trip.trip_id
+          ) {
+            return null;
+          }
+          return {
+            workspaceEpoch: workspaceEpochRef.current,
+            routeStateVersion: routeStateVersionRef.current,
+          };
+        },
+        (refreshed) => {
+          startTransition(() => {
+            setCurrentWorkspace(refreshed);
+            setScenarioSelection((current) => reconcileScenarioSelection(current, refreshed));
+            setProposalStatusMessage(
+              refreshed.proposal_state == null ||
+                refreshed.proposal_state.summary.evaluation_result_status === "stale"
+                ? "Needs a new policy check — re-run the policy check before approval."
+                : null
+            );
+          });
+        }
+      );
     } catch (error) {
       setTripPricesError(error instanceof Error ? error.message : "Saving that price failed.");
     } finally {
@@ -3269,16 +3293,6 @@ function WorkspacePageContent({
       }
     }
   }
-
-  const policyPanelView = useMemo(
-    () =>
-      derivePolicyPanelView(currentWorkspace, {
-        onPrepare: handlePrepareApprovalPacket,
-        onRetry: handlePolicyServiceRetry,
-        onSatisfyPrecondition: handlePrepareApprovalPacket,
-      }),
-    [currentWorkspace, trip.trip_id]
-  );
 
   if (
     typeof window !== "undefined" &&
@@ -4259,7 +4273,11 @@ function WorkspacePageContent({
         <PolicyTabPanel labelledBy={workspaceTabButtonId("policy")}>
           <WorkspacePolicyPanel
             grid
-            view={policyPanelView}
+            view={derivePolicyPanelView(currentWorkspace, {
+              onPrepare: handlePrepareApprovalPacket,
+              onRetry: handlePolicyServiceRetry,
+              onSatisfyPrecondition: handlePrepareApprovalPacket,
+            })}
             busy={Boolean(proposalBusyLabel)}
             statusMessage={proposalStatusMessage ?? proposalBusyLabel ?? proposalError}
             lifecycleContent={
