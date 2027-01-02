@@ -2674,6 +2674,7 @@ function WorkspacePageContent({
       // packet in the same interaction, rather than after a reload the traveller has no
       // reason to expect.
       const workspaceEpochAtRefreshStart = workspaceEpochRef.current;
+      // Route mutations install their snapshots independently of this refresh.
       const routeStateVersionAtRefreshStart = routeStateVersionRef.current;
       const refreshed = await fetchWorkspace(trip.trip_id);
       if (
@@ -3234,15 +3235,11 @@ function WorkspacePageContent({
     }
   }
 
-  const policyPanelView = useMemo(
-    () =>
-      derivePolicyPanelView(currentWorkspace, {
-        onPrepare: handlePrepareApprovalPacket,
-        onRetry: handlePolicyServiceRetry,
-        onSatisfyPrecondition: handlePrepareApprovalPacket,
-      }),
-    [currentWorkspace, trip.trip_id, selectedScenarioId]
-  );
+  const policyPanelView = derivePolicyPanelView(currentWorkspace, {
+    onPrepare: handlePrepareApprovalPacket,
+    onRetry: handlePolicyServiceRetry,
+    onSatisfyPrecondition: handlePrepareApprovalPacket,
+  });
 
   if (
     typeof window !== "undefined" &&
