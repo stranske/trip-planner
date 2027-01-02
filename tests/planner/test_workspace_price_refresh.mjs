@@ -56,6 +56,27 @@ test("a delayed price refresh cannot replace a reloaded workspace", async () => 
   await refresh;
 });
 
+test("a new price refresh can apply after a route change invalidates an earlier refresh", async () => {
+  const delayedResponse = Promise.withResolvers();
+  const appliedWorkspaces = [];
+  let routeStateVersion = 0;
+  const readVersion = () => ({ workspaceEpoch: 0, routeStateVersion });
+  const applyWorkspace = (next) => appliedWorkspaces.push(next);
+  const firstRefresh = refreshWorkspaceAfterPriceSave(
+    () => delayedResponse.promise,
+    readVersion,
+    applyWorkspace
+  );
+
+  routeStateVersion += 1;
+  const currentWorkspace = { ...rejectedWorkspace, budget_state: { total: 620 } };
+  await refreshWorkspaceAfterPriceSave(async () => currentWorkspace, readVersion, applyWorkspace);
+  delayedResponse.resolve(activeWorkspace);
+  await firstRefresh;
+
+  assert.deepEqual(appliedWorkspaces, [currentWorkspace]);
+});
+
 test("a failed price refresh is obsolete after a newer route state is installed", async () => {
   const response = Promise.withResolvers();
   let routeStateVersion = 0;
