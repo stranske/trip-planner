@@ -282,3 +282,127 @@ def test_in_trip_event_with_stale_session_state_id_returns_traveller_safe_reason
             response = writer.post(event_path, json=event.to_dict())
             assert response.status_code == 400
             assert "The planner session is out of date." in response.json()["detail"]
+
+
+def test_distinct_closures_have_distinct_summaries_and_cannot_be_activated_without_itinerary(
+    tmp_path, monkeypatch
+):
+    with (
+        sequential_restart_clients(
+            tmp_path / "in-trip-pending-activation.sqlite",
+            monkeypatch,
+            email="in-trip-pending@example.test",
+        ) as (clients, _),
+        clients() as writer,
+    ):
+        trip_id = _business_trip(writer)
+        workspace_path = f"/api/workspace/{trip_id}"
+        event_path = f"/api/planner/{trip_id}/in-trip-events"
+        before = _checked(writer.get(workspace_path))
+        session = before["session"]
+        original_id = session["current_saved_scenario_id"]
+        assert original_id is not None
+
+        first_closure = replace(
+            _load_event("closure_driven_replan.json"),
+            trigger_event_id="trigger:closure-museum",
+            trip_id=trip_id,
+            session_state_id=session["session_state_id"],
+            affected_saved_scenario_id=original_id,
+            affected_checkpoint_id=session["current_checkpoint_id"],
+            summary="National museum closed unexpectedly for structural repairs.",
+        )
+        second_closure = replace(
+            first_closure,
+            trigger_event_id="trigger:closure-shrine",
+            summary="Hillside shrine trail closed after overnight storm damage.",
+        )
+        _checked(writer.post(event_path, json=first_closure.to_dict()))
+        _checked(writer.post(event_path, json=second_closure.to_dict()))
+
+        after = _checked(writer.get(workspace_path))
+        revisions = [
+            row
+            for row in after["saved_scenarios"]
+            if row["versions"][0]["label"] == "in_trip_revision"
+        ]
+        assert len(revisions) == 2
+        summaries = [row["versions"][0]["summary"] for row in revisions]
+        assert len(set(summaries)) == 2
+        assert any("National museum closed" in summary for summary in summaries)
+        assert any("Hillside shrine trail closed" in summary for summary in summaries)
+        for revision in revisions:
+            version = revision["versions"][0]
+            assert version["snapshot_refs"]["itinerary_scenario_id"] is None
+            assert "pending-replan" in version["tags"]
+
+        activation = writer.put(
+            f"/api/workspace/{trip_id}/active-saved-scenario",
+            json={"saved_scenario_id": revisions[0]["saved_scenario_id"]},
+        )
+        assert activation.status_code == 400, activation.text
+        assert "revised itinerary" in activation.json()["detail"]
+        still_original = _checked(writer.get(workspace_path))
+        assert still_original["session"]["current_saved_scenario_id"] == original_id
+
+
+def test_day_segment_delay_and_budget_drift_succeed_without_saving_revision(tmp_path, monkeypatch):
+    with (
+        sequential_restart_clients(
+            tmp_path / "in-trip-no-saved-idea.sqlite",
+            monkeypatch,
+            email="in-trip-no-save@example.test",
+        ) as (clients, _),
+        clients() as writer,
+    ):
+        trip_id = _business_trip(writer)
+        workspace_path = f"/api/workspace/{trip_id}"
+        event_path = f"/api/planner/{trip_id}/in-trip-events"
+        before = _checked(writer.get(workspace_path))
+        session = before["session"]
+        original_saved_ids = {row["saved_scenario_id"] for row in before["saved_scenarios"]}
+
+        delay_event = replace(
+            _load_event("closure_driven_replan.json"),
+            trigger_event_id="trigger:delay-day-segment",
+            trip_id=trip_id,
+            session_state_id=session["session_state_id"],
+            trigger_kind="delay",
+            severity="disruptive",
+            change_scope="day_segment",
+            affected_saved_scenario_id=session["current_saved_scenario_id"],
+            affected_checkpoint_id=session["current_checkpoint_id"],
+            summary="Afternoon train delayed by 45 minutes.",
+        )
+        delay_reply = _checked(writer.post(event_path, json=delay_event.to_dict()))
+        delay_blocks = [
+            block["metadata"]
+            for message in delay_reply["messages"]
+            for block in message["structured_blocks"]
+            if block["kind"] == "in_trip_turn"
+            and block["metadata"]["trigger_event_id"] == delay_event.trigger_event_id
+        ]
+        assert len(delay_blocks) == 1
+        assert delay_blocks[0]["saved_scenario_id"] is None
+        assert delay_blocks[0]["replanning_request"]["replanning_kind"] == "ignore"
+
+        budget_event = replace(
+            delay_event,
+            trigger_event_id="trigger:budget-drift-segment",
+            trigger_kind="budget_drift",
+            summary="Hotel rate rose above the daily target.",
+        )
+        budget_reply = _checked(writer.post(event_path, json=budget_event.to_dict()))
+        budget_blocks = [
+            block["metadata"]
+            for message in budget_reply["messages"]
+            for block in message["structured_blocks"]
+            if block["kind"] == "in_trip_turn"
+            and block["metadata"]["trigger_event_id"] == budget_event.trigger_event_id
+        ]
+        assert len(budget_blocks) == 1
+        assert budget_blocks[0]["saved_scenario_id"] is None
+        assert budget_blocks[0]["replanning_request"]["replanning_kind"] == "rerank"
+
+        after = _checked(writer.get(workspace_path))
+        assert {row["saved_scenario_id"] for row in after["saved_scenarios"]} == original_saved_ids

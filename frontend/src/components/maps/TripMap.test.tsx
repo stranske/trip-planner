@@ -516,6 +516,33 @@ describe("TripMap", () => {
       within(previewChips).getByRole("button", { name: "2. Fjord-focus route" })
     ).toHaveAttribute("aria-pressed", "true");
   });
+
+  it("does not fall back to the lead route when suppressFallbackRoute is set without an explicit selection", () => {
+    const onSelectScenario = vi.fn();
+    render(
+      <TripMap
+        comparison={comparison}
+        activeScenarioId={null}
+        onSelectScenario={onSelectScenario}
+        bundles={bundles}
+        feasibilitySummary={feasibilitySummary}
+        tripPrimaryRegions={["Sweden", "Norway"]}
+        tripMode="leisure"
+        policyPosture={null}
+        activeScope="global"
+        selectedSegmentId={null}
+        onScopeChange={vi.fn()}
+        onSelectSegment={vi.fn()}
+        compactLayout={false}
+        suppressFallbackRoute
+      />
+    );
+
+    expect(screen.getByRole("heading", { name: "Revised route is not ready yet" })).toBeInTheDocument();
+    expect(screen.queryByText(/Route sketch for/i)).not.toBeInTheDocument();
+    fireEvent.click(screen.getByRole("button", { name: "1. Rail-first route" }));
+    expect(onSelectScenario).toHaveBeenCalledWith("route-option:rail-first");
+  });
 });
 
 

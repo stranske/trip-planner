@@ -165,13 +165,15 @@ export type BudgetWorkspaceState = {
 export type SavedScenarioRecord = {
   saved_scenario_id: string;
   current_version_id: string;
+  tags?: string[];
   versions: Array<{
     version_id: string;
     title: string;
     label: string;
     summary: string;
+    tags?: string[];
     snapshot_refs: {
-      itinerary_scenario_id?: string;
+      itinerary_scenario_id?: string | null;
     };
   }>;
 };

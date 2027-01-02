@@ -32,6 +32,7 @@ export function TripMap({
   onScopeChange,
   onSelectSegment,
   compactLayout,
+  suppressFallbackRoute = false,
 }: {
   comparison: RuntimeScenarioComparison;
   scenarioComparisonSummary?: string | null;
@@ -51,6 +52,7 @@ export function TripMap({
   onScopeChange: (scope: MapViewScope) => void;
   onSelectSegment: (segmentId: string | null) => void;
   compactLayout: boolean;
+  suppressFallbackRoute?: boolean;
 }) {
   const eligibleScenarios = comparison.scenarios.filter(
     (scenario) => scenario.state !== "rejected" && scenario.status !== "rejected"
@@ -59,24 +61,37 @@ export function TripMap({
     (activeScenarioId != null
       ? comparison.scenarios.find((scenario) => scenario.scenario_id === activeScenarioId)
       : undefined) ??
-    eligibleScenarios.find((scenario) => scenario.scenario_id === comparison.lead_scenario_id) ??
-    eligibleScenarios[0] ??
-    null;
+    (suppressFallbackRoute
+      ? null
+      : (eligibleScenarios.find((scenario) => scenario.scenario_id === comparison.lead_scenario_id) ??
+        eligibleScenarios[0] ??
+        null));
   if (activeScenario == null) {
     const hasRejectedRoutes =
       comparison.scenarios.length > 0 && eligibleScenarios.length === 0;
+    const isPendingRevisionState = suppressFallbackRoute && eligibleScenarios.length > 0;
     return (
       <section className="status-card map-card">
-        <p className="status-label">{hasRejectedRoutes ? "Trip map" : "Map surface"}</p>
-        <h2>{hasRejectedRoutes ? "No active route" : "Route context is not ready"}</h2>
-        <p className="muted-copy">
-          {hasRejectedRoutes
-            ? "All measured routes have been rejected. Reopen a route in Compare or select one below to inspect it on the map."
-            : "The workspace needs ranked scenario output before it can render a route-aware map preview."}
+        <p className="status-label">
+          {hasRejectedRoutes || isPendingRevisionState ? "Trip map" : "Map surface"}
         </p>
-        {hasRejectedRoutes ? (
+        <h2>
+          {isPendingRevisionState
+            ? "Revised route is not ready yet"
+            : hasRejectedRoutes
+              ? "No active route"
+              : "Route context is not ready"}
+        </h2>
+        <p className="muted-copy">
+          {isPendingRevisionState
+            ? "The active in-trip revision does not include a revised itinerary yet. Select an existing route below only if you want to inspect it on the map."
+            : hasRejectedRoutes
+              ? "All measured routes have been rejected. Reopen a route in Compare or select one below to inspect it on the map."
+              : "The workspace needs ranked scenario output before it can render a route-aware map preview."}
+        </p>
+        {hasRejectedRoutes || isPendingRevisionState ? (
           <div className="map-scenario-toggle" aria-label="Map scenario previews">
-            {comparison.scenarios.map((scenario) => (
+            {(isPendingRevisionState ? eligibleScenarios : comparison.scenarios).map((scenario) => (
               <button
                 key={scenario.scenario_id}
                 type="button"

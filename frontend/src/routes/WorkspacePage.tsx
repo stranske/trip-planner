@@ -101,6 +101,10 @@ import {
   timelineStopLabels,
   type RouteSegmentFocus,
 } from "./workspace/timeline";
+import {
+  describeInTripSubmitOutcome,
+  isPendingInTripRevision,
+} from "./workspace/inTripRevisions";
 import { formatMoney } from "../lib/money";
 import { googleFlightsSearchUrl } from "../lib/fareSearch";
 import { NOT_MEASURED, describeAvailability } from "../lib/metrics";
@@ -280,6 +284,23 @@ function resolveEligibleComparisonScenario(
   );
 }
 
+function resolveEligibleScenarios(workspace: WorkspaceData) {
+  const comparison = resolveRouteComparison(workspace);
+  const rejectedIds = new Set(
+    comparison.scenarios
+      .filter((scenario) => isRejectedComparisonScenario(scenario))
+      .map((scenario) => scenario.scenario_id)
+  );
+  const eligibleScenarios = workspace.scenario_search.scenarios.filter(
+    (scenario) => !rejectedIds.has(scenario.scenario_id)
+  );
+  return {
+    comparison,
+    eligibleScenarios,
+    eligibleScenarioIds: new Set(eligibleScenarios.map((scenario) => scenario.scenario_id)),
+  };
+}
+
 function resolveActiveScenario(workspace: WorkspaceData) {
   const currentSavedScenarioId = workspace.session.current_saved_scenario_id;
   const savedScenario =
@@ -290,26 +311,27 @@ function resolveActiveScenario(workspace: WorkspaceData) {
     (version) => version.version_id === savedScenario.current_version_id
   );
   const itineraryScenarioId = activeVersion?.snapshot_refs.itinerary_scenario_id;
-  const comparison = resolveRouteComparison(workspace);
-  const rejectedIds = new Set(
-    comparison.scenarios
-      .filter((scenario) => isRejectedComparisonScenario(scenario))
-      .map((scenario) => scenario.scenario_id)
-  );
-  const eligibleScenarios = workspace.scenario_search.scenarios.filter(
-    (scenario) => !rejectedIds.has(scenario.scenario_id)
-  );
+  const { comparison, eligibleScenarios, eligibleScenarioIds } = resolveEligibleScenarios(workspace);
 
   const matchedScenario = eligibleScenarios.find(
     (scenario) => scenario.scenario_id === itineraryScenarioId
+  );
+  const pendingRevision = isPendingInTripRevision(
+    savedScenario,
+    activeVersion,
+    eligibleScenarioIds
   );
 
   return {
     savedScenario,
     activeVersion,
-    scenario: matchedScenario ??
-      eligibleScenarios.find((scenario) => scenario.scenario_id === comparison.lead_scenario_id) ??
-      eligibleScenarios[0] ?? null,
+    isPendingRevision: pendingRevision,
+    scenario: pendingRevision
+      ? null
+      : (matchedScenario ??
+        eligibleScenarios.find((scenario) => scenario.scenario_id === comparison.lead_scenario_id) ??
+        eligibleScenarios[0] ??
+        null),
   };
 }
 
@@ -324,7 +346,11 @@ function resolveMapScenarioId(workspace: WorkspaceData): string | null {
       .filter((scenario) => !isRejectedComparisonScenario(scenario))
       .map((scenario) => scenario.scenario_id)
   );
-  const activeScenario = resolveActiveScenario(workspace).scenario;
+  const activeResolution = resolveActiveScenario(workspace);
+  if (activeResolution.isPendingRevision) {
+    return null;
+  }
+  const activeScenario = activeResolution.scenario;
   if (
     activeScenario?.scenario_id &&
     (comparison.scenarios.length === 0 || eligibleIds.has(activeScenario.scenario_id))
@@ -338,6 +364,12 @@ function reconcileScenarioSelection(
   current: ScenarioSelectionState,
   nextWorkspace: WorkspaceData
 ): ScenarioSelectionState {
+  if (!current.isExplicit && resolveActiveScenario(nextWorkspace).isPendingRevision) {
+    return {
+      scenarioId: null,
+      isExplicit: false,
+    };
+  }
   const scenarios = resolveRouteComparison(nextWorkspace).scenarios;
   if (current.scenarioId !== null) {
     const matched = scenarios.find((scenario) => scenario.scenario_id === current.scenarioId);
@@ -595,6 +627,7 @@ function ScenarioSummaryCard({
   savedScenario,
   activeVersion,
   isActive,
+  pendingRevisionNote,
   useBusy,
   useDisabled,
   useError,
@@ -603,6 +636,7 @@ function ScenarioSummaryCard({
   savedScenario: SavedScenarioRecord;
   activeVersion: SavedScenarioRecord["versions"][number] | undefined;
   isActive: boolean;
+  pendingRevisionNote: string | null;
   useBusy: boolean;
   useDisabled: boolean;
   useError: string | null;
@@ -613,7 +647,9 @@ function ScenarioSummaryCard({
       <p className="scenario-kicker">{activeVersion?.label ?? "saved"}</p>
       <h3>{activeVersion?.title ?? savedScenario.saved_scenario_id}</h3>
       <p>{activeVersion?.summary ?? "No saved summary yet."}</p>
-      {isActive ? null : (
+      {pendingRevisionNote ? (
+        <p className="muted-copy">{pendingRevisionNote}</p>
+      ) : isActive ? null : (
         <>
           <button
             type="button"
@@ -1679,12 +1715,16 @@ function WorkspacePageContent({
       });
       setSelectedMapScope("regional");
       setSelectedSegmentId(null);
+      clearInTripRequest();
+      resetInTripDisruptionForm();
     } else {
       setScenarioSelection((current) => reconcileScenarioSelection(current, workspace));
     }
     setPlannerConversationNotice(null);
     setRouteOptionSuccess(null);
     setNotebookSuccess(null);
+    setInTripNotice(null);
+    setInTripError(null);
     if (previousWorkspace !== workspace) {
       setShowWorkspaceDebugDetails(false);
     }
@@ -1878,11 +1918,12 @@ function WorkspacePageContent({
   const { trip } = currentWorkspace.trip_record;
   const productView = currentWorkspace.view_model;
   const activeScenario = resolveActiveScenario(currentWorkspace);
+  const { eligibleScenarioIds } = resolveEligibleScenarios(currentWorkspace);
   const routeComparison = resolveRouteComparison(currentWorkspace);
   const selectedRuntimeScenario =
     routeComparison.scenarios.find(
       (scenario) => scenario.scenario_id === (selectedScenarioId ?? activeScenario.scenario?.scenario_id)
-    ) ?? resolveEligibleComparisonScenario(routeComparison);
+    ) ?? (activeScenario.isPendingRevision ? null : resolveEligibleComparisonScenario(routeComparison));
   const timelineRouteSequence =
     selectedRuntimeScenario?.route_sequence ??
     activeScenario.scenario?.scenario_summary.route_sequence ??
@@ -2003,10 +2044,20 @@ function WorkspacePageContent({
   }
 
   async function handleUseSavedScenario(savedScenarioId: string) {
-    const tripId = currentWorkspaceRef.current.trip_record.trip.trip_id;
+    const latestWorkspace = currentWorkspaceRef.current;
+    const tripId = latestWorkspace.trip_record.trip.trip_id;
+    const targetScenario = latestWorkspace.saved_scenarios.find(
+      (scenario) => scenario.saved_scenario_id === savedScenarioId
+    );
+    const targetVersion = targetScenario?.versions.find(
+      (version) => version.version_id === targetScenario.current_version_id
+    );
+    const { eligibleScenarioIds: latestEligibleScenarioIds } =
+      resolveEligibleScenarios(latestWorkspace);
     if (
       getInFlightActiveSavedScenarioId(tripId) !== null ||
-      savedScenarioId === currentWorkspaceRef.current.session.current_saved_scenario_id
+      savedScenarioId === latestWorkspace.session.current_saved_scenario_id ||
+      isPendingInTripRevision(targetScenario, targetVersion, latestEligibleScenarioIds)
     ) {
       return;
     }
@@ -2106,6 +2157,16 @@ function WorkspacePageContent({
         setPlannerBusyLabel(null);
         setPlannerConversationBusyLabel(null);
       }
+      const previousWorkspace = currentWorkspaceRef.current;
+      const { eligibleScenarioIds: nextEligibleScenarioIds } =
+        resolveEligibleScenarios(mergedWorkspace);
+      const inTripSubmitNotice = describeInTripSubmitOutcome(
+        nextPlannerSession,
+        payload.trigger_event_id,
+        previousWorkspace.saved_scenarios,
+        mergedWorkspace.saved_scenarios,
+        nextEligibleScenarioIds
+      );
       currentWorkspaceRef.current = mergedWorkspace;
       startTransition(() => {
         if (installsFreshPanel) {
@@ -2114,9 +2175,7 @@ function WorkspacePageContent({
         setCurrentWorkspace(mergedWorkspace);
         setScenarioSelection((current) => reconcileScenarioSelection(current, mergedWorkspace));
         resetInTripDisruptionForm();
-        setInTripNotice(
-          "Saved a proposed revision under Saved ideas. Choose Use this idea when you are ready to switch."
-        );
+        setInTripNotice(inTripSubmitNotice);
       });
     } catch (error) {
       if (
@@ -3578,8 +3637,8 @@ function WorkspacePageContent({
             <p className="status-label">Mid-trip change</p>
             <h2 id="in-trip-event-form-title">Report what changed</h2>
             <p className="muted-copy">
-              Describe the disruption. The planner will save a revised route idea without changing
-              your active plan until you choose it.
+              Describe what changed. The planner records the update and queues a pending revision
+              when replanning is needed, without changing your active plan.
             </p>
             {inTripNotice ? (
               <p className="planner-inline-success" role="status">
@@ -3724,6 +3783,13 @@ function WorkspacePageContent({
               const isActive =
                 savedScenario.saved_scenario_id ===
                 currentWorkspace.session.current_saved_scenario_id;
+              const pendingRevisionNote = isPendingInTripRevision(
+                savedScenario,
+                activeVersion,
+                eligibleScenarioIds
+              )
+                ? "Pending replan — no revised itinerary is ready to use yet."
+                : null;
               const useBusy = activeSavedScenarioBusyId === savedScenario.saved_scenario_id;
               const useDisabled = activeSavedScenarioBusyId !== null;
 
@@ -3733,6 +3799,7 @@ function WorkspacePageContent({
                   savedScenario={savedScenario}
                   activeVersion={activeVersion}
                   isActive={isActive}
+                  pendingRevisionNote={pendingRevisionNote}
                   useBusy={useBusy}
                   useDisabled={useDisabled}
                   useError={
@@ -3978,6 +4045,7 @@ function WorkspacePageContent({
               onScopeChange={setSelectedMapScope}
               onSelectSegment={setSelectedSegmentId}
               compactLayout={isCompactLayout}
+              suppressFallbackRoute={activeScenario.isPendingRevision}
             />
 
             <section className={STATUS_CARD_CLASS}>

@@ -250,6 +250,14 @@
     },
     {
       "file": "frontend/src/components/maps/TripMap.test.tsx",
+      "test": "does not fall back to the lead route when suppressFallbackRoute is set without an explicit selection",
+      "seam": "maps",
+      "classification": "intentional_component",
+      "boundary": "TripMap rendering, scenario/marker controls",
+      "limit": "Synthetic props/fixture data; not live provider proof."
+    },
+    {
+      "file": "frontend/src/components/maps/TripMap.test.tsx",
       "test": "selects canonical marker details and linked notes from an SDK click",
       "seam": "maps",
       "classification": "exercised_offline",
