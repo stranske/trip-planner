@@ -856,6 +856,7 @@ export type BudgetPlanUpsertPayload = {
   title: string;
   currency: string;
   current_scenario_budget_id?: string | null;
+  expected_updated_at?: string | null;
   tags?: string[];
   notes?: string[];
   scenario_budgets: Array<{
@@ -1368,6 +1369,14 @@ export async function submitRouteOptionAction(
     body: JSON.stringify({
       action_type: actionType,
     }),
+  });
+}
+
+export async function fetchWorkspaceBudget(tripId: string): Promise<BudgetWorkspaceState> {
+  return fetchJson<BudgetWorkspaceState>({
+    path: `/api/workspace/${tripId}/budget`,
+    method: "GET",
+    credentials: "include",
   });
 }
 

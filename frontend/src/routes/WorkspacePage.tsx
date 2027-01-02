@@ -13,6 +13,7 @@ import {
   fetchPlannerSession,
   fetchTripPrices,
   fetchWorkspace,
+  fetchWorkspaceBudget,
   prepareWorkspaceProposalHandoff,
   submitWorkspacePortalHandoff,
   refreshWorkspacePortalReceipt,
@@ -1494,6 +1495,7 @@ function WorkspacePageContent({
   const [inTripNotice, setInTripNotice] = useState<string | null>(null);
   const [showWorkspaceDebugDetails, setShowWorkspaceDebugDetails] = useState(false);
   const [budgetError, setBudgetError] = useState<string | null>(null);
+  const [budgetRefreshFailed, setBudgetRefreshFailed] = useState(false);
   const [tripPrices, setTripPrices] = useState<TripPricesState | null>(null);
   // Who is requesting approval, for the packet. Read from the session endpoint rather than
   // the root route's loader, so the page does not depend on which router renders it.
@@ -1652,6 +1654,9 @@ function WorkspacePageContent({
     previousWorkspaceRef.current = workspace;
     if (previousWorkspace !== workspace) {
       workspaceEpochRef.current += 1;
+      setBudgetBusyLabel(null);
+      setBudgetError(null);
+      setBudgetRefreshFailed(false);
       proposalRefreshVersion.current += 1;
       invalidatePendingFeedbackResponses();
       planningModeRequestVersionRef.current += 1;
@@ -2576,18 +2581,54 @@ function WorkspacePageContent({
     plannerConversationTextareaRef.current?.focus();
   }
 
-  async function handleBudgetSave(payload: BudgetPlanUpsertPayload) {
+  async function refreshBudgetAfterConflict() {
+    const startWorkspaceEpoch = workspaceEpochRef.current;
+    const isCurrentWorkspace = () =>
+      isMountedRef.current && workspaceEpochRef.current === startWorkspaceEpoch;
+    setBudgetBusyLabel("Refreshing workspace budget...");
+    try {
+      const refreshedBudgetState = await fetchWorkspaceBudget(trip.trip_id);
+      if (isCurrentWorkspace()) {
+        setCurrentWorkspace((current) => mergeWorkspaceBudgetState(current, refreshedBudgetState));
+        setBudgetRefreshFailed(false);
+      }
+    } catch {
+      if (isCurrentWorkspace()) {
+        setBudgetRefreshFailed(true);
+      }
+    } finally {
+      if (isCurrentWorkspace()) {
+        setBudgetBusyLabel(null);
+      }
+    }
+  }
+
+  async function handleBudgetSave(payload: BudgetPlanUpsertPayload): Promise<boolean> {
+    const startWorkspaceEpoch = workspaceEpochRef.current;
     setBudgetError(null);
     setBudgetBusyLabel("Saving workspace budget...");
     try {
       const nextBudgetState = await saveWorkspaceBudget(trip.trip_id, payload);
+      if (!isMountedRef.current || workspaceEpochRef.current !== startWorkspaceEpoch) {
+        return false;
+      }
       startTransition(() => {
         setCurrentWorkspace((current) => mergeWorkspaceBudgetState(current, nextBudgetState));
       });
+      return true;
     } catch (error) {
+      if (!isMountedRef.current || workspaceEpochRef.current !== startWorkspaceEpoch) {
+        return false;
+      }
       setBudgetError(error instanceof Error ? error.message : "Budget plan update failed.");
+      if (getApiClientErrorStatus(error) === 409) {
+        await refreshBudgetAfterConflict();
+      }
+      return false;
     } finally {
-      setBudgetBusyLabel(null);
+      if (isMountedRef.current && workspaceEpochRef.current === startWorkspaceEpoch) {
+        setBudgetBusyLabel(null);
+      }
     }
   }
 
@@ -2684,18 +2725,29 @@ function WorkspacePageContent({
     }
   }
 
-  async function handleSpendRecord(payload: ActualSpendEventUpsertPayload) {
+  async function handleSpendRecord(payload: ActualSpendEventUpsertPayload): Promise<boolean> {
+    const startWorkspaceEpoch = workspaceEpochRef.current;
     setBudgetError(null);
     setBudgetBusyLabel("Recording actual spend...");
     try {
       const nextBudgetState = await recordWorkspaceSpendEvent(trip.trip_id, payload);
+      if (!isMountedRef.current || workspaceEpochRef.current !== startWorkspaceEpoch) {
+        return false;
+      }
       startTransition(() => {
         setCurrentWorkspace((current) => mergeWorkspaceBudgetState(current, nextBudgetState));
       });
+      return true;
     } catch (error) {
+      if (!isMountedRef.current || workspaceEpochRef.current !== startWorkspaceEpoch) {
+        return false;
+      }
       setBudgetError(error instanceof Error ? error.message : "Spend entry failed.");
+      return false;
     } finally {
-      setBudgetBusyLabel(null);
+      if (isMountedRef.current && workspaceEpochRef.current === startWorkspaceEpoch) {
+        setBudgetBusyLabel(null);
+      }
     }
   }
 
@@ -4145,6 +4197,7 @@ function WorkspacePageContent({
                 tripMode={trip.mode}
                 busyLabel={budgetBusyLabel}
                 errorMessage={budgetError}
+                onRetryBudgetRefresh={budgetRefreshFailed ? refreshBudgetAfterConflict : undefined}
                 onSaveBudget={handleBudgetSave}
                 onRecordSpend={handleSpendRecord}
               />

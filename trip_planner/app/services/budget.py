@@ -35,12 +35,31 @@ class WorkspaceBudgetNotFoundError(ValueError):
     """Raised when a workspace budget or trip does not exist for the user."""
 
 
+class WorkspaceBudgetConflictError(ValueError):
+    """Raised when a budget update conflicts with current persisted state."""
+
+
+class WorkspaceBudgetRevisionConflictError(WorkspaceBudgetConflictError):
+    """Raised when a budget update targets a stale budget revision."""
+
+
+class WorkspaceBudgetVariantInUseError(WorkspaceBudgetConflictError):
+    """Raised when a budget update removes a scenario variant referenced by spend."""
+
+
 class WorkspaceBudgetPlanCurrencyMismatchError(ValueError):
     """Raised when a proposed plan currency conflicts with recorded spending."""
 
 
 class WorkspaceBudgetSpendCurrencyMismatchError(Exception):
     """Raised when persisted spend cannot be totaled in the plan currency."""
+
+
+class _UnsetBudgetRevision:
+    """Sentinel distinguishing an omitted expected_updated_at from explicit None."""
+
+
+UNSET_BUDGET_REVISION = _UnsetBudgetRevision()
 
 
 def _state_fixture_dir(kind: str) -> Traversable:
@@ -68,7 +87,7 @@ def _to_decimal_amount(value: float) -> Decimal:
 def _next_session_timestamp(current_value: str | None) -> str:
     now = datetime.now(UTC)
     if current_value:
-        current_dt = datetime.fromisoformat(current_value.replace("Z", "+00:00"))
+        current_dt = datetime.fromisoformat(current_value)
         if now <= current_dt:
             now = current_dt + timedelta(microseconds=1)
     return _isoformat(now)
@@ -426,6 +445,58 @@ def _commit_budget_payload(db_session: Session, *, record: PersistedTrip) -> dic
     return payload
 
 
+def _validate_budget_plan_update(
+    db_session: Session,
+    *,
+    trip_id: str,
+    existing: PersistedBudgetPlan | None,
+    budget_plan: BudgetPlan,
+    expected_updated_at: str | None | _UnsetBudgetRevision,
+) -> None:
+    if not isinstance(expected_updated_at, _UnsetBudgetRevision):
+        current_updated_at = existing.updated_at if existing is not None else None
+        if expected_updated_at != current_updated_at:
+            raise WorkspaceBudgetRevisionConflictError(
+                "The workspace budget changed since it was loaded; refresh before saving."
+            )
+
+    mismatched_currency = db_session.scalar(
+        select(PersistedActualSpendEvent.currency)
+        .where(PersistedActualSpendEvent.trip_id == trip_id)
+        .where(PersistedActualSpendEvent.currency != budget_plan.currency)
+        .limit(1)
+    )
+    if mismatched_currency is not None:
+        raise WorkspaceBudgetPlanCurrencyMismatchError(
+            f"Budget currency {budget_plan.currency} conflicts with {mismatched_currency} spend."
+        )
+
+    if existing is None:
+        return
+
+    existing_scenario_ids = {
+        item["scenario_budget_id"]
+        for item in existing.scenario_budgets
+        if isinstance(item, dict) and isinstance(item.get("scenario_budget_id"), str)
+    }
+    next_scenario_ids = {scenario.scenario_budget_id for scenario in budget_plan.scenario_budgets}
+    removed_scenario_ids = existing_scenario_ids - next_scenario_ids
+    if not removed_scenario_ids:
+        return
+
+    orphaned_scenario_id = db_session.scalar(
+        select(PersistedActualSpendEvent.scenario_budget_id)
+        .where(PersistedActualSpendEvent.trip_id == trip_id)
+        .where(PersistedActualSpendEvent.scenario_budget_id.in_(removed_scenario_ids))
+        .limit(1)
+    )
+    if orphaned_scenario_id is not None:
+        raise WorkspaceBudgetVariantInUseError(
+            f"Cannot remove budget variant '{orphaned_scenario_id}' "
+            "because spend events reference it."
+        )
+
+
 def upsert_workspace_budget_plan(
     db_session: Session,
     *,
@@ -438,6 +509,7 @@ def upsert_workspace_budget_plan(
     notes: list[str],
     scenario_budgets: list[dict[str, Any]],
     summary: str = "",
+    expected_updated_at: str | None | _UnsetBudgetRevision = UNSET_BUDGET_REVISION,
 ) -> dict[str, Any]:
     record = _get_owned_trip_record(db_session, user=user, trip_id=trip_id, for_update=True)
     existing = db_session.scalar(
@@ -445,7 +517,7 @@ def upsert_workspace_budget_plan(
         .where(PersistedBudgetPlan.trip_id == record.trip_id)
         .where(PersistedBudgetPlan.user_id == record.user_id)
     )
-    now = _next_session_timestamp(None)
+    now = _next_session_timestamp(existing.updated_at if existing is not None else None)
     plan_id = existing.budget_plan_id if existing is not None else f"budget-plan:{record.trip_id}"
     normalized_scenarios: list[dict[str, Any]] = []
     for index, scenario_payload in enumerate(scenario_budgets):
@@ -495,16 +567,13 @@ def upsert_workspace_budget_plan(
         }
     )
 
-    mismatched_currency = db_session.scalar(
-        select(PersistedActualSpendEvent.currency)
-        .where(PersistedActualSpendEvent.trip_id == record.trip_id)
-        .where(PersistedActualSpendEvent.currency != budget_plan.currency)
-        .limit(1)
+    _validate_budget_plan_update(
+        db_session,
+        trip_id=record.trip_id,
+        existing=existing,
+        budget_plan=budget_plan,
+        expected_updated_at=expected_updated_at,
     )
-    if mismatched_currency is not None:
-        raise WorkspaceBudgetPlanCurrencyMismatchError(
-            f"Budget currency {budget_plan.currency} conflicts with {mismatched_currency} spend."
-        )
 
     if existing is None:
         existing = PersistedBudgetPlan(

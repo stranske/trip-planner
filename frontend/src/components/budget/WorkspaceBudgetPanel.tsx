@@ -11,9 +11,19 @@ type BudgetAllocationDraft = {
   category_key: string;
   label: string;
   planned_amount: string;
+  flexibility: string;
+  notes: string[];
 };
 
 type BudgetFormState = {
+  syncedRevision: string;
+  budgetPlanId: string | null;
+  baseUpdatedAt: string | null;
+  scenarioBudgetId: string | null;
+  savedScenarioId: string | null;
+  scenarioSummary: string;
+  scenarioTags: string[];
+  scenarioNotes: string[];
   title: string;
   currency: string;
   scenarioTitle: string;
@@ -88,6 +98,8 @@ function buildAllocationDrafts(budgetState: BudgetWorkspaceState): BudgetAllocat
         allocation?.planned_amount != null && allocation.planned_amount > 0
           ? allocation.planned_amount.toString()
           : "",
+      flexibility: allocation?.flexibility ?? summary?.flexibility ?? "flexible",
+      notes: allocation?.notes ? [...allocation.notes] : [],
     };
   });
 }
@@ -97,6 +109,14 @@ function buildBudgetFormState(budgetState: BudgetWorkspaceState, tripMode: strin
   const activeScenario = getActiveScenario(budgetState);
 
   return {
+    syncedRevision: budgetRevision(budgetState, tripMode),
+    budgetPlanId: plan?.budget_plan_id ?? null,
+    baseUpdatedAt: plan?.updated_at ?? null,
+    scenarioBudgetId: activeScenario?.scenario_budget_id ?? null,
+    savedScenarioId: activeScenario?.saved_scenario_id ?? null,
+    scenarioSummary: activeScenario?.summary ?? "",
+    scenarioTags: activeScenario?.tags ? [...activeScenario.tags] : [],
+    scenarioNotes: activeScenario?.notes ? [...activeScenario.notes] : [],
     title: plan?.title ?? `${titleCaseCategory(tripMode)} trip budget`,
     currency: plan?.currency ?? budgetState.summary.currency ?? "USD",
     scenarioTitle: activeScenario?.title ?? "Current working budget",
@@ -120,11 +140,18 @@ function buildSpendFormState(budgetState: BudgetWorkspaceState): SpendFormState 
 }
 
 function budgetRevision(budgetState: BudgetWorkspaceState, tripMode: string): string {
+  const activeScenario = getActiveScenario(budgetState);
+  const scenarioIds =
+    budgetState.budget_plan?.scenario_budgets
+      .map((scenario) => `${scenario.scenario_budget_id}@${scenario.saved_scenario_id ?? ""}`)
+      .join(",") ?? "";
   return [
     budgetState.budget_plan?.budget_plan_id ?? "new-budget",
     budgetState.budget_plan?.updated_at ?? "",
     budgetState.versions[0]?.version_id ?? "",
-    budgetState.summary.current_scenario_budget_id ?? "",
+    activeScenario?.scenario_budget_id ?? budgetState.summary.current_scenario_budget_id ?? "",
+    activeScenario?.saved_scenario_id ?? "",
+    scenarioIds,
     tripMode,
   ].join(":");
 }
@@ -134,6 +161,7 @@ export function WorkspaceBudgetPanel({
   tripMode,
   busyLabel,
   errorMessage,
+  onRetryBudgetRefresh,
   onSaveBudget,
   onRecordSpend,
 }: {
@@ -141,8 +169,9 @@ export function WorkspaceBudgetPanel({
   tripMode: string;
   busyLabel: string | null;
   errorMessage: string | null;
-  onSaveBudget: (payload: BudgetPlanUpsertPayload) => Promise<void>;
-  onRecordSpend: (payload: ActualSpendEventUpsertPayload) => Promise<void>;
+  onRetryBudgetRefresh?: () => Promise<void>;
+  onSaveBudget: (payload: BudgetPlanUpsertPayload) => Promise<boolean | void>;
+  onRecordSpend: (payload: ActualSpendEventUpsertPayload) => Promise<boolean | void>;
 }) {
   const [budgetForm, setBudgetForm] = useState<BudgetFormState>(() =>
     buildBudgetFormState(budgetState, tripMode)
@@ -154,36 +183,130 @@ export function WorkspaceBudgetPanel({
   const [refreshMessage, setRefreshMessage] = useState<string | null>(null);
   const [budgetDirty, setBudgetDirty] = useState(false);
   const [spendDirty, setSpendDirty] = useState(false);
+  const budgetEditVersionRef = useRef(0);
+  const spendEditVersionRef = useRef(0);
   const lastBudgetRevisionRef = useRef<string | null>(null);
   const activeScenario = getActiveScenario(budgetState);
   const persistedRevision = budgetRevision(budgetState, tripMode);
+  const spendSyncedRevisionRef = useRef<string>(persistedRevision);
+  const currentBudgetPlanId = budgetState.budget_plan?.budget_plan_id ?? null;
+  const currentScenarioBudgetId = activeScenario?.scenario_budget_id ?? null;
+  const currentSavedScenarioId = activeScenario?.saved_scenario_id ?? null;
+  const currentUpdatedAt = budgetState.budget_plan?.updated_at ?? null;
+  const formTargetsDifferentBudget =
+    budgetForm.budgetPlanId !== currentBudgetPlanId ||
+    budgetForm.scenarioBudgetId !== currentScenarioBudgetId ||
+    budgetForm.savedScenarioId !== currentSavedScenarioId;
+  const formRevisionIsStale =
+    budgetForm.baseUpdatedAt !== currentUpdatedAt ||
+    budgetForm.syncedRevision !== persistedRevision;
+  const draftTargetsDifferentBudget = budgetDirty && formTargetsDifferentBudget;
+  const draftRevisionIsStale = budgetDirty && formRevisionIsStale;
 
   useEffect(() => {
     const previousRevision = lastBudgetRevisionRef.current;
-    if (previousRevision === persistedRevision) {
-      return;
-    }
+    const revisionChanged = previousRevision !== persistedRevision;
     lastBudgetRevisionRef.current = persistedRevision;
 
-    if (!budgetDirty) {
+    if (!budgetDirty && budgetForm.syncedRevision !== persistedRevision) {
       setBudgetForm(buildBudgetFormState(budgetState, tripMode));
     }
-    if (!spendDirty) {
+    if (!spendDirty && spendSyncedRevisionRef.current !== persistedRevision) {
+      spendSyncedRevisionRef.current = persistedRevision;
       setSpendForm(buildSpendFormState(budgetState));
     }
     if (!budgetDirty && !spendDirty) {
-      setValidationMessage(null);
-      setRefreshMessage(null);
-    } else if (previousRevision !== null) {
-      setRefreshMessage(
-        "A newer saved budget is available. Your unsaved edits are still here; save them when you are ready."
-      );
+      if (revisionChanged) {
+        setValidationMessage(null);
+        setRefreshMessage(null);
+      }
+      return;
     }
-  }, [budgetDirty, budgetState, persistedRevision, spendDirty, tripMode]);
+
+    if (revisionChanged && previousRevision !== null) {
+      if (draftTargetsDifferentBudget) {
+        setRefreshMessage(
+          "The active budget switched while you had unsaved edits. Load the latest budget before saving so your draft does not overwrite it."
+        );
+      } else if (draftRevisionIsStale) {
+        setRefreshMessage(
+          "A newer saved budget is available. Load the latest budget before saving so you do not overwrite newer changes."
+        );
+      } else if (spendDirty) {
+        setRefreshMessage(
+          "A newer saved budget is available. Your unsaved spend entry is still here."
+        );
+      } else {
+        setRefreshMessage(null);
+      }
+    }
+  }, [
+    budgetDirty,
+    budgetForm.syncedRevision,
+    budgetState,
+    draftRevisionIsStale,
+    draftTargetsDifferentBudget,
+    persistedRevision,
+    spendDirty,
+    tripMode,
+  ]);
+
+  function updateBudgetForm(updater: (current: BudgetFormState) => BudgetFormState) {
+    budgetEditVersionRef.current += 1;
+    setBudgetDirty(true);
+    setBudgetForm(updater);
+  }
+
+  function updateSpendForm(updater: (current: SpendFormState) => SpendFormState) {
+    spendEditVersionRef.current += 1;
+    setSpendDirty(true);
+    setSpendForm(updater);
+  }
+
+  function handleReloadLatestBudget() {
+    budgetEditVersionRef.current += 1;
+    setBudgetForm(buildBudgetFormState(budgetState, tripMode));
+    setBudgetDirty(false);
+    if (!spendDirty) {
+      spendSyncedRevisionRef.current = persistedRevision;
+      setSpendForm(buildSpendFormState(budgetState));
+    } else {
+      const availableCategories = budgetState.summary.category_summaries.map(
+        (item) => item.category_key
+      );
+      if (
+        availableCategories.length > 0 &&
+        !availableCategories.includes(spendForm.category_key)
+      ) {
+        setSpendForm((current) => ({
+          ...current,
+          category_key: availableCategories[0],
+        }));
+      }
+    }
+    setValidationMessage(null);
+    setRefreshMessage(null);
+  }
 
   async function handleBudgetSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busyLabel !== null || onRetryBudgetRefresh) {
+      return;
+    }
     setValidationMessage(null);
+
+    if (formTargetsDifferentBudget) {
+      setValidationMessage(
+        "The active budget changed since you started editing. Load the latest budget before saving."
+      );
+      return;
+    }
+    if (formRevisionIsStale) {
+      setValidationMessage(
+        "A newer saved budget revision is available. Load the latest budget before saving."
+      );
+      return;
+    }
 
     const planCurrency = budgetForm.currency.trim().toUpperCase();
     const allocations = budgetForm.allocations
@@ -192,11 +315,8 @@ export function WorkspaceBudgetPanel({
         label: item.label,
         planned_amount: Number(item.planned_amount),
         currency: planCurrency,
-        flexibility:
-          budgetState.summary.category_summaries.find(
-            (summary) => summary.category_key === item.category_key
-          )?.flexibility ?? "flexible",
-        notes: [] as string[],
+        flexibility: item.flexibility,
+        notes: item.notes,
       }))
       .filter((item) => Number.isFinite(item.planned_amount) && item.planned_amount > 0);
 
@@ -206,43 +326,59 @@ export function WorkspaceBudgetPanel({
     }
 
     const editedScenario = {
-      scenario_budget_id: activeScenario?.scenario_budget_id ?? null,
-      saved_scenario_id: activeScenario?.saved_scenario_id ?? null,
+      scenario_budget_id: budgetForm.scenarioBudgetId,
+      saved_scenario_id: budgetForm.savedScenarioId,
       title: budgetForm.scenarioTitle.trim(),
-      summary: activeScenario?.summary ?? "",
-      tags: activeScenario?.tags ?? [],
-      notes: activeScenario?.notes ?? [],
+      summary: budgetForm.scenarioSummary,
+      tags: budgetForm.scenarioTags,
+      notes: budgetForm.scenarioNotes,
       allocations,
     };
-    const untouchedScenarios =
-      budgetState.budget_plan?.scenario_budgets
-        .filter((scenario) => scenario.scenario_budget_id !== activeScenario?.scenario_budget_id)
-        .map((scenario) => ({
-          scenario_budget_id: scenario.scenario_budget_id,
-          saved_scenario_id: scenario.saved_scenario_id ?? null,
-          title: scenario.title,
-          summary: scenario.summary ?? "",
-          tags: scenario.tags ?? [],
-          notes: scenario.notes ?? [],
-          allocations: scenario.allocations.map((item) => ({
-            category_key: item.category_key,
-            label: item.label,
-            planned_amount: item.planned_amount,
-            currency: planCurrency,
-            flexibility: item.flexibility,
-            notes: item.notes ?? [],
-          })),
-        })) ?? [];
+    const existingScenarios = budgetState.budget_plan?.scenario_budgets ?? [];
+    let replacedEditedScenario = false;
+    const scenarioBudgets = existingScenarios.map((scenario) => {
+      if (
+        budgetForm.scenarioBudgetId !== null &&
+        scenario.scenario_budget_id === budgetForm.scenarioBudgetId
+      ) {
+        replacedEditedScenario = true;
+        return editedScenario;
+      }
+      return {
+        scenario_budget_id: scenario.scenario_budget_id,
+        saved_scenario_id: scenario.saved_scenario_id ?? null,
+        title: scenario.title,
+        summary: scenario.summary ?? "",
+        tags: scenario.tags ?? [],
+        notes: scenario.notes ?? [],
+        allocations: scenario.allocations.map((item) => ({
+          category_key: item.category_key,
+          label: item.label,
+          planned_amount: item.planned_amount,
+          currency: planCurrency,
+          flexibility: item.flexibility,
+          notes: item.notes ?? [],
+        })),
+      };
+    });
+    if (!replacedEditedScenario) {
+      scenarioBudgets.push(editedScenario);
+    }
 
-    await onSaveBudget({
+    const submitEditVersion = budgetEditVersionRef.current;
+    const saved = await onSaveBudget({
       title: budgetForm.title.trim(),
       currency: planCurrency,
-      current_scenario_budget_id: activeScenario?.scenario_budget_id ?? null,
+      current_scenario_budget_id: budgetForm.scenarioBudgetId,
+      expected_updated_at: budgetForm.baseUpdatedAt,
       tags: budgetState.budget_plan?.tags ?? [],
       notes: budgetState.budget_plan?.notes ?? [],
-      scenario_budgets: [...untouchedScenarios, editedScenario],
+      scenario_budgets: scenarioBudgets,
       summary: budgetForm.summary.trim(),
     });
+    if (saved === false || budgetEditVersionRef.current !== submitEditVersion) {
+      return;
+    }
     setBudgetDirty(false);
     setRefreshMessage(null);
   }
@@ -261,16 +397,24 @@ export function WorkspaceBudgetPanel({
       return;
     }
 
-    await onRecordSpend({
+    const submitEditVersion = spendEditVersionRef.current;
+    const recorded = await onRecordSpend({
       category_key: spendForm.category_key,
       amount,
-      currency: budgetForm.currency.trim().toUpperCase(),
+      currency:
+        budgetState.budget_plan?.currency ??
+        budgetState.summary.currency ??
+        budgetForm.currency.trim().toUpperCase(),
       source_kind: "manual",
       source_context: spendForm.source_context.trim(),
-      scenario_budget_id: budgetState.summary.current_scenario_budget_id,
+      scenario_budget_id:
+        activeScenario?.scenario_budget_id ?? budgetState.summary.current_scenario_budget_id,
       merchant_name: spendForm.merchant_name.trim(),
       notes: [],
     });
+    if (recorded === false || spendEditVersionRef.current !== submitEditVersion) {
+      return;
+    }
     setSpendDirty(false);
     setRefreshMessage(null);
   }
@@ -286,8 +430,35 @@ export function WorkspaceBudgetPanel({
       </p>
       {busyLabel ? <p className="muted-copy">{busyLabel}</p> : null}
       {errorMessage ? <p className="planner-inline-error">{errorMessage}</p> : null}
+      {onRetryBudgetRefresh ? (
+        <div className="planner-inline-notice">
+          <p role="status">The latest budget could not be loaded. Your draft is still here.</p>
+          <button
+            className="budget-action-button"
+            disabled={busyLabel !== null}
+            onClick={onRetryBudgetRefresh}
+            type="button"
+          >
+            Retry budget refresh
+          </button>
+        </div>
+      ) : null}
       {validationMessage ? <p className="planner-inline-error">{validationMessage}</p> : null}
-      {refreshMessage ? <p className="planner-inline-notice">{refreshMessage}</p> : null}
+      {refreshMessage || draftTargetsDifferentBudget || draftRevisionIsStale ? (
+        <div className="planner-inline-notice">
+          {refreshMessage ? <p>{refreshMessage}</p> : null}
+          {draftTargetsDifferentBudget || draftRevisionIsStale ? (
+            <button
+              className="budget-action-button"
+              disabled={busyLabel !== null}
+              onClick={handleReloadLatestBudget}
+              type="button"
+            >
+              Load latest budget
+            </button>
+          ) : null}
+        </div>
+      ) : null}
 
       <dl className="budget-summary-grid">
         <div>
@@ -329,8 +500,7 @@ export function WorkspaceBudgetPanel({
                 aria-label="Budget title"
                 value={budgetForm.title}
                 onChange={(event) => {
-                  setBudgetDirty(true);
-                  setBudgetForm((current) => ({ ...current, title: event.target.value }));
+                  updateBudgetForm((current) => ({ ...current, title: event.target.value }));
                 }}
               />
             </label>
@@ -342,8 +512,10 @@ export function WorkspaceBudgetPanel({
                 maxLength={3}
                 value={budgetForm.currency}
                 onChange={(event) => {
-                  setBudgetDirty(true);
-                  setBudgetForm((current) => ({ ...current, currency: event.target.value.toUpperCase() }));
+                  updateBudgetForm((current) => ({
+                    ...current,
+                    currency: event.target.value.toUpperCase(),
+                  }));
                 }}
               />
             </label>
@@ -355,8 +527,7 @@ export function WorkspaceBudgetPanel({
               aria-label="Scenario label"
               value={budgetForm.scenarioTitle}
               onChange={(event) => {
-                setBudgetDirty(true);
-                setBudgetForm((current) => ({ ...current, scenarioTitle: event.target.value }));
+                updateBudgetForm((current) => ({ ...current, scenarioTitle: event.target.value }));
               }}
             />
           </label>
@@ -367,8 +538,7 @@ export function WorkspaceBudgetPanel({
               aria-label="Update summary"
               value={budgetForm.summary}
               onChange={(event) => {
-                setBudgetDirty(true);
-                setBudgetForm((current) => ({ ...current, summary: event.target.value }));
+                updateBudgetForm((current) => ({ ...current, summary: event.target.value }));
               }}
             />
           </label>
@@ -385,8 +555,7 @@ export function WorkspaceBudgetPanel({
                   step="0.01"
                   value={allocation.planned_amount}
                   onChange={(event) => {
-                    setBudgetDirty(true);
-                    setBudgetForm((current) => ({
+                    updateBudgetForm((current) => ({
                       ...current,
                       allocations: current.allocations.map((item) =>
                         item.category_key === allocation.category_key
@@ -400,7 +569,11 @@ export function WorkspaceBudgetPanel({
             ))}
           </div>
 
-          <button className="budget-action-button" disabled={busyLabel !== null} type="submit">
+          <button
+            className="budget-action-button"
+            disabled={busyLabel !== null || Boolean(onRetryBudgetRefresh)}
+            type="submit"
+          >
             Save budget plan
           </button>
         </form>
@@ -412,8 +585,7 @@ export function WorkspaceBudgetPanel({
               aria-label="Spend category"
               value={spendForm.category_key}
               onChange={(event) => {
-                setSpendDirty(true);
-                setSpendForm((current) => ({ ...current, category_key: event.target.value }));
+                updateSpendForm((current) => ({ ...current, category_key: event.target.value }));
               }}
             >
               {budgetState.summary.category_summaries.map((summary) => (
@@ -434,8 +606,7 @@ export function WorkspaceBudgetPanel({
               step="0.01"
               value={spendForm.amount}
               onChange={(event) => {
-                setSpendDirty(true);
-                setSpendForm((current) => ({ ...current, amount: event.target.value }));
+                updateSpendForm((current) => ({ ...current, amount: event.target.value }));
               }}
             />
           </label>
@@ -446,8 +617,7 @@ export function WorkspaceBudgetPanel({
               aria-label="Spend context"
               value={spendForm.source_context}
               onChange={(event) => {
-                setSpendDirty(true);
-                setSpendForm((current) => ({ ...current, source_context: event.target.value }));
+                updateSpendForm((current) => ({ ...current, source_context: event.target.value }));
               }}
             />
           </label>
@@ -458,8 +628,7 @@ export function WorkspaceBudgetPanel({
               aria-label="Merchant"
               value={spendForm.merchant_name}
               onChange={(event) => {
-                setSpendDirty(true);
-                setSpendForm((current) => ({ ...current, merchant_name: event.target.value }));
+                updateSpendForm((current) => ({ ...current, merchant_name: event.target.value }));
               }}
             />
           </label>
