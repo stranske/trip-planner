@@ -141,12 +141,17 @@ function buildSpendFormState(budgetState: BudgetWorkspaceState): SpendFormState 
 
 function budgetRevision(budgetState: BudgetWorkspaceState, tripMode: string): string {
   const activeScenario = getActiveScenario(budgetState);
+  const scenarioIds =
+    budgetState.budget_plan?.scenario_budgets
+      .map((scenario) => `${scenario.scenario_budget_id}@${scenario.saved_scenario_id ?? ""}`)
+      .join(",") ?? "";
   return [
     budgetState.budget_plan?.budget_plan_id ?? "new-budget",
     budgetState.budget_plan?.updated_at ?? "",
     budgetState.versions[0]?.version_id ?? "",
     activeScenario?.scenario_budget_id ?? budgetState.summary.current_scenario_budget_id ?? "",
     activeScenario?.saved_scenario_id ?? "",
+    scenarioIds,
     tripMode,
   ].join(":");
 }
@@ -184,13 +189,15 @@ export function WorkspaceBudgetPanel({
   const currentScenarioBudgetId = activeScenario?.scenario_budget_id ?? null;
   const currentSavedScenarioId = activeScenario?.saved_scenario_id ?? null;
   const currentUpdatedAt = budgetState.budget_plan?.updated_at ?? null;
-  const draftTargetsDifferentBudget =
-    budgetDirty &&
-    (budgetForm.budgetPlanId !== currentBudgetPlanId ||
-      budgetForm.scenarioBudgetId !== currentScenarioBudgetId ||
-      budgetForm.savedScenarioId !== currentSavedScenarioId);
-  const draftRevisionIsStale =
-    budgetDirty && budgetForm.baseUpdatedAt !== currentUpdatedAt;
+  const formTargetsDifferentBudget =
+    budgetForm.budgetPlanId !== currentBudgetPlanId ||
+    budgetForm.scenarioBudgetId !== currentScenarioBudgetId ||
+    budgetForm.savedScenarioId !== currentSavedScenarioId;
+  const formRevisionIsStale =
+    budgetForm.baseUpdatedAt !== currentUpdatedAt ||
+    budgetForm.syncedRevision !== persistedRevision;
+  const draftTargetsDifferentBudget = budgetDirty && formTargetsDifferentBudget;
+  const draftRevisionIsStale = budgetDirty && formRevisionIsStale;
 
   useEffect(() => {
     const previousRevision = lastBudgetRevisionRef.current;
@@ -252,13 +259,13 @@ export function WorkspaceBudgetPanel({
     event.preventDefault();
     setValidationMessage(null);
 
-    if (draftTargetsDifferentBudget) {
+    if (formTargetsDifferentBudget) {
       setValidationMessage(
         "The active budget changed since you started editing. Load the latest budget before saving."
       );
       return;
     }
-    if (draftRevisionIsStale) {
+    if (formRevisionIsStale) {
       setValidationMessage(
         "A newer saved budget revision is available. Load the latest budget before saving."
       );
@@ -291,25 +298,36 @@ export function WorkspaceBudgetPanel({
       notes: budgetForm.scenarioNotes,
       allocations,
     };
-    const untouchedScenarios =
-      budgetState.budget_plan?.scenario_budgets
-        .filter((scenario) => scenario.scenario_budget_id !== budgetForm.scenarioBudgetId)
-        .map((scenario) => ({
-          scenario_budget_id: scenario.scenario_budget_id,
-          saved_scenario_id: scenario.saved_scenario_id ?? null,
-          title: scenario.title,
-          summary: scenario.summary ?? "",
-          tags: scenario.tags ?? [],
-          notes: scenario.notes ?? [],
-          allocations: scenario.allocations.map((item) => ({
-            category_key: item.category_key,
-            label: item.label,
-            planned_amount: item.planned_amount,
-            currency: planCurrency,
-            flexibility: item.flexibility,
-            notes: item.notes ?? [],
-          })),
-        })) ?? [];
+    const existingScenarios = budgetState.budget_plan?.scenario_budgets ?? [];
+    let replacedEditedScenario = false;
+    const scenarioBudgets = existingScenarios.map((scenario) => {
+      if (
+        budgetForm.scenarioBudgetId !== null &&
+        scenario.scenario_budget_id === budgetForm.scenarioBudgetId
+      ) {
+        replacedEditedScenario = true;
+        return editedScenario;
+      }
+      return {
+        scenario_budget_id: scenario.scenario_budget_id,
+        saved_scenario_id: scenario.saved_scenario_id ?? null,
+        title: scenario.title,
+        summary: scenario.summary ?? "",
+        tags: scenario.tags ?? [],
+        notes: scenario.notes ?? [],
+        allocations: scenario.allocations.map((item) => ({
+          category_key: item.category_key,
+          label: item.label,
+          planned_amount: item.planned_amount,
+          currency: planCurrency,
+          flexibility: item.flexibility,
+          notes: item.notes ?? [],
+        })),
+      };
+    });
+    if (!replacedEditedScenario) {
+      scenarioBudgets.push(editedScenario);
+    }
 
     const saved = await onSaveBudget({
       title: budgetForm.title.trim(),
@@ -318,7 +336,7 @@ export function WorkspaceBudgetPanel({
       expected_updated_at: budgetForm.baseUpdatedAt,
       tags: budgetState.budget_plan?.tags ?? [],
       notes: budgetState.budget_plan?.notes ?? [],
-      scenario_budgets: [...untouchedScenarios, editedScenario],
+      scenario_budgets: scenarioBudgets,
       summary: budgetForm.summary.trim(),
     });
     if (saved === false) {
@@ -351,7 +369,8 @@ export function WorkspaceBudgetPanel({
         budgetForm.currency.trim().toUpperCase(),
       source_kind: "manual",
       source_context: spendForm.source_context.trim(),
-      scenario_budget_id: budgetState.summary.current_scenario_budget_id,
+      scenario_budget_id:
+        activeScenario?.scenario_budget_id ?? budgetState.summary.current_scenario_budget_id,
       merchant_name: spendForm.merchant_name.trim(),
       notes: [],
     });

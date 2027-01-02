@@ -13,6 +13,7 @@ import {
   fetchPlannerSession,
   fetchTripPrices,
   fetchWorkspace,
+  fetchWorkspaceBudget,
   prepareWorkspaceProposalHandoff,
   submitWorkspacePortalHandoff,
   refreshWorkspacePortalReceipt,
@@ -2700,19 +2701,42 @@ function WorkspacePageContent({
   }
 
   async function handleBudgetSave(payload: BudgetPlanUpsertPayload): Promise<boolean> {
+    const startWorkspaceEpoch = workspaceEpochRef.current;
     setBudgetError(null);
     setBudgetBusyLabel("Saving workspace budget...");
     try {
       const nextBudgetState = await saveWorkspaceBudget(trip.trip_id, payload);
+      if (!isMountedRef.current || workspaceEpochRef.current !== startWorkspaceEpoch) {
+        return false;
+      }
       startTransition(() => {
         setCurrentWorkspace((current) => mergeWorkspaceBudgetState(current, nextBudgetState));
       });
       return true;
     } catch (error) {
+      if (!isMountedRef.current || workspaceEpochRef.current !== startWorkspaceEpoch) {
+        return false;
+      }
       setBudgetError(error instanceof Error ? error.message : "Budget plan update failed.");
+      if (getApiClientErrorStatus(error) === 409) {
+        try {
+          const refreshedBudgetState = await fetchWorkspaceBudget(trip.trip_id);
+          if (isMountedRef.current && workspaceEpochRef.current === startWorkspaceEpoch) {
+            startTransition(() => {
+              setCurrentWorkspace((current) =>
+                mergeWorkspaceBudgetState(current, refreshedBudgetState)
+              );
+            });
+          }
+        } catch {
+          // Keep the conflict error visible; the user can retry after a manual refresh.
+        }
+      }
       return false;
     } finally {
-      setBudgetBusyLabel(null);
+      if (isMountedRef.current && workspaceEpochRef.current === startWorkspaceEpoch) {
+        setBudgetBusyLabel(null);
+      }
     }
   }
 
@@ -2810,19 +2834,28 @@ function WorkspacePageContent({
   }
 
   async function handleSpendRecord(payload: ActualSpendEventUpsertPayload): Promise<boolean> {
+    const startWorkspaceEpoch = workspaceEpochRef.current;
     setBudgetError(null);
     setBudgetBusyLabel("Recording actual spend...");
     try {
       const nextBudgetState = await recordWorkspaceSpendEvent(trip.trip_id, payload);
+      if (!isMountedRef.current || workspaceEpochRef.current !== startWorkspaceEpoch) {
+        return false;
+      }
       startTransition(() => {
         setCurrentWorkspace((current) => mergeWorkspaceBudgetState(current, nextBudgetState));
       });
       return true;
     } catch (error) {
+      if (!isMountedRef.current || workspaceEpochRef.current !== startWorkspaceEpoch) {
+        return false;
+      }
       setBudgetError(error instanceof Error ? error.message : "Spend entry failed.");
       return false;
     } finally {
-      setBudgetBusyLabel(null);
+      if (isMountedRef.current && workspaceEpochRef.current === startWorkspaceEpoch) {
+        setBudgetBusyLabel(null);
+      }
     }
   }
 

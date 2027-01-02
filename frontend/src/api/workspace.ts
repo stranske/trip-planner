@@ -1372,6 +1372,14 @@ export async function submitRouteOptionAction(
   });
 }
 
+export async function fetchWorkspaceBudget(tripId: string): Promise<BudgetWorkspaceState> {
+  return fetchJson<BudgetWorkspaceState>({
+    path: `/api/workspace/${tripId}/budget`,
+    method: "GET",
+    credentials: "include",
+  });
+}
+
 export async function saveWorkspaceBudget(
   tripId: string,
   payload: BudgetPlanUpsertPayload

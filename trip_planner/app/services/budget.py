@@ -87,7 +87,7 @@ def _to_decimal_amount(value: float) -> Decimal:
 def _next_session_timestamp(current_value: str | None) -> str:
     now = datetime.now(UTC)
     if current_value:
-        current_dt = datetime.fromisoformat(current_value.replace("Z", "+00:00"))
+        current_dt = datetime.fromisoformat(current_value)
         if now <= current_dt:
             now = current_dt + timedelta(microseconds=1)
     return _isoformat(now)

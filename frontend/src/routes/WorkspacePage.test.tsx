@@ -26,6 +26,7 @@ import {
   submitRouteOptionAction,
   submitTripForApproval,
   fetchWorkspace,
+  fetchWorkspaceBudget,
   syncWorkspacePolicy,
   updateNotebookItem,
   updateWorkspacePlanningMode,
@@ -61,6 +62,7 @@ vi.mock("../api/workspace", async () => {
     reoptimizeWorkspaceProposal: vi.fn(),
     submitTripForApproval: vi.fn(),
     fetchWorkspace: vi.fn(),
+    fetchWorkspaceBudget: vi.fn(),
     syncWorkspacePolicy: vi.fn(),
     createNotebookItem: vi.fn(),
     updateNotebookItem: vi.fn(),
@@ -89,6 +91,7 @@ const mockedSubmitPlannerTurn = vi.mocked(submitPlannerTurn);
 const mockedSubmitInTripPlannerEvent = vi.mocked(submitInTripPlannerEvent);
 const mockedUpdateWorkspacePlanningMode = vi.mocked(updateWorkspacePlanningMode);
 const mockedSaveWorkspaceBudget = vi.mocked(saveWorkspaceBudget);
+const mockedFetchWorkspaceBudget = vi.mocked(fetchWorkspaceBudget);
 const mockedSetWorkspaceActiveSavedScenario = vi.mocked(setWorkspaceActiveSavedScenario);
 const mockedRecordWorkspaceSpendEvent = vi.mocked(recordWorkspaceSpendEvent);
 const mockedRefreshWorkspaceProposalStatus = vi.mocked(refreshWorkspaceProposalStatus);
@@ -10723,6 +10726,176 @@ describe("WorkspacePage", () => {
       screen.queryByRole("heading", { name: "Day plan is not ready yet" })
     ).not.toBeInTheDocument();
     expect(screen.getByLabelText("Trip timeline sequence")).toHaveTextContent(/Uji/i);
+  });
+
+  it("refreshes the latest workspace budget after a 409 conflict so the user can reload and save without dropping a new variant", async () => {
+    const initialBudgetState = {
+      budget_plan: {
+        budget_plan_id: "budget-plan:trip-leisure-kyoto-draft",
+        trip_id: "trip-leisure-kyoto-draft",
+        owner_profile_id: "profile:kyoto",
+        title: "Kyoto budget",
+        mode: "leisure",
+        created_at: "2026-04-10T15:00:00Z",
+        updated_at: "2026-04-10T15:10:00Z",
+        scenario_budgets: [
+          {
+            scenario_budget_id: "budget-scenario:kyoto-v1",
+            saved_scenario_id: "saved-scenario:kyoto-v1",
+            title: "Baseline route",
+            summary: "",
+            tags: [],
+            notes: [],
+            allocations: [
+              {
+                category_key: "lodging",
+                label: "Lodging",
+                planned_amount: 600,
+                currency: "USD",
+                flexibility: "flexible",
+                notes: [],
+              },
+            ],
+          },
+        ],
+        current_scenario_budget_id: "budget-scenario:kyoto-v1",
+        currency: "USD",
+        schema_version: "v1",
+        tags: [],
+        notes: [],
+      },
+      versions: [
+        {
+          version_id: "budget-plan:trip-leisure-kyoto-draft-v1",
+          budget_plan_id: "budget-plan:trip-leisure-kyoto-draft",
+          recorded_at: "2026-04-10T15:10:00Z",
+          summary: "Initial budget",
+        },
+      ],
+      spend_events: [],
+      summary: {
+        currency: "USD",
+        has_budget_plan: true,
+        current_scenario_budget_id: "budget-scenario:kyoto-v1",
+        current_scenario_title: "Baseline route",
+        planned_total: 600,
+        actual_total: 0,
+        remaining_total: 600,
+        spend_event_count: 0,
+        version_count: 1,
+        suggested_categories: ["lodging"],
+        category_summaries: [
+          {
+            category_key: "lodging",
+            label: "Lodging",
+            currency: "USD",
+            planned_amount: 600,
+            actual_amount: 0,
+            remaining_amount: 600,
+            flexibility: "flexible",
+          },
+        ],
+      },
+    };
+    const refreshedBudgetState = {
+      ...initialBudgetState,
+      budget_plan: {
+        ...initialBudgetState.budget_plan,
+        updated_at: "2026-04-10T15:20:00Z",
+        scenario_budgets: [
+          ...initialBudgetState.budget_plan.scenario_budgets,
+          {
+            scenario_budget_id: "budget-scenario:kyoto-v2",
+            saved_scenario_id: "saved-scenario:kyoto-v2",
+            title: "Alternate route",
+            summary: "Added in tab two",
+            tags: [],
+            notes: [],
+            allocations: [
+              {
+                category_key: "lodging",
+                label: "Lodging",
+                planned_amount: 900,
+                currency: "USD",
+                flexibility: "flexible",
+                notes: [],
+              },
+            ],
+          },
+        ],
+      },
+      versions: [
+        {
+          version_id: "budget-plan:trip-leisure-kyoto-draft-v2",
+          budget_plan_id: "budget-plan:trip-leisure-kyoto-draft",
+          recorded_at: "2026-04-10T15:20:00Z",
+          summary: "Added alternate route",
+        },
+        ...initialBudgetState.versions,
+      ],
+      summary: {
+        ...initialBudgetState.summary,
+        version_count: 2,
+      },
+    };
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve({
+        ...workspacePayload,
+        budget_state: initialBudgetState,
+      }),
+    });
+    mockedSaveWorkspaceBudget
+      .mockRejectedValueOnce(
+        new ApiClientError(
+          "The workspace budget changed since it was loaded. Refresh and review the latest budget before saving.",
+          {
+            path: "/api/workspace/trip-leisure-kyoto-draft/budget",
+            status: 409,
+            statusText: "Conflict",
+          }
+        )
+      )
+      .mockResolvedValueOnce({
+        ...refreshedBudgetState,
+        budget_plan: {
+          ...refreshedBudgetState.budget_plan,
+          updated_at: "2026-04-10T15:25:00Z",
+        },
+      });
+    mockedFetchWorkspaceBudget.mockResolvedValueOnce(refreshedBudgetState);
+
+    renderWorkspacePage();
+    await selectWorkspaceTab("Budget");
+
+    const user = userEvent.setup();
+    const lodgingCap = await screen.findByLabelText("Lodging cap");
+    await user.clear(lodgingCap);
+    await user.type(lodgingCap, "750");
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+
+    await waitFor(() => {
+      expect(mockedFetchWorkspaceBudget).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
+      expect(screen.getByRole("button", { name: "Load latest budget" })).toBeInTheDocument();
+    });
+    // The user's dirty edit remains visible until they explicitly reload.
+    expect(screen.getByLabelText("Lodging cap")).toHaveValue(750);
+
+    await user.click(screen.getByRole("button", { name: "Load latest budget" }));
+    expect(screen.getByLabelText("Lodging cap")).toHaveValue(600);
+
+    await user.clear(screen.getByLabelText("Lodging cap"));
+    await user.type(screen.getByLabelText("Lodging cap"), "750");
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+
+    await waitFor(() => {
+      expect(mockedSaveWorkspaceBudget).toHaveBeenCalledTimes(2);
+    });
+    const retryPayload = mockedSaveWorkspaceBudget.mock.calls[1][1];
+    expect(retryPayload.expected_updated_at).toBe("2026-04-10T15:20:00Z");
+    expect(
+      retryPayload.scenario_budgets.map((scenario) => scenario.scenario_budget_id)
+    ).toEqual(["budget-scenario:kyoto-v1", "budget-scenario:kyoto-v2"]);
   });
 
 });

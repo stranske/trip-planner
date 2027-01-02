@@ -293,6 +293,11 @@ describe("WorkspaceBudgetPanel", () => {
     expect(onSaveBudget).toHaveBeenCalledTimes(1);
     const payload = onSaveBudget.mock.calls[0][0];
     expect(payload.scenario_budgets).toHaveLength(2);
+    expect(
+      payload.scenario_budgets.map(
+        (scenario: { scenario_budget_id: string }) => scenario.scenario_budget_id
+      )
+    ).toEqual(["scenario-budget:kyoto-active", "scenario-budget:kyoto-sibling"]);
     const sibling = payload.scenario_budgets.find(
       (scenario: { scenario_budget_id: string }) =>
         scenario.scenario_budget_id === "scenario-budget:kyoto-sibling"
@@ -625,5 +630,57 @@ describe("WorkspaceBudgetPanel", () => {
     const payload = onSaveBudget.mock.calls[0][0];
     expect(payload.expected_updated_at).toBe("2026-08-02T00:00:00Z");
     expect(payload.scenario_budgets).toHaveLength(2);
+  });
+
+  it("blocks saving a stale draft when a refresh adds a variant or switches active budget with the same updated_at", async () => {
+    const user = userEvent.setup();
+    const onSaveBudget = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      tripMode: "leisure",
+      busyLabel: null,
+      errorMessage: null,
+      onSaveBudget,
+      onRecordSpend: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const view = render(<WorkspaceBudgetPanel budgetState={budgetState} {...props} />);
+    const title = screen.getByRole("textbox", { name: "Budget title" });
+    await user.clear(title);
+    await user.type(title, "Stale Kyoto title");
+
+    // Same updated_at string, but a new sibling variant appeared in the refreshed plan.
+    const sameTimestampWithSibling: BudgetWorkspaceState = {
+      ...budgetState,
+      budget_plan: {
+        ...budgetState.budget_plan!,
+        scenario_budgets: [
+          ...budgetState.budget_plan!.scenario_budgets,
+          {
+            scenario_budget_id: "scenario-budget:kyoto-variant-2",
+            saved_scenario_id: "saved-scenario:kyoto-variant-2",
+            title: "Variant two",
+            summary: "Added concurrently",
+            tags: [],
+            notes: [],
+            allocations: [
+              {
+                category_key: "lodging",
+                label: "Lodging",
+                planned_amount: 1000,
+                currency: "USD",
+                flexibility: "flexible",
+                notes: [],
+              },
+            ],
+          },
+        ],
+      },
+    };
+
+    view.rerender(<WorkspaceBudgetPanel budgetState={sameTimestampWithSibling} {...props} />);
+
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+    expect(onSaveBudget).not.toHaveBeenCalled();
+    expect(screen.getByRole("button", { name: "Load latest budget" })).toBeInTheDocument();
   });
 });
