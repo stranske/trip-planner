@@ -6353,6 +6353,43 @@ describe("WorkspacePage", () => {
     );
   });
 
+  it("submits the newly previewed route from the Policy panel", async () => {
+    const workspace = {
+      ...workspacePayload,
+      trip_record: {
+        ...workspacePayload.trip_record,
+        trip: { ...workspacePayload.trip_record.trip, mode: "business" as const },
+      },
+      proposal_state: null,
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    mockedSubmitTripForApproval.mockResolvedValue(null);
+
+    const user = userEvent.setup();
+    renderWorkspacePage();
+    await selectWorkspaceTab("Map");
+    const previews = screen.getByLabelText("Map scenario previews");
+    expect(
+      within(previews).getByRole("button", { name: "1. Kyoto base with Uji day trip" })
+    ).toHaveAttribute("aria-pressed", "true");
+    const fallback = within(previews).getByRole("button", { name: "2. Kyoto plus Osaka fallback" });
+    await user.click(fallback);
+    expect(fallback).toHaveAttribute("aria-pressed", "true");
+
+    await selectWorkspaceTab("Policy");
+    await user.click(screen.getByRole("button", { name: "Submit for approval" }));
+
+    await waitFor(() => {
+      expect(mockedSubmitTripForApproval).toHaveBeenCalledExactlyOnceWith(
+        expect.objectContaining({ trip_record: workspace.trip_record }),
+        workspace.runtime_scenario_comparison.scenarios[1].scenario_id
+      );
+    });
+  });
+
   it("surfaces an error when approval submission fails", async () => {
     mockedSubmitTripForApproval.mockRejectedValue(new Error("Policy gateway unavailable."));
     mockedUseLoaderData.mockReturnValue({
@@ -10395,8 +10432,7 @@ describe("WorkspacePage", () => {
     });
   });
 
-  it("clears map and day plan after rejecting the sole route across tab transition and reload, and restores them on reopen without creating a new trip", async () => {
-    vi.stubEnv("VITE_GOOGLE_MAPS_BROWSER_API_KEY", "test-key");
+  function soleRouteWorkspaces() {
     const soleScenario = {
       ...workspacePayload.runtime_scenario_comparison.scenarios[0],
       route_option_id: "scenario:trip-leisure-kyoto-draft:1",
@@ -10441,6 +10477,71 @@ describe("WorkspacePage", () => {
       route_comparison: rejectedComparison,
       runtime_scenario_comparison: rejectedComparison,
     };
+    return { soleActiveWorkspace, soleRejectedWorkspace };
+  }
+
+  it("keeps the sole route rejected when an earlier price-save refresh arrives", async () => {
+    const { soleActiveWorkspace, soleRejectedWorkspace } = soleRouteWorkspaces();
+    const pendingRefresh = deferred<WorkspaceData>();
+    const prices = {
+      components: [
+        {
+          component: "transport",
+          label: "Flights and ground travel",
+          currency: "USD",
+          typical_amount: 620,
+          note: "",
+          price_source: null,
+        },
+      ],
+      total: null,
+      priced_component_count: 1,
+      unpriced_component_count: 0,
+    };
+    const fetchPrices = vi.spyOn(workspaceApi, "fetchTripPrices").mockResolvedValue(prices);
+    const savePrice = vi.spyOn(workspaceApi, "saveTripPrice").mockResolvedValue(prices);
+    mockedFetchWorkspace.mockReturnValueOnce(pendingRefresh.promise);
+    mockedSubmitRouteOptionAction.mockResolvedValueOnce(soleRejectedWorkspace);
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(soleActiveWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    try {
+      renderWorkspacePage();
+      await selectWorkspaceTab("Budget");
+      await userEvent.setup().click(
+        await screen.findByRole("button", { name: "Update Flights and ground travel" })
+      );
+      await waitFor(() => {
+        expect(mockedFetchWorkspace).toHaveBeenCalledWith(soleActiveWorkspace.trip_record.trip.trip_id);
+      });
+
+      await selectWorkspaceTab("Compare");
+      const details = screen.getByTestId("compare-detail-disclosure");
+      fireEvent.click(within(details).getByText("Compare in detail, and keep or reject a route"));
+      const actions = screen.getByLabelText("Kyoto base with Uji day trip route actions");
+      fireEvent.click(within(actions).getByRole("button", { name: "Reject" }));
+      expect(await screen.findByText("All measured routes have been rejected.")).toBeInTheDocument();
+
+      await selectWorkspaceTab("Map");
+      expect(screen.getByRole("heading", { name: "No active route" })).toBeInTheDocument();
+      await act(async () => {
+        pendingRefresh.resolve(soleActiveWorkspace);
+      });
+
+      expect(screen.getByRole("heading", { name: "No active route" })).toBeInTheDocument();
+      expect(screen.getByRole("heading", { name: "Day plan is not ready yet" })).toBeInTheDocument();
+      expect(screen.queryByLabelText("Trip timeline sequence")).not.toBeInTheDocument();
+    } finally {
+      fetchPrices.mockRestore();
+      savePrice.mockRestore();
+    }
+  });
+
+  it("clears map and day plan after rejecting the sole route across tab transition and reload, and restores them on reopen without creating a new trip", async () => {
+    vi.stubEnv("VITE_GOOGLE_MAPS_BROWSER_API_KEY", "test-key");
+    const { soleActiveWorkspace, soleRejectedWorkspace } = soleRouteWorkspaces();
 
     mockedSubmitRouteOptionAction
       .mockResolvedValueOnce(soleRejectedWorkspace)

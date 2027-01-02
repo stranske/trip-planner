@@ -1539,6 +1539,7 @@ function WorkspacePageContent({
   const planningModeBusyOwner = useRef(0);
   const decisionAnswerRequestVersionRef = useRef(0);
   const activeSavedScenarioAppliedVersionRef = useRef(0);
+  const routeStateVersionRef = useRef(0);
   const workspaceEpochRef = useRef(0);
   const rejectedPresentationIdsRef = useRef<Set<string>>(new Set());
   const answeredDecisionIdsDuringRecoveryRef = useRef<Set<string>>(new Set());
@@ -1600,6 +1601,7 @@ function WorkspacePageContent({
           return;
         }
         activeSavedScenarioAppliedVersionRef.current += 1;
+        routeStateVersionRef.current += 1;
         currentWorkspaceRef.current = mergeActiveSavedScenarioSwitch(
           currentWorkspaceRef.current,
           nextWorkspace
@@ -2099,6 +2101,7 @@ function WorkspacePageContent({
             rejectedPresentationIdsRef.current
           )
         : refreshedWorkspace;
+      routeStateVersionRef.current += 1;
       invalidatePendingFeedbackResponses();
       if (installsFreshPanel) {
         invalidateStaleFeedbackRecovery(true);
@@ -2288,6 +2291,7 @@ function WorkspacePageContent({
       const answeredDecisionIds = new Set(answeredDecisionIdsDuringRecoveryRef.current);
       answeredDecisionIdsDuringRecoveryRef.current.clear();
       staleFeedbackRecoveryInstallVersion.current += 1;
+      routeStateVersionRef.current += 1;
       currentWorkspaceRef.current = mergeStalePlannerRefresh(
         currentWorkspaceRef.current,
         refreshedWorkspace,
@@ -2358,6 +2362,7 @@ function WorkspacePageContent({
         staleFeedbackConflictVersionRef.current === startConflictVersion
       ) {
         feedbackResponseFloorRef.current = requestVersion;
+        routeStateVersionRef.current += 1;
         invalidateStaleFeedbackRecovery(true);
         currentWorkspaceRef.current = nextWorkspace;
         setCurrentWorkspace(nextWorkspace);
@@ -2420,6 +2425,7 @@ function WorkspacePageContent({
     plannerSessionLoadVersion.current += 1;
     try {
       const nextWorkspace = await submitRouteOptionAction(trip.trip_id, optionId, actionType);
+      routeStateVersionRef.current += 1;
       invalidatePendingFeedbackResponses();
       invalidateStaleFeedbackRecovery(true);
       setPlannerError(null);
@@ -2667,7 +2673,17 @@ function WorkspacePageContent({
       // Re-read the workspace so the entered figure reaches Compare and the approval
       // packet in the same interaction, rather than after a reload the traveller has no
       // reason to expect.
+      const workspaceEpochAtRefreshStart = workspaceEpochRef.current;
+      const routeStateVersionAtRefreshStart = routeStateVersionRef.current;
       const refreshed = await fetchWorkspace(trip.trip_id);
+      if (
+        !isMountedRef.current ||
+        workspaceEpochRef.current !== workspaceEpochAtRefreshStart ||
+        currentWorkspaceRef.current.trip_record.trip.trip_id !== trip.trip_id ||
+        routeStateVersionRef.current !== routeStateVersionAtRefreshStart
+      ) {
+        return;
+      }
       startTransition(() => {
         setCurrentWorkspace(refreshed);
         setScenarioSelection((current) => reconcileScenarioSelection(current, refreshed));
@@ -3225,7 +3241,7 @@ function WorkspacePageContent({
         onRetry: handlePolicyServiceRetry,
         onSatisfyPrecondition: handlePrepareApprovalPacket,
       }),
-    [currentWorkspace, trip.trip_id]
+    [currentWorkspace, trip.trip_id, selectedScenarioId]
   );
 
   if (
