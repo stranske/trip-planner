@@ -5826,6 +5826,56 @@ describe("WorkspacePage", () => {
     });
   });
 
+  it("submits the measured lead route when a valid saved scenario points to a workspace-bootstrap scaffold", async () => {
+    const bootstrapWorkspace = {
+      ...workspacePayload,
+      trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+      session: {
+        ...workspacePayload.session,
+        current_saved_scenario_id: "saved-scenario:bootstrap-baseline",
+      },
+      saved_scenarios: [
+        {
+          saved_scenario_id: "saved-scenario:bootstrap-baseline",
+          current_version_id: "saved-scenario:bootstrap-baseline-v1",
+          versions: [
+            {
+              version_id: "saved-scenario:bootstrap-baseline-v1",
+              title: "Bootstrap baseline",
+              label: "preferred",
+              summary: "Persisted workspace bootstrap scaffold.",
+              snapshot_refs: {
+                itinerary_scenario_id: "scenario:trip-business-tokyo-summit:workspace-bootstrap",
+              },
+            },
+          ],
+        },
+      ],
+      proposal_state: null,
+    };
+    mockedSubmitTripForApproval.mockResolvedValue(null);
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: bootstrapWorkspace.session,
+    });
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(bootstrapWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+    await selectWorkspaceTab("Policy");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
+
+    await waitFor(() => {
+      expect(mockedSubmitTripForApproval).toHaveBeenCalledWith(
+        expect.anything(),
+        "scenario:trip-leisure-kyoto-draft:1"
+      );
+    });
+  });
+
   it("syncs the travel policy before submitting when the workspace has none", async () => {
     // Issue #1731: policy_state was absent for every trip, so buildProposalSubmissionPayload
     // threw "Policy context is not available for this workspace" and the button appeared

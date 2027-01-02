@@ -376,6 +376,25 @@ function reconcileScenarioSelection(
   };
 }
 
+function resolvePolicySubmissionScenarioId(
+  workspace: WorkspaceData,
+  selection: ScenarioSelectionState
+): string | null {
+  if (selection.isExplicit) {
+    return selection.scenarioId;
+  }
+  const resolvedId = resolveSubmissionScenarioId(workspace);
+  if (!resolvedId) {
+    return resolvedId;
+  }
+  const scenarios = resolveRouteComparison(workspace).scenarios;
+  const matched = scenarios.find((scenario) => scenario.scenario_id === resolvedId);
+  if (matched && !isRejectedComparisonScenario(matched)) {
+    return resolvedId;
+  }
+  return selection.scenarioId;
+}
+
 function isTimelineStopFocused(
   stop: TimelineStop,
   segment: RouteSegmentFocus | null,
@@ -3099,9 +3118,10 @@ function WorkspacePageContent({
     try {
       let submissionWorkspace = currentWorkspace;
       // The map can display a fallback route. Only a traveler selection can override a stale saved ID.
-      const submissionScenarioId = scenarioSelection.isExplicit
-        ? selectedScenarioId
-        : resolveSubmissionScenarioId(submissionWorkspace);
+      const submissionScenarioId = resolvePolicySubmissionScenarioId(
+        submissionWorkspace,
+        scenarioSelection
+      );
       const hadExpiredPolicy = isPolicyStateExpired(submissionWorkspace.policy_state);
       if (readPolicyContext(submissionWorkspace) == null || hadExpiredPolicy) {
         // The step nothing ever performed. Without it buildProposalSubmissionPayload
