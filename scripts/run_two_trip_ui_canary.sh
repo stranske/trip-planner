@@ -64,6 +64,8 @@ trap cleanup EXIT INT TERM
 trap show_failure_logs ERR
 
 mkdir -p "${artifact_dir}"
+# Clear previous evidence even if this run stops before Playwright starts.
+rm -f -- "${artifact_dir}/approval-packet-browser-result.json" "${artifact_dir}/approval-packet-print.pdf"
 cd "${repo_root}"
 
 vite_bin="${repo_root}/frontend/node_modules/.bin/vite"

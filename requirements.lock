@@ -159,6 +159,8 @@ pydantic-core==2.50.5
     # via pydantic
 pygments==2.21.1
     # via pytest
+pypdf==6.21.4
+    # via trip-planner (pyproject.toml)
 pytest==9.2.0
     # via
     #   trip-planner (pyproject.toml)
