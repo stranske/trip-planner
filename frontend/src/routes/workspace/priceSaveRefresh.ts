@@ -15,13 +15,26 @@ export async function refreshWorkspaceAfterPriceSave(
     return;
   }
 
-  const refreshed = await fetchWorkspace();
+  function isCurrent(version: WorkspaceRefreshVersion): boolean {
+    const currentVersion = readVersion();
+    return (
+      currentVersion?.workspaceEpoch === version.workspaceEpoch &&
+      currentVersion.routeStateVersion === version.routeStateVersion
+    );
+  }
+
+  let refreshed: WorkspaceData;
+  try {
+    refreshed = await fetchWorkspace();
+  } catch (error) {
+    if (isCurrent(startVersion)) {
+      throw error;
+    }
+    return;
+  }
+
   // A route mutation can complete after the refresh reads its snapshot.
-  const currentVersion = readVersion();
-  if (
-    currentVersion?.workspaceEpoch === startVersion.workspaceEpoch &&
-    currentVersion.routeStateVersion === startVersion.routeStateVersion
-  ) {
+  if (isCurrent(startVersion)) {
     applyWorkspace(refreshed);
   }
 }

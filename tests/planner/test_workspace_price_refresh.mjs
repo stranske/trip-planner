@@ -55,3 +55,31 @@ test("a delayed price refresh cannot replace a reloaded workspace", async () => 
   response.resolve(activeWorkspace);
   await refresh;
 });
+
+test("a failed price refresh is obsolete after a newer route state is installed", async () => {
+  const response = Promise.withResolvers();
+  let routeStateVersion = 0;
+  const refresh = refreshWorkspaceAfterPriceSave(
+    () => response.promise,
+    () => ({ workspaceEpoch: 0, routeStateVersion }),
+    () => assert.fail("applied a failed refresh")
+  );
+
+  routeStateVersion += 1;
+  response.reject(new Error("Workspace request failed"));
+  await refresh;
+});
+
+test("a current price refresh still reports its failure", async () => {
+  const error = new Error("Workspace request failed");
+  await assert.rejects(
+    refreshWorkspaceAfterPriceSave(
+      async () => {
+        throw error;
+      },
+      () => ({ workspaceEpoch: 0, routeStateVersion: 0 }),
+      () => assert.fail("applied a failed refresh")
+    ),
+    (reason) => reason === error
+  );
+});
