@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
+import { registerHooks } from "node:module";
+import { extname } from "node:path";
 import test from "node:test";
 import { promisify } from "node:util";
 
@@ -69,13 +71,36 @@ const destinationOnlyScenario = {
   metrics: { travel_minutes: 795 },
 };
 
+// Vite resolves the map model's extensionless TypeScript imports in the app.
+const mapSurfaceUrl = new URL("../../frontend/src/components/maps/mapSurface.ts", import.meta.url);
+const mapSurfaceImports = registerHooks({
+  resolve(specifier, context, nextResolve) {
+    if (context.parentURL === mapSurfaceUrl.href && specifier.startsWith(".") && !extname(specifier)) {
+      return nextResolve(`${specifier}.ts`, context);
+    }
+    return nextResolve(specifier, context);
+  },
+});
+const { buildTripMapSurfaceModel } = await import(mapSurfaceUrl.href).finally(() => {
+  mapSurfaceImports.deregister();
+});
+const { routeSegments: fallbackMapSegments } = buildTripMapSurfaceModel({
+  activeScenario: destinationOnlyScenario,
+  bundles: [],
+  feasibilitySummary: {
+    assessment_count: 0,
+    blocking_bundle_count: 0,
+    attention_bundle_count: 0,
+  },
+});
+
 test("destination-only route labels focus Denver and Seattle for the final fallback leg", () => {
-  const segments = routeSegmentFocusesFor(destinationOnlyScenario);
-  const lastLeg = segments.find(({ fromLabel, toLabel }) =>
+  const lastLeg = fallbackMapSegments.find(({ fromLabel, toLabel }) =>
     fromLabel === "Denver" && toLabel === "Seattle"
   );
   assert.ok(lastLeg);
   const selected = resolveRouteSegmentFocus(destinationOnlyScenario, lastLeg.id);
+  assert.equal(selected?.id, lastLeg.id);
   const labels = timelineStopLabels(routeSequence, destinationOnlyScenario.route_stops);
   const stops = buildTimelineStops(routeSequence, 8, undefined, labels);
 
@@ -91,14 +116,14 @@ test("destination-only route labels focus Denver and Seattle for the final fallb
 });
 
 test("destination-only route labels allow selecting the departure leg in fallback review", () => {
-  const segments = routeSegmentFocusesFor(destinationOnlyScenario);
-
   assert.deepEqual(
-    segments.map(({ fromLabel, toLabel }) => [fromLabel, toLabel]),
+    fallbackMapSegments.map(({ fromLabel, toLabel }) => [fromLabel, toLabel]),
     [["Boston", "Chicago"], ["Chicago", "Denver"], ["Denver", "Seattle"]],
   );
 
-  const selected = resolveRouteSegmentFocus(destinationOnlyScenario, segments[0].id);
+  const departureLeg = fallbackMapSegments[0];
+  const selected = resolveRouteSegmentFocus(destinationOnlyScenario, departureLeg.id);
+  assert.equal(selected?.id, departureLeg.id);
   assert.equal(selected.fromStopId, "dest-origin-boston");
   assert.equal(selected.toStopId, "dest-city-chicago");
 
