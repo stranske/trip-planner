@@ -683,4 +683,150 @@ describe("WorkspaceBudgetPanel", () => {
     expect(onSaveBudget).not.toHaveBeenCalled();
     expect(screen.getByRole("button", { name: "Load latest budget" })).toBeInTheDocument();
   });
+
+  it("preserves unsaved spend form inputs when reloading the latest budget", async () => {
+    const user = userEvent.setup();
+    const onSaveBudget = vi.fn().mockResolvedValue(undefined);
+    const onRecordSpend = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      tripMode: "leisure",
+      busyLabel: null,
+      errorMessage: null,
+      onSaveBudget,
+      onRecordSpend,
+    };
+
+    const view = render(<WorkspaceBudgetPanel budgetState={budgetState} {...props} />);
+    const lodgingCap = screen.getByRole("spinbutton", { name: "Lodging cap" });
+    await user.clear(lodgingCap);
+    await user.type(lodgingCap, "1400");
+
+    await user.type(screen.getByRole("spinbutton", { name: "Amount" }), "85");
+    await user.type(screen.getByRole("textbox", { name: "Spend context" }), "Airport rail pass");
+    await user.type(screen.getByRole("textbox", { name: "Merchant" }), "JR West");
+
+    const refreshedState: BudgetWorkspaceState = {
+      ...budgetState,
+      budget_plan: {
+        ...budgetState.budget_plan!,
+        updated_at: "2026-08-02T00:00:00Z",
+        scenario_budgets: [
+          {
+            ...budgetState.budget_plan!.scenario_budgets[0],
+            allocations: [
+              {
+                category_key: "lodging",
+                label: "Lodging",
+                planned_amount: 1250,
+                currency: "USD",
+                flexibility: "flexible",
+                notes: [],
+              },
+            ],
+          },
+        ],
+      },
+      versions: [
+        {
+          version_id: "budget-version:2",
+          budget_plan_id: "budget:kyoto",
+          recorded_at: "2026-08-02T00:00:00Z",
+          summary: "Updated lodging cap",
+        },
+        ...budgetState.versions,
+      ],
+    };
+
+    view.rerender(<WorkspaceBudgetPanel budgetState={refreshedState} {...props} />);
+    await user.click(screen.getByRole("button", { name: "Load latest budget" }));
+
+    expect(screen.getByRole("spinbutton", { name: "Lodging cap" })).toHaveValue(1250);
+    expect(screen.getByRole("spinbutton", { name: "Amount" })).toHaveValue(85);
+    expect(screen.getByRole("textbox", { name: "Spend context" })).toHaveValue("Airport rail pass");
+    expect(screen.getByRole("textbox", { name: "Merchant" })).toHaveValue("JR West");
+
+    await user.click(screen.getByRole("button", { name: "Record spend event" }));
+    expect(onRecordSpend).toHaveBeenCalledTimes(1);
+    expect(onRecordSpend.mock.calls[0][0]).toMatchObject({
+      category_key: "lodging",
+      amount: 85,
+      source_context: "Airport rail pass",
+      merchant_name: "JR West",
+    });
+  });
+
+  it("keeps budget edits made while a save is in flight instead of overwriting them on resolve", async () => {
+    const user = userEvent.setup();
+    let resolveSave!: (value: boolean) => void;
+    const onSaveBudget = vi.fn().mockImplementation(
+      () =>
+        new Promise<boolean>((resolve) => {
+          resolveSave = resolve;
+        })
+    );
+    const props = {
+      tripMode: "leisure",
+      busyLabel: null,
+      errorMessage: null,
+      onSaveBudget,
+      onRecordSpend: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const view = render(<WorkspaceBudgetPanel budgetState={budgetState} {...props} />);
+    const lodgingCap = screen.getByRole("spinbutton", { name: "Lodging cap" });
+    await user.clear(lodgingCap);
+    await user.type(lodgingCap, "1350");
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+
+    expect(onSaveBudget).toHaveBeenCalledTimes(1);
+
+    // Edit another field while the first save is still in flight.
+    const title = screen.getByRole("textbox", { name: "Budget title" });
+    await user.clear(title);
+    await user.type(title, "Edited while saving");
+
+    // The server resolves the first save with the older title and a new revision timestamp.
+    resolveSave(true);
+    await Promise.resolve();
+
+    const savedResponseState: BudgetWorkspaceState = {
+      ...budgetState,
+      budget_plan: {
+        ...budgetState.budget_plan!,
+        updated_at: "2026-08-02T00:00:00Z",
+        scenario_budgets: [
+          {
+            ...budgetState.budget_plan!.scenario_budgets[0],
+            allocations: [
+              {
+                category_key: "lodging",
+                label: "Lodging",
+                planned_amount: 1350,
+                currency: "USD",
+                flexibility: "flexible",
+                notes: [],
+              },
+            ],
+          },
+        ],
+      },
+      versions: [
+        {
+          version_id: "budget-version:2",
+          budget_plan_id: "budget:kyoto",
+          recorded_at: "2026-08-02T00:00:00Z",
+          summary: "Saved lodging cap",
+        },
+        ...budgetState.versions,
+      ],
+    };
+
+    view.rerender(<WorkspaceBudgetPanel budgetState={savedResponseState} {...props} />);
+
+    // The in-flight edit must remain intact and dirty rather than silently reverting.
+    expect(screen.getByRole("textbox", { name: "Budget title" })).toHaveValue(
+      "Edited while saving"
+    );
+    expect(screen.getByRole("button", { name: "Load latest budget" })).toBeInTheDocument();
+  });
 });
