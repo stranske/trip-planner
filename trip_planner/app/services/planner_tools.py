@@ -1290,6 +1290,7 @@ def _update_budget_plan(
         notes=["Updated by the planner tool runtime."],
         scenario_budgets=scenario_budgets,
         summary=f"Planner set the working budget to {currency} {total_amount:.2f}.",
+        expected_updated_at=existing_plan.get("updated_at"),
     )
     output = {
         "budget_plan_id": result["budget_plan"]["budget_plan_id"],

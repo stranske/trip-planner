@@ -26,6 +26,7 @@ class BudgetPlanUpsertRequest(BaseModel):
     title: str = Field(min_length=1, max_length=160)
     currency: str = Field(default="USD", min_length=3, max_length=3)
     current_scenario_budget_id: str | None = Field(default=None, max_length=96)
+    expected_updated_at: str | None = Field(default=None, max_length=64)
     tags: list[str] = Field(default_factory=list)
     notes: list[str] = Field(default_factory=list)
     scenario_budgets: list[BudgetScenarioRequest] = Field(min_length=1)

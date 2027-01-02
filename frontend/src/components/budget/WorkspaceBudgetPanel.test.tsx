@@ -303,5 +303,327 @@ describe("WorkspaceBudgetPanel", () => {
     );
     expect(sibling?.allocations[0].planned_amount).toBe(900);
     expect(active?.allocations[0].planned_amount).toBe(1300);
+    expect(payload.expected_updated_at).toBe("2026-08-01T00:00:00Z");
+  });
+
+  it("sends null expected_updated_at when saving an initial budget plan", async () => {
+    const user = userEvent.setup();
+    const onSaveBudget = vi.fn().mockResolvedValue(undefined);
+    const unset: BudgetWorkspaceState = {
+      ...budgetState,
+      budget_plan: null,
+      versions: [],
+      summary: {
+        ...budgetState.summary,
+        has_budget_plan: false,
+        current_scenario_budget_id: null,
+        current_scenario_title: null,
+        planned_total: 0,
+        remaining_total: 0,
+        version_count: 0,
+      },
+    };
+
+    render(
+      <WorkspaceBudgetPanel
+        budgetState={unset}
+        tripMode="leisure"
+        busyLabel={null}
+        errorMessage={null}
+        onSaveBudget={onSaveBudget}
+        onRecordSpend={vi.fn().mockResolvedValue(undefined)}
+      />
+    );
+
+    const lodgingCap = screen.getByRole("spinbutton", { name: "Lodging cap" });
+    await user.type(lodgingCap, "850");
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+
+    expect(onSaveBudget).toHaveBeenCalledTimes(1);
+    expect(onSaveBudget.mock.calls[0][0].expected_updated_at).toBeNull();
+  });
+
+  it("does not overwrite active budget B with dirty draft A after a refresh switches active scenario", async () => {
+    const user = userEvent.setup();
+    const onSaveBudget = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      tripMode: "leisure",
+      busyLabel: null,
+      errorMessage: null,
+      onSaveBudget,
+      onRecordSpend: vi.fn().mockResolvedValue(undefined),
+    };
+    const scenarioA = {
+      scenario_budget_id: "scenario-budget:alpha",
+      saved_scenario_id: "saved-scenario:alpha",
+      title: "Alpha route",
+      summary: "Alpha summary",
+      tags: ["alpha"],
+      notes: ["Alpha note"],
+      allocations: [
+        {
+          category_key: "lodging",
+          label: "Lodging",
+          planned_amount: 1200,
+          currency: "USD",
+          flexibility: "flexible",
+          notes: [],
+        },
+      ],
+    };
+    const scenarioB = {
+      scenario_budget_id: "scenario-budget:beta",
+      saved_scenario_id: "saved-scenario:beta",
+      title: "Beta route",
+      summary: "Beta summary",
+      tags: ["beta"],
+      notes: ["Beta note"],
+      allocations: [
+        {
+          category_key: "lodging",
+          label: "Lodging",
+          planned_amount: 900,
+          currency: "USD",
+          flexibility: "flexible",
+          notes: [],
+        },
+      ],
+    };
+    const stateA: BudgetWorkspaceState = {
+      ...budgetState,
+      budget_plan: {
+        ...budgetState.budget_plan!,
+        updated_at: "2026-08-01T00:00:00Z",
+        scenario_budgets: [scenarioA, scenarioB],
+        current_scenario_budget_id: "scenario-budget:alpha",
+      },
+      summary: {
+        ...budgetState.summary,
+        current_scenario_budget_id: "scenario-budget:alpha",
+        current_scenario_title: "Alpha route",
+        planned_total: 1200,
+        remaining_total: 1200,
+      },
+    };
+    const stateB: BudgetWorkspaceState = {
+      ...stateA,
+      budget_plan: {
+        ...stateA.budget_plan!,
+        updated_at: "2026-08-02T00:00:00Z",
+        current_scenario_budget_id: "scenario-budget:beta",
+      },
+      versions: [
+        {
+          version_id: "budget-version:2",
+          budget_plan_id: "budget:kyoto",
+          recorded_at: "2026-08-02T00:00:00Z",
+          summary: "Switched to Beta",
+        },
+        ...budgetState.versions,
+      ],
+      summary: {
+        ...budgetState.summary,
+        current_scenario_budget_id: "scenario-budget:beta",
+        current_scenario_title: "Beta route",
+        planned_total: 900,
+        remaining_total: 900,
+        version_count: 2,
+      },
+    };
+
+    const view = render(<WorkspaceBudgetPanel budgetState={stateA} {...props} />);
+
+    const scenarioLabel = screen.getByRole("textbox", { name: "Scenario label" });
+    await user.clear(scenarioLabel);
+    await user.type(scenarioLabel, "Alpha draft edit");
+    const lodgingCap = screen.getByRole("spinbutton", { name: "Lodging cap" });
+    await user.clear(lodgingCap);
+    await user.type(lodgingCap, "1450");
+
+    view.rerender(<WorkspaceBudgetPanel budgetState={stateB} {...props} />);
+
+    // Trying to save the stale Alpha draft must not submit Alpha's values under Beta's IDs.
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+    expect(onSaveBudget).not.toHaveBeenCalled();
+
+    // Loading the active budget replaces the stale draft with Beta and allows saving Beta cleanly.
+    await user.click(screen.getByRole("button", { name: "Load latest budget" }));
+    expect(screen.getByRole("textbox", { name: "Scenario label" })).toHaveValue("Beta route");
+    expect(screen.getByRole("spinbutton", { name: "Lodging cap" })).toHaveValue(900);
+
+    await user.clear(screen.getByRole("spinbutton", { name: "Lodging cap" }));
+    await user.type(screen.getByRole("spinbutton", { name: "Lodging cap" }), "950");
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+
+    expect(onSaveBudget).toHaveBeenCalledTimes(1);
+    const payload = onSaveBudget.mock.calls[0][0];
+    expect(payload.expected_updated_at).toBe("2026-08-02T00:00:00Z");
+    expect(payload.current_scenario_budget_id).toBe("scenario-budget:beta");
+    const savedBeta = payload.scenario_budgets.find(
+      (scenario: { scenario_budget_id: string }) =>
+        scenario.scenario_budget_id === "scenario-budget:beta"
+    );
+    const savedAlpha = payload.scenario_budgets.find(
+      (scenario: { scenario_budget_id: string }) =>
+        scenario.scenario_budget_id === "scenario-budget:alpha"
+    );
+    expect(savedBeta?.title).toBe("Beta route");
+    expect(savedBeta?.saved_scenario_id).toBe("saved-scenario:beta");
+    expect(savedBeta?.allocations[0].planned_amount).toBe(950);
+    expect(savedAlpha?.title).toBe("Alpha route");
+    expect(savedAlpha?.allocations[0].planned_amount).toBe(1200);
+  });
+
+  it("blocks saving a stale draft when a refresh switches to a different budget plan ID", async () => {
+    const user = userEvent.setup();
+    const onSaveBudget = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      tripMode: "leisure",
+      busyLabel: null,
+      errorMessage: null,
+      onSaveBudget,
+      onRecordSpend: vi.fn().mockResolvedValue(undefined),
+    };
+    const planBState: BudgetWorkspaceState = {
+      ...budgetState,
+      budget_plan: {
+        ...budgetState.budget_plan!,
+        budget_plan_id: "budget:osaka",
+        trip_id: "trip:osaka",
+        title: "Osaka trip budget",
+        scenario_budgets: [
+          {
+            ...budgetState.budget_plan!.scenario_budgets[0],
+            scenario_budget_id: "scenario-budget:osaka",
+            saved_scenario_id: "saved-scenario:osaka",
+            title: "Osaka baseline",
+          },
+        ],
+        current_scenario_budget_id: "scenario-budget:osaka",
+      },
+      summary: {
+        ...budgetState.summary,
+        current_scenario_budget_id: "scenario-budget:osaka",
+        current_scenario_title: "Osaka baseline",
+      },
+    };
+
+    const view = render(<WorkspaceBudgetPanel budgetState={budgetState} {...props} />);
+    const title = screen.getByRole("textbox", { name: "Budget title" });
+    await user.clear(title);
+    await user.type(title, "Unsaved Kyoto title");
+
+    view.rerender(<WorkspaceBudgetPanel budgetState={planBState} {...props} />);
+
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+    expect(onSaveBudget).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Load latest budget" }));
+    expect(screen.getByRole("textbox", { name: "Budget title" })).toHaveValue("Osaka trip budget");
+  });
+
+  it("keeps unsaved edits dirty when saving fails (for example on a 409 conflict)", async () => {
+    const user = userEvent.setup();
+    const onSaveBudget = vi.fn().mockResolvedValue(false);
+    const props = {
+      tripMode: "leisure",
+      busyLabel: null,
+      errorMessage: null,
+      onSaveBudget,
+      onRecordSpend: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const view = render(<WorkspaceBudgetPanel budgetState={budgetState} {...props} />);
+    const title = screen.getByRole("textbox", { name: "Budget title" });
+    await user.clear(title);
+    await user.type(title, "Draft before conflict");
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+
+    expect(onSaveBudget).toHaveBeenCalledTimes(1);
+
+    // A refresh arriving after the failed save must not wipe the user's draft.
+    view.rerender(
+      <WorkspaceBudgetPanel
+        budgetState={{
+          ...budgetState,
+          budget_plan: {
+            ...budgetState.budget_plan!,
+            updated_at: "2026-08-03T00:00:00Z",
+          },
+        }}
+        {...props}
+      />
+    );
+    expect(title).toHaveValue("Draft before conflict");
+  });
+
+  it("blocks saving a stale draft after a refresh updates the same active budget until reloaded", async () => {
+    const user = userEvent.setup();
+    const onSaveBudget = vi.fn().mockResolvedValue(undefined);
+    const props = {
+      tripMode: "leisure",
+      busyLabel: null,
+      errorMessage: null,
+      onSaveBudget,
+      onRecordSpend: vi.fn().mockResolvedValue(undefined),
+    };
+
+    const view = render(<WorkspaceBudgetPanel budgetState={budgetState} {...props} />);
+    const lodgingCap = screen.getByRole("spinbutton", { name: "Lodging cap" });
+    await user.clear(lodgingCap);
+    await user.type(lodgingCap, "1350");
+
+    const refreshedWithSibling: BudgetWorkspaceState = {
+      ...budgetState,
+      budget_plan: {
+        ...budgetState.budget_plan!,
+        updated_at: "2026-08-02T00:00:00Z",
+        scenario_budgets: [
+          ...budgetState.budget_plan!.scenario_budgets,
+          {
+            scenario_budget_id: "scenario-budget:kyoto-second",
+            saved_scenario_id: "saved-scenario:kyoto-second",
+            title: "Second variant",
+            summary: "Added in tab two",
+            tags: [],
+            notes: [],
+            allocations: [
+              {
+                category_key: "lodging",
+                label: "Lodging",
+                planned_amount: 950,
+                currency: "USD",
+                flexibility: "flexible",
+                notes: [],
+              },
+            ],
+          },
+        ],
+      },
+      versions: [
+        {
+          version_id: "budget-version:2",
+          budget_plan_id: "budget:kyoto",
+          recorded_at: "2026-08-02T00:00:00Z",
+          summary: "Added second variant",
+        },
+        ...budgetState.versions,
+      ],
+    };
+
+    view.rerender(<WorkspaceBudgetPanel budgetState={refreshedWithSibling} {...props} />);
+
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+    expect(onSaveBudget).not.toHaveBeenCalled();
+
+    await user.click(screen.getByRole("button", { name: "Load latest budget" }));
+    await user.clear(screen.getByRole("spinbutton", { name: "Lodging cap" }));
+    await user.type(screen.getByRole("spinbutton", { name: "Lodging cap" }), "1350");
+    await user.click(screen.getByRole("button", { name: "Save budget plan" }));
+
+    expect(onSaveBudget).toHaveBeenCalledTimes(1);
+    const payload = onSaveBudget.mock.calls[0][0];
+    expect(payload.expected_updated_at).toBe("2026-08-02T00:00:00Z");
+    expect(payload.scenario_budgets).toHaveLength(2);
   });
 });

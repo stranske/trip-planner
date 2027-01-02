@@ -10,8 +10,11 @@ from trip_planner.app.schemas.budget import (
 )
 from trip_planner.app.services.auth import AuthenticatedUser, require_authenticated_user
 from trip_planner.app.services.budget import (
+    UNSET_BUDGET_REVISION,
     WorkspaceBudgetNotFoundError,
     WorkspaceBudgetPlanCurrencyMismatchError,
+    WorkspaceBudgetRevisionConflictError,
+    WorkspaceBudgetVariantInUseError,
     get_workspace_budget_payload,
     record_workspace_spend_event,
     update_workspace_spend_event,
@@ -53,6 +56,11 @@ def save_workspace_budget(
     user: AuthenticatedUser = Depends(require_authenticated_user),
     db_session: Session = Depends(get_db_session),
 ) -> BudgetWorkspaceResponse:
+    expected_updated_at = (
+        payload.expected_updated_at
+        if "expected_updated_at" in payload.model_fields_set
+        else UNSET_BUDGET_REVISION
+    )
     try:
         result = upsert_workspace_budget_plan(
             db_session,
@@ -65,10 +73,26 @@ def save_workspace_budget(
             notes=payload.notes,
             scenario_budgets=[item.model_dump() for item in payload.scenario_budgets],
             summary=payload.summary,
+            expected_updated_at=expected_updated_at,
         )
     except WorkspaceBudgetNotFoundError as error:
         raise public_http_error(
             error, status_code=404, message="The requested workspace budget was not found."
+        ) from error
+    except WorkspaceBudgetRevisionConflictError as error:
+        raise public_http_error(
+            error,
+            status_code=409,
+            message=(
+                "The workspace budget changed since it was loaded. "
+                "Refresh and review the latest budget before saving."
+            ),
+        ) from error
+    except WorkspaceBudgetVariantInUseError as error:
+        raise public_http_error(
+            error,
+            status_code=409,
+            message="A budget variant with recorded spend cannot be removed from the budget plan.",
         ) from error
     except WorkspaceBudgetPlanCurrencyMismatchError as error:
         raise public_http_error(

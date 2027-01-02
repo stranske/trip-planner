@@ -856,6 +856,7 @@ export type BudgetPlanUpsertPayload = {
   title: string;
   currency: string;
   current_scenario_budget_id?: string | null;
+  expected_updated_at?: string | null;
   tags?: string[];
   notes?: string[];
   scenario_budgets: Array<{

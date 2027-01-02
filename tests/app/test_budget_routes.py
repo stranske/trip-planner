@@ -1,5 +1,6 @@
 import json
 from collections.abc import Iterator
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -736,3 +737,259 @@ def test_unallocated_category_spend_counts_in_actual_total(client: TestClient) -
     assert lodging_row["actual_amount"] == 50
     assert lodging_row["remaining_amount"] == -50
     assert lodging_row["flexibility"] == "flexible"
+
+
+def test_stale_budget_revision_rejected_without_removing_new_variant(client: TestClient) -> None:
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Two-tab Kyoto budget",
+            "summary": "Prevent stale tab saves from removing newer scenario variants.",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 4, "primary_regions": ["Kyoto"]},
+        },
+    )
+    assert created.status_code == 201
+    trip_id = created.json()["trip"]["trip_id"]
+    budget_url = f"/api/workspace/{trip_id}/budget"
+
+    variant_one = {
+        "scenario_budget_id": f"budget-plan:{trip_id}:variant-1",
+        "saved_scenario_id": "saved-scenario:kyoto-1",
+        "title": "Baseline route",
+        "allocations": [
+            {
+                "category_key": "lodging",
+                "label": "Lodging",
+                "planned_amount": 800,
+                "currency": "USD",
+            }
+        ],
+    }
+    initial = client.put(
+        budget_url,
+        json={
+            "title": "Kyoto budget",
+            "currency": "USD",
+            "current_scenario_budget_id": variant_one["scenario_budget_id"],
+            "expected_updated_at": None,
+            "scenario_budgets": [variant_one],
+            "summary": "Initial variant",
+        },
+    )
+    assert initial.status_code == 200, initial.text
+    tab_one_revision = initial.json()["budget_plan"]["updated_at"]
+
+    # Tab two adds a second variant and records spend against it.
+    variant_two = {
+        "scenario_budget_id": f"budget-plan:{trip_id}:variant-2",
+        "saved_scenario_id": "saved-scenario:kyoto-2",
+        "title": "Alternate route",
+        "allocations": [
+            {
+                "category_key": "lodging",
+                "label": "Lodging",
+                "planned_amount": 1100,
+                "currency": "USD",
+            }
+        ],
+    }
+    tab_two_save = client.put(
+        budget_url,
+        json={
+            "title": "Kyoto budget",
+            "currency": "USD",
+            "current_scenario_budget_id": variant_two["scenario_budget_id"],
+            "expected_updated_at": tab_one_revision,
+            "scenario_budgets": [variant_one, variant_two],
+            "summary": "Added alternate variant",
+        },
+    )
+    assert tab_two_save.status_code == 200, tab_two_save.text
+    tab_two_revision = tab_two_save.json()["budget_plan"]["updated_at"]
+    assert tab_two_revision != tab_one_revision
+    assert datetime.fromisoformat(tab_two_revision) > datetime.fromisoformat(tab_one_revision)
+
+    spend = client.post(
+        f"{budget_url}/spend-events",
+        json={
+            "category_key": "lodging",
+            "amount": 120,
+            "source_kind": "manual",
+            "source_context": "Alternate ryokan deposit",
+            "scenario_budget_id": variant_two["scenario_budget_id"],
+        },
+    )
+    assert spend.status_code == 200, spend.text
+    persisted_before = _persisted_budget_state(trip_id)
+
+    # Tab one submits a stale cap edit carrying only variant one and its stale revision.
+    stale_save = client.put(
+        budget_url,
+        json={
+            "title": "Kyoto budget",
+            "currency": "USD",
+            "current_scenario_budget_id": variant_one["scenario_budget_id"],
+            "expected_updated_at": tab_one_revision,
+            "scenario_budgets": [
+                {
+                    **variant_one,
+                    "allocations": [
+                        {
+                            "category_key": "lodging",
+                            "label": "Lodging",
+                            "planned_amount": 950,
+                            "currency": "USD",
+                        }
+                    ],
+                }
+            ],
+            "summary": "Stale cap edit",
+        },
+    )
+
+    assert stale_save.status_code == 409, stale_save.text
+    assert _persisted_budget_state(trip_id) == persisted_before
+
+    reloaded = client.get(budget_url).json()
+    scenario_ids = {
+        item["scenario_budget_id"] for item in reloaded["budget_plan"]["scenario_budgets"]
+    }
+    assert scenario_ids == {
+        variant_one["scenario_budget_id"],
+        variant_two["scenario_budget_id"],
+    }
+    assert reloaded["spend_events"][0]["scenario_budget_id"] in scenario_ids
+
+    # Retrying with the latest revision and full variant list succeeds.
+    fresh_save = client.put(
+        budget_url,
+        json={
+            "title": "Kyoto budget",
+            "currency": "USD",
+            "current_scenario_budget_id": variant_one["scenario_budget_id"],
+            "expected_updated_at": tab_two_revision,
+            "scenario_budgets": [
+                {
+                    **variant_one,
+                    "allocations": [
+                        {
+                            "category_key": "lodging",
+                            "label": "Lodging",
+                            "planned_amount": 950,
+                            "currency": "USD",
+                        }
+                    ],
+                },
+                variant_two,
+            ],
+            "summary": "Merged cap edit",
+        },
+    )
+    assert fresh_save.status_code == 200, fresh_save.text
+    fresh_revision = fresh_save.json()["budget_plan"]["updated_at"]
+    assert fresh_revision != tab_two_revision
+    assert datetime.fromisoformat(fresh_revision) > datetime.fromisoformat(tab_two_revision)
+
+
+def test_budget_save_cannot_remove_variant_with_recorded_spend_without_revision(
+    client: TestClient,
+) -> None:
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Spend-linked variant guard",
+            "summary": "Protect spend-referenced variants even when revision is omitted.",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 3, "primary_regions": ["Osaka"]},
+        },
+    )
+    assert created.status_code == 201
+    trip_id = created.json()["trip"]["trip_id"]
+    budget_url = f"/api/workspace/{trip_id}/budget"
+
+    variant_one = {
+        "scenario_budget_id": f"budget-plan:{trip_id}:v1",
+        "title": "Primary",
+        "allocations": [{"category_key": "lodging", "label": "Lodging", "planned_amount": 600}],
+    }
+    variant_two = {
+        "scenario_budget_id": f"budget-plan:{trip_id}:v2",
+        "title": "Backup",
+        "allocations": [{"category_key": "lodging", "label": "Lodging", "planned_amount": 700}],
+    }
+    assert (
+        client.put(
+            budget_url,
+            json={
+                "title": "Osaka budget",
+                "currency": "USD",
+                "current_scenario_budget_id": variant_one["scenario_budget_id"],
+                "scenario_budgets": [variant_one, variant_two],
+            },
+        ).status_code
+        == 200
+    )
+    assert (
+        client.post(
+            f"{budget_url}/spend-events",
+            json={
+                "category_key": "lodging",
+                "amount": 90,
+                "source_kind": "manual",
+                "source_context": "Backup hotel deposit",
+                "scenario_budget_id": variant_two["scenario_budget_id"],
+            },
+        ).status_code
+        == 200
+    )
+    persisted_before = _persisted_budget_state(trip_id)
+
+    rejected = client.put(
+        budget_url,
+        json={
+            "title": "Osaka budget",
+            "currency": "USD",
+            "current_scenario_budget_id": variant_one["scenario_budget_id"],
+            "scenario_budgets": [variant_one],
+        },
+    )
+    assert rejected.status_code == 409, rejected.text
+    assert _persisted_budget_state(trip_id) == persisted_before
+
+
+def test_stale_initial_budget_creation_rejected_when_plan_already_exists(
+    client: TestClient,
+) -> None:
+    created = client.post(
+        "/api/trips",
+        json={
+            "title": "Concurrent first save",
+            "summary": "Reject expected_updated_at=null once a plan exists.",
+            "mode": "leisure",
+            "trip_frame": {"duration_days": 2, "primary_regions": ["Nara"]},
+        },
+    )
+    assert created.status_code == 201
+    trip_id = created.json()["trip"]["trip_id"]
+    budget_url = f"/api/workspace/{trip_id}/budget"
+
+    first = client.put(
+        budget_url,
+        json={
+            **_budget_in_currency("USD", planned_amount=400),
+            "expected_updated_at": None,
+        },
+    )
+    assert first.status_code == 200, first.text
+    persisted_before = _persisted_budget_state(trip_id)
+
+    stale_second = client.put(
+        budget_url,
+        json={
+            **_budget_in_currency("USD", planned_amount=900),
+            "expected_updated_at": None,
+        },
+    )
+    assert stale_second.status_code == 409, stale_second.text
+    assert _persisted_budget_state(trip_id) == persisted_before

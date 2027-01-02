@@ -2699,7 +2699,7 @@ function WorkspacePageContent({
     plannerConversationTextareaRef.current?.focus();
   }
 
-  async function handleBudgetSave(payload: BudgetPlanUpsertPayload) {
+  async function handleBudgetSave(payload: BudgetPlanUpsertPayload): Promise<boolean> {
     setBudgetError(null);
     setBudgetBusyLabel("Saving workspace budget...");
     try {
@@ -2707,8 +2707,10 @@ function WorkspacePageContent({
       startTransition(() => {
         setCurrentWorkspace((current) => mergeWorkspaceBudgetState(current, nextBudgetState));
       });
+      return true;
     } catch (error) {
       setBudgetError(error instanceof Error ? error.message : "Budget plan update failed.");
+      return false;
     } finally {
       setBudgetBusyLabel(null);
     }
@@ -2807,7 +2809,7 @@ function WorkspacePageContent({
     }
   }
 
-  async function handleSpendRecord(payload: ActualSpendEventUpsertPayload) {
+  async function handleSpendRecord(payload: ActualSpendEventUpsertPayload): Promise<boolean> {
     setBudgetError(null);
     setBudgetBusyLabel("Recording actual spend...");
     try {
@@ -2815,8 +2817,10 @@ function WorkspacePageContent({
       startTransition(() => {
         setCurrentWorkspace((current) => mergeWorkspaceBudgetState(current, nextBudgetState));
       });
+      return true;
     } catch (error) {
       setBudgetError(error instanceof Error ? error.message : "Spend entry failed.");
+      return false;
     } finally {
       setBudgetBusyLabel(null);
     }
