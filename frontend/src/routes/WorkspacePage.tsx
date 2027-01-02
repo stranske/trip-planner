@@ -1740,6 +1740,7 @@ function WorkspacePageContent({
           scenarioId: resolveMapScenarioId(currentWorkspaceRef.current),
           isExplicit: false,
         });
+        setProposalError((current) => (current === STALE_SAVED_SCENARIO_ERROR ? null : current));
       },
       onError: (savedScenarioId, error) => {
         if (!isMountedRef.current) {
@@ -1804,6 +1805,7 @@ function WorkspacePageContent({
         scenarioId: resolveMapScenarioId(workspace),
         isExplicit: false,
       });
+      setProposalError((current) => (current === STALE_SAVED_SCENARIO_ERROR ? null : current));
       setSelectedMapScope("regional");
       setSelectedSegmentId(null);
     } else {

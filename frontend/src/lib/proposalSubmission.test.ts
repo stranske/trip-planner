@@ -4,6 +4,7 @@ import type { WorkspaceData } from "../api/workspace";
 import {
   buildProposalEvaluationPayload,
   buildProposalSubmissionPayload,
+  STALE_SAVED_SCENARIO_ERROR,
 } from "./proposalSubmission";
 
 function businessWorkspaceWithAmount(
@@ -141,57 +142,74 @@ function businessWorkspaceWithSavedRoutes(reverseSavedOrder: boolean): Workspace
 }
 
 describe("proposal payload route selection", () => {
-  const reselectionPrompt =
-    "Your saved route is no longer available. Reselect a route in Compare, then try again.";
+  const reselectionPrompt = STALE_SAVED_SCENARIO_ERROR;
 
-  describe.each([false, true])("with saved record order reversed: %s", (reverse) => {
-    it.each([
-      ["submission", buildProposalSubmissionPayload],
-      [
-        "evaluation",
+  it("rejects the same stale workspace identically across both record orders before building either payload", () => {
+    const errors: string[] = [];
+
+    for (const reverse of [false, true]) {
+      for (const build of [
+        buildProposalSubmissionPayload,
         (workspace: WorkspaceData) => buildProposalEvaluationPayload(workspace, "exec:test"),
-      ],
-    ] satisfies [string, (workspace: WorkspaceData) => unknown][])(
-      "rejects stale saved selection before building %s payload",
-      (_name, build) => {
+      ]) {
         const workspace = businessWorkspaceWithSavedRoutes(reverse);
         workspace.session.current_saved_scenario_id = "saved:missing";
         const tripRecord = workspace.trip_record;
+        const policyState = workspace.policy_state;
         const readTripRecord = vi.fn(() => tripRecord);
+        const readPolicyState = vi.fn(() => policyState);
         Object.defineProperty(workspace, "trip_record", { get: readTripRecord });
+        Object.defineProperty(workspace, "policy_state", { get: readPolicyState });
 
-        expect(() => build(workspace)).toThrow(new Error(reselectionPrompt));
+        let caught: unknown;
+        try {
+          build(workspace);
+        } catch (error) {
+          caught = error;
+        }
+
+        expect(caught).toBeInstanceOf(Error);
+        const message = (caught as Error).message;
+        expect(message).toBe(reselectionPrompt);
+        errors.push(message);
         expect(readTripRecord).not.toHaveBeenCalled();
+        expect(readPolicyState).not.toHaveBeenCalled();
+      }
+    }
+
+    expect(new Set(errors)).toEqual(new Set([reselectionPrompt]));
+  });
+
+  describe.each([false, true])("with saved record order reversed: %s", (reverse) => {
+    it.each([
+      ["explicit route", "saved:missing", "scenario:tokyo:2", "scenario:tokyo:2", 200],
+      ["valid saved selection", "saved:2", undefined, "scenario:tokyo:2", 200],
+      ["no saved selection", null, undefined, "scenario:tokyo:1", 100],
+      ["empty saved selection", "", undefined, "scenario:tokyo:1", 100],
+    ] satisfies [string, string | null, string | undefined, string, number][])(
+      "selects the expected route and price with %s",
+      (_name, savedId, explicitId, id, price) => {
+        const workspace = businessWorkspaceWithSavedRoutes(reverse);
+        workspace.session.current_saved_scenario_id = savedId;
+        if (reverse) {
+          workspace.runtime_scenario_comparison.scenarios.reverse();
+        }
+
+        expect(buildProposalSubmissionPayload(workspace, explicitId)).toMatchObject({
+          scenario_id: id,
+          proposal: {
+            selected_options: [
+              { option_id: id, estimated_cost: { currency: "USD", typical_amount: price } },
+            ],
+            cost_summary: { currency: "USD", total_estimated_cost: price },
+          },
+        });
+        expect(buildProposalEvaluationPayload(workspace, "exec:test", explicitId).scenario_id).toBe(
+          id
+        );
       }
     );
   });
-
-  it.each([
-    ["explicit route", "saved:missing", "scenario:tokyo:2", false, "scenario:tokyo:2", 200],
-    ["valid saved selection", "saved:2", undefined, false, "scenario:tokyo:2", 200],
-    ["no saved selection", null, undefined, true, "scenario:tokyo:1", 100],
-    ["empty saved selection", "", undefined, true, "scenario:tokyo:1", 100],
-  ] satisfies [string, string | null, string | undefined, boolean, string, number][])(
-    "selects the expected route and price with %s",
-    (_name, savedId, explicitId, reverse, id, price) => {
-      const workspace = businessWorkspaceWithSavedRoutes(reverse);
-      workspace.session.current_saved_scenario_id = savedId;
-      if (reverse) {
-        workspace.runtime_scenario_comparison.scenarios.reverse();
-      }
-
-      expect(buildProposalSubmissionPayload(workspace, explicitId)).toMatchObject({
-        scenario_id: id,
-        proposal: {
-          selected_options: [
-            { option_id: id, estimated_cost: { currency: "USD", typical_amount: price } },
-          ],
-          cost_summary: { currency: "USD", total_estimated_cost: price },
-        },
-      });
-      expect(buildProposalEvaluationPayload(workspace, "exec:test", explicitId).scenario_id).toBe(id);
-    }
-  );
 });
 
 describe("buildProposalSubmissionPayload", () => {
