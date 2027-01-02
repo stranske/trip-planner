@@ -19,6 +19,35 @@ from trip_planner.app.services.workspace import (
 from trip_planner.persistence.models.scenario import PersistedSavedScenario
 
 
+class ActiveSavedScenarioRejectedError(ValueError):
+    """An expected rejection whose fixed message is safe to show the traveller."""
+
+
+def _is_pending_in_trip_revision(scenario_record: PersistedSavedScenario) -> bool:
+    current_version = next(
+        (
+            version
+            for version in scenario_record.versions
+            if isinstance(version, dict)
+            and version.get("version_id") == scenario_record.current_version_id
+        ),
+        None,
+    )
+    if not isinstance(current_version, dict) or current_version.get("label") != "in_trip_revision":
+        return False
+    tags = {
+        *(scenario_record.tags or ()),
+        *(current_version.get("tags") or ()),
+    }
+    if "pending-replan" in tags:
+        return True
+    snapshot_refs = current_version.get("snapshot_refs")
+    itinerary_scenario_id = (
+        snapshot_refs.get("itinerary_scenario_id") if isinstance(snapshot_refs, dict) else None
+    )
+    return not isinstance(itinerary_scenario_id, str) or not itinerary_scenario_id.strip()
+
+
 def set_workspace_active_saved_scenario(
     db_session: Session,
     *,
@@ -36,6 +65,10 @@ def set_workspace_active_saved_scenario(
     if scenario_record is None or scenario_record.trip_id != trip_id:
         raise ValueError(
             f"Saved scenario '{saved_scenario_id}' is not available for trip '{trip_id}'."
+        )
+    if _is_pending_in_trip_revision(scenario_record):
+        raise ActiveSavedScenarioRejectedError(
+            "This in-trip revision does not have a revised itinerary yet and cannot be activated."
         )
 
     session_record = _get_or_create_workspace_session_record(db_session, record=record)

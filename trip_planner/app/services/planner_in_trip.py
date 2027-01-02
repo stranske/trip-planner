@@ -43,6 +43,7 @@ def _save_revision(
     db: Session,
     *,
     base: ScenarioVersion,
+    event: InTripTriggerEvent,
     revision: InTripRevisionOutput,
     session_id: str,
     event_key: str,
@@ -51,6 +52,9 @@ def _save_revision(
         return None
 
     scenario_id = f"saved-scenario:in-trip:{event_key}"
+    reported = " ".join(event.summary.split())
+    trigger_label = event.trigger_kind.replace("_", " ")
+    summary = f"Pending replan for reported {trigger_label}: {reported} ({revision.summary})"
     version = ScenarioVersion(
         version_id=f"{scenario_id}-v1",
         saved_scenario_id=scenario_id,
@@ -67,9 +71,13 @@ def _save_revision(
         created_by="planner",
         scope=base.scope,
         based_on_version_id=base.version_id,
-        summary=revision.summary,
+        summary=summary,
         tags=["pending-replan"],
-        notes=[f"Revision output {revision.revision_output_id}."],
+        notes=[
+            f"Revision output {revision.revision_output_id}.",
+            f"Trigger event {event.trigger_event_id}.",
+            "No revised itinerary scenario has been built yet.",
+        ],
     )
     db.add(
         PersistedSavedScenario(
@@ -143,6 +151,7 @@ def persist_in_trip_event(
     revised_id = _save_revision(
         db,
         base=base,
+        event=event,
         revision=result.revision_output,
         session_id=session.session_state_id,
         event_key=key,

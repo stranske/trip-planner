@@ -4122,6 +4122,358 @@ describe("WorkspacePage", () => {
     });
   });
 
+  it("does not let travellers activate a pending in-trip revision without a revised itinerary", async () => {
+    const user = userEvent.setup();
+    const inTripWorkspace = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        selected_planning_mode: "in-trip" as const,
+      },
+    };
+    const pendingRevision = {
+      saved_scenario_id: "saved-scenario:in-trip:closure-1",
+      current_version_id: "saved-scenario:in-trip:closure-1-v1",
+      tags: ["in-trip", "pending-replan"],
+      versions: [
+        {
+          version_id: "saved-scenario:in-trip:closure-1-v1",
+          title: "In-trip revision of Kyoto spring preferred refinement",
+          label: "in_trip_revision",
+          summary:
+            "Pending replan for reported closure: National museum closed unexpectedly. (The event requires a revised in-trip scenario tied to the current saved plan.)",
+          tags: ["pending-replan"],
+          snapshot_refs: {},
+        },
+      ],
+    };
+    const reloadedWorkspace = {
+      ...inTripWorkspace,
+      saved_scenarios: [...inTripWorkspace.saved_scenarios, pendingRevision],
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    mockedUpdateWorkspacePlanningMode.mockResolvedValue(inTripWorkspace);
+    mockedSubmitInTripPlannerEvent.mockImplementation(async (_tripId, payload) => ({
+      trip_id: "trip-leisure-kyoto-draft",
+      session_state_id: "session-state:kyoto-spring",
+      conversation_id: "planner-conversation:test",
+      resumed_at: null,
+      session: inTripWorkspace.session,
+      planner_panel_state: inTripWorkspace.planner_panel_state,
+      planner_memory: inTripWorkspace.planner_memory,
+      available_tools: [],
+      activity_log: [],
+      messages: [
+        {
+          message_id: "planner-msg:in-trip-1",
+          role: "planner",
+          content: "The event requires a revised in-trip scenario tied to the current saved plan.",
+          created_at: "2026-04-12T10:00:00Z",
+          refs: [pendingRevision.saved_scenario_id],
+          tool_calls: [],
+          structured_blocks: [
+            {
+              kind: "in_trip_turn",
+              title: "In-trip adjustment",
+              body: "",
+              items: ["Complete the revised scenario and confirm it before replacing the current path."],
+              hidden: false,
+              metadata: {
+                trigger_event_id: payload.trigger_event_id,
+                saved_scenario_id: pendingRevision.saved_scenario_id,
+                revision_output: { output_kind: "scenario_revision" },
+                replanning_request: { replanning_kind: "scenario_revision" },
+              },
+            },
+          ],
+        },
+      ],
+    }));
+    mockedFetchWorkspace.mockResolvedValue(reloadedWorkspace);
+
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "How should the planner work?" })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("radio", { name: /In-trip/ }));
+    const form = () => within(screen.getByTestId("in-trip-event-form"));
+    await waitFor(() => expect(form().getByTestId("in-trip-event-submit")).toBeInTheDocument());
+    await user.type(
+      form().getByLabelText("What happened"),
+      "National museum closed unexpectedly."
+    );
+    await user.click(form().getByTestId("in-trip-event-submit"));
+
+    await waitFor(() => {
+      expect(form().getByRole("status")).toHaveTextContent(/pending revision/i);
+    });
+    expect(form().getByRole("status")).not.toHaveTextContent(/Use this idea/i);
+
+    await user.click(screen.getByText("Planning details"));
+    const revisionCard = (
+      await screen.findByRole("heading", {
+        name: "In-trip revision of Kyoto spring preferred refinement",
+      })
+    ).closest("article");
+    expect(revisionCard).not.toBeNull();
+    expect(
+      within(revisionCard!).queryByRole("button", { name: "Use this idea" })
+    ).not.toBeInTheDocument();
+    expect(within(revisionCard!).getByText(/no revised itinerary/i)).toBeInTheDocument();
+    expect(mockedSetWorkspaceActiveSavedScenario).not.toHaveBeenCalled();
+  });
+
+  it("does not fall back to the disrupted route when an active in-trip revision has no revised itinerary", async () => {
+    const user = userEvent.setup();
+    const pendingRevision = {
+      saved_scenario_id: "saved-scenario:in-trip:closure-active",
+      current_version_id: "saved-scenario:in-trip:closure-active-v1",
+      tags: ["in-trip", "pending-replan"],
+      versions: [
+        {
+          version_id: "saved-scenario:in-trip:closure-active-v1",
+          title: "In-trip revision of Kyoto spring preferred refinement",
+          label: "in_trip_revision",
+          summary: "Pending replan without a revised itinerary yet.",
+          tags: ["pending-replan"],
+          snapshot_refs: {},
+        },
+      ],
+    };
+    const pendingActiveWorkspace = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        selected_planning_mode: "in-trip" as const,
+        current_saved_scenario_id: pendingRevision.saved_scenario_id,
+      },
+      saved_scenarios: [...workspacePayload.saved_scenarios, pendingRevision],
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(pendingActiveWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: pendingActiveWorkspace.session,
+    });
+
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(screen.getByRole("tab", { name: "Map" })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("tab", { name: "Map" }));
+
+    expect(await screen.findByRole("heading", { name: "Day plan is not ready yet" })).toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /Trip rhythm and day sequence/i })).not.toBeInTheDocument();
+  });
+
+  it("allows activating an in-trip revision that references an eligible revised itinerary", async () => {
+    const user = userEvent.setup();
+    const inTripWorkspace = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        selected_planning_mode: "in-trip" as const,
+      },
+    };
+    const readyRevision = {
+      saved_scenario_id: "saved-scenario:in-trip:ready-1",
+      current_version_id: "saved-scenario:in-trip:ready-1-v1",
+      tags: ["in-trip"],
+      versions: [
+        {
+          version_id: "saved-scenario:in-trip:ready-1-v1",
+          title: "Revised Osaka rainy-day route",
+          label: "in_trip_revision",
+          summary: "Switched afternoon stops to the indoor Osaka fallback route.",
+          tags: [],
+          snapshot_refs: {
+            itinerary_scenario_id: "scenario:trip-leisure-kyoto-draft:2",
+          },
+        },
+      ],
+    };
+    const reloadedWorkspace = {
+      ...inTripWorkspace,
+      saved_scenarios: [...inTripWorkspace.saved_scenarios, readyRevision],
+    };
+    const activatedWorkspace = {
+      ...reloadedWorkspace,
+      session: {
+        ...reloadedWorkspace.session,
+        current_saved_scenario_id: readyRevision.saved_scenario_id,
+      },
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    mockedUpdateWorkspacePlanningMode.mockResolvedValue(inTripWorkspace);
+    mockedSubmitInTripPlannerEvent.mockImplementation(async (_tripId, payload) => ({
+      trip_id: "trip-leisure-kyoto-draft",
+      session_state_id: "session-state:kyoto-spring",
+      conversation_id: "planner-conversation:test",
+      resumed_at: null,
+      session: inTripWorkspace.session,
+      planner_panel_state: inTripWorkspace.planner_panel_state,
+      planner_memory: inTripWorkspace.planner_memory,
+      available_tools: [],
+      activity_log: [],
+      messages: [
+        {
+          message_id: "planner-msg:in-trip-ready",
+          role: "planner",
+          content: "Built a revised Osaka rainy-day route.",
+          created_at: "2026-04-12T10:10:00Z",
+          refs: [readyRevision.saved_scenario_id],
+          tool_calls: [],
+          structured_blocks: [
+            {
+              kind: "in_trip_turn",
+              title: "In-trip adjustment",
+              body: "",
+              items: ["Confirm the revised route."],
+              hidden: false,
+              metadata: {
+                trigger_event_id: payload.trigger_event_id,
+                saved_scenario_id: readyRevision.saved_scenario_id,
+                revision_output: { output_kind: "scenario_revision" },
+                replanning_request: { replanning_kind: "scenario_revision" },
+              },
+            },
+          ],
+        },
+      ],
+    }));
+    mockedFetchWorkspace.mockResolvedValue(reloadedWorkspace);
+    mockedSetWorkspaceActiveSavedScenario.mockResolvedValue(activatedWorkspace);
+
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "How should the planner work?" })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("radio", { name: /In-trip/ }));
+    const form = () => within(screen.getByTestId("in-trip-event-form"));
+    await waitFor(() => expect(form().getByTestId("in-trip-event-submit")).toBeInTheDocument());
+    await user.type(form().getByLabelText("What happened"), "Heavy rain forced an indoor shift.");
+    await user.click(form().getByTestId("in-trip-event-submit"));
+
+    await waitFor(() => {
+      expect(form().getByRole("status")).toHaveTextContent(
+        "Saved a proposed revision under Saved ideas. Choose Use this idea when you are ready to switch."
+      );
+    });
+
+    await user.click(screen.getByText("Planning details"));
+    const revisionCard = (
+      await screen.findByRole("heading", { name: "Revised Osaka rainy-day route" })
+    ).closest("article");
+    expect(revisionCard).not.toBeNull();
+    await user.click(within(revisionCard!).getByRole("button", { name: "Use this idea" }));
+
+    await waitFor(() => {
+      expect(mockedSetWorkspaceActiveSavedScenario).toHaveBeenCalledWith(
+        "trip-leisure-kyoto-draft",
+        readyRevision.saved_scenario_id
+      );
+    });
+  });
+
+  it.each([
+    {
+      name: "disruptive day-segment delay",
+      triggerKind: "delay",
+      replanningKind: "ignore",
+      outputKind: "status_note",
+      expectedNotice: /No saved revision was created/i,
+    },
+    {
+      name: "budget-drift report",
+      triggerKind: "budget_drift",
+      replanningKind: "rerank",
+      outputKind: "reranked_options",
+      expectedNotice: /refreshed alternatives.*No saved revision was created/i,
+    },
+  ])(
+    "does not claim a revision was saved when a $name creates no saved idea",
+    async ({ triggerKind, replanningKind, outputKind, expectedNotice }) => {
+      const user = userEvent.setup();
+      const inTripWorkspace = {
+        ...workspacePayload,
+        session: {
+          ...workspacePayload.session,
+          selected_planning_mode: "in-trip" as const,
+        },
+      };
+      mockedUseLoaderData.mockReturnValue({
+        workspace: Promise.resolve(workspacePayload),
+        trips: Promise.resolve(tripComparisonPayload),
+      });
+      mockedUpdateWorkspacePlanningMode.mockResolvedValue(inTripWorkspace);
+      mockedSubmitInTripPlannerEvent.mockImplementation(async (_tripId, payload) => ({
+        trip_id: "trip-leisure-kyoto-draft",
+        session_state_id: "session-state:kyoto-spring",
+        conversation_id: "planner-conversation:test",
+        resumed_at: null,
+        session: inTripWorkspace.session,
+        planner_panel_state: inTripWorkspace.planner_panel_state,
+        planner_memory: inTripWorkspace.planner_memory,
+        available_tools: [],
+        activity_log: [],
+        messages: [
+          {
+            message_id: `planner-msg:${triggerKind}`,
+            role: "planner",
+            content: "Recorded in-trip event without saving a revised scenario.",
+            created_at: "2026-04-12T10:05:00Z",
+            refs: [],
+            tool_calls: [],
+            structured_blocks: [
+              {
+                kind: "in_trip_turn",
+                title: "In-trip adjustment",
+                body: "",
+                items: ["Keep monitoring or refresh alternatives."],
+                hidden: false,
+                metadata: {
+                  trigger_event_id: payload.trigger_event_id,
+                  saved_scenario_id: null,
+                  revision_output: { output_kind: outputKind },
+                  replanning_request: { replanning_kind: replanningKind },
+                },
+              },
+            ],
+          },
+        ],
+      }));
+      mockedFetchWorkspace.mockResolvedValue(inTripWorkspace);
+
+      renderWorkspacePage();
+      await waitFor(() => {
+        expect(screen.getByRole("heading", { name: "How should the planner work?" })).toBeInTheDocument();
+      });
+      await user.click(screen.getByRole("radio", { name: /In-trip/ }));
+      const form = () => within(screen.getByTestId("in-trip-event-form"));
+      await waitFor(() => expect(form().getByTestId("in-trip-event-submit")).toBeInTheDocument());
+
+      await user.selectOptions(form().getByLabelText("Kind of change"), triggerKind);
+      await user.selectOptions(form().getByLabelText("Severity"), "disruptive");
+      await user.selectOptions(form().getByLabelText("Scope"), "day_segment");
+      await user.type(form().getByLabelText("What happened"), `Reported ${triggerKind} update.`);
+      await user.click(form().getByTestId("in-trip-event-submit"));
+
+      await waitFor(() => {
+        expect(form().getByRole("status")).toHaveTextContent(expectedNotice);
+      });
+      expect(form().getByRole("status")).not.toHaveTextContent(/Saved a proposed revision/i);
+      expect(form().getByRole("status")).not.toHaveTextContent(/Use this idea/i);
+    }
+  );
+
   it("shows a decision answer when its activity displaces the oldest event", async () => {
     const activityLog = Array.from({ length: 50 }, (_, index) => ({
       activity_event_id: `activity:existing:${index}`,

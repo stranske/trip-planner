@@ -37,6 +37,7 @@ from trip_planner.app.services.workspace import (
     update_workspace_planning_mode,
 )
 from trip_planner.app.services.workspace_active_saved_scenario import (
+    ActiveSavedScenarioRejectedError,
     set_workspace_active_saved_scenario,
 )
 from trip_planner.persistence.db import get_db_session
@@ -136,6 +137,8 @@ def update_active_saved_scenario(
         raise public_http_error(
             error, status_code=404, message="The requested workspace was not found."
         ) from error
+    except ActiveSavedScenarioRejectedError as error:
+        raise public_http_error(error, status_code=400, message=str(error)) from error
     except ValueError as error:
         raise public_http_error(
             error, status_code=400, message="The workspace request was invalid."

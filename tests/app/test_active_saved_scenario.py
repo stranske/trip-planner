@@ -244,3 +244,30 @@ def test_switch_keeps_session_and_advances_updated_at(tpp_client: TestClient) ->
     assert after["current_saved_scenario_id"] == second_id
     assert after["session_state_id"] == before["session_state_id"]
     assert after["updated_at"] > before["updated_at"]
+
+
+def test_completed_in_trip_revision_with_itinerary_can_be_activated(
+    tpp_client: TestClient,
+) -> None:
+    trip_id, first_id, _ = _prepare_trip_with_saved_ideas(tpp_client)
+    workspace = _set_active_saved_scenario(tpp_client, trip_id, first_id)
+    scenario_rows = workspace["runtime_scenario_comparison"]["scenarios"]
+    assert scenario_rows
+    base_refs = dict(workspace["saved_scenarios"][0]["versions"][0]["snapshot_refs"])
+    base_refs["itinerary_scenario_id"] = scenario_rows[0]["scenario_id"]
+    base_refs["session_state_id"] = workspace["session"]["session_state_id"]
+
+    created = tpp_client.post(
+        f"/api/trips/{trip_id}/saved-scenarios",
+        json={
+            "title": "Completed in-trip route",
+            "label": "in_trip_revision",
+            "snapshot_refs": base_refs,
+            "tags": ["in-trip"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    ready_id = created.json()["saved_scenario"]["saved_scenario_id"]
+
+    switched = _set_active_saved_scenario(tpp_client, trip_id, ready_id)
+    assert switched["session"]["current_saved_scenario_id"] == ready_id
