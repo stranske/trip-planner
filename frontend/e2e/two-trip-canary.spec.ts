@@ -181,7 +181,7 @@ test("in-trip disruption saves a revision that survives a reload", async ({ page
     }
     await expect(savedIdea).toBeVisible();
   };
-  await expect(form.getByText(/Saved a proposed revision/)).toBeVisible();
+  await expect(form.getByText(/queued a pending revision under Saved ideas/)).toBeVisible();
   await showSavedIdea();
 
   const reloaded = await readInTripRevisions(page, () => page.reload());
