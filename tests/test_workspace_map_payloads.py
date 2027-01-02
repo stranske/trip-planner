@@ -1,7 +1,9 @@
+from itertools import pairwise
 from typing import Any
 
 import pytest
 
+from trip_planner.app.services.workspace import _build_runtime_scenario_comparison
 from trip_planner.app.services.workspace_map_payloads import (
     build_runtime_map_view_payload,
 )
@@ -72,3 +74,38 @@ def test_map_leg_preserves_endpoints_and_duration(map_payload: dict[str, Any], i
     assert segment["duration_minutes"] == LEG_DURATIONS[index]
     assert route_geometry[index] == segment
     assert len(route_geometry) == len(LEG_DURATIONS)
+
+
+def test_workspace_comparison_selects_departure_leg_with_destination_only_labels() -> None:
+    scenario: dict[str, Any] = {
+        "scenario_id": "scenario:destination-only",
+        "bundle_id": "bundle:trip-runtime-flight",
+        "source_result_id": "source:destination-only",
+        "title": "Boston to Seattle",
+        "rank": 1,
+        "score": 0.9,
+        "scenario_summary": {
+            "headline": "Measured route from Boston to Seattle",
+            "scenario_kind": "alternative",
+            "feasible": True,
+            "recommended_for_selection": True,
+            "route_sequence": ROUTE_SEQUENCE,
+            "total_travel_minutes": sum(LEG_DURATIONS),
+        },
+    }
+    comparison = _build_runtime_scenario_comparison(
+        trip_id="trip-destination-only",
+        trip_title=scenario["title"],
+        scenario_search={"scenarios": [scenario]},
+        route_stops=LABELS[1:],
+    )
+
+    (row,) = comparison["scenarios"]
+    assert row["route_stops"] == LABELS[1:]
+    map_view = row["map_view"]
+    legs = map_view["rough_route_geometry"]
+    assert [(leg["from_label"], leg["to_label"]) for leg in legs] == list(pairwise(LABELS))
+    assert map_view["selected_segment_id"] == legs[0]["id"]
+    assert [(leg["from_stop_id"], leg["to_stop_id"]) for leg in legs] == list(
+        pairwise(ROUTE_SEQUENCE)
+    )
