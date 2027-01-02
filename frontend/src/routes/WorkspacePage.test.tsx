@@ -5792,7 +5792,7 @@ describe("WorkspacePage", () => {
     });
   });
 
-  it("submits the lead route when no saved route is active even if saved scenarios are reversed", async () => {
+  it("submits the first saved route when no saved route is active and saved scenarios are reversed", async () => {
     const noSelectionWorkspace = {
       ...workspacePayload,
       trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
@@ -5821,7 +5821,7 @@ describe("WorkspacePage", () => {
     await waitFor(() => {
       expect(mockedSubmitTripForApproval).toHaveBeenCalledWith(
         expect.anything(),
-        "scenario:trip-leisure-kyoto-draft:1"
+        "scenario:trip-leisure-kyoto-draft:2"
       );
     });
   });

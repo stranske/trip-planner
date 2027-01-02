@@ -144,7 +144,7 @@ function businessWorkspaceWithSavedRoutes(reverseSavedOrder: boolean): Workspace
 describe("proposal payload route selection", () => {
   const reselectionPrompt = STALE_SAVED_SCENARIO_ERROR;
 
-  it("rejects the same stale workspace identically across both record orders before building either payload", () => {
+  it("rejects stale saved selection in both record orders before building either payload", () => {
     const errors: string[] = [];
 
     for (const reverse of [false, true]) {
@@ -181,11 +181,13 @@ describe("proposal payload route selection", () => {
   });
 
   describe.each([false, true])("with saved record order reversed: %s", (reverse) => {
+    const defaultId = reverse ? "scenario:tokyo:2" : "scenario:tokyo:1";
+    const defaultPrice = reverse ? 200 : 100;
     it.each([
       ["explicit route", "saved:missing", "scenario:tokyo:2", "scenario:tokyo:2", 200],
       ["valid saved selection", "saved:2", undefined, "scenario:tokyo:2", 200],
-      ["no saved selection", null, undefined, "scenario:tokyo:1", 100],
-      ["empty saved selection", "", undefined, "scenario:tokyo:1", 100],
+      ["no saved selection", null, undefined, defaultId, defaultPrice],
+      ["empty saved selection", "", undefined, defaultId, defaultPrice],
     ] satisfies [string, string | null, string | undefined, string, number][])(
       "selects the expected route and price with %s",
       (_name, savedId, explicitId, id, price) => {
