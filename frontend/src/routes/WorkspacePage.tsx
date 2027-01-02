@@ -2,7 +2,11 @@ import { startTransition, useEffect, useMemo, useRef, useState, type FormEvent, 
 import { Link, useLoaderData, useLocation, useNavigate } from "react-router-dom";
 
 import { getApiClientErrorStatus, getErrorMessage } from "../lib/api/errors";
-import { readPolicyContext } from "../lib/proposalSubmission";
+import {
+  readPolicyContext,
+  resolveSubmissionScenarioId,
+  STALE_SAVED_SCENARIO_ERROR,
+} from "../lib/proposalSubmission";
 
 import { fetchCurrentSession } from "../api/auth";
 import type { TripRecord } from "../api/trips";
@@ -349,6 +353,25 @@ function reconcileScenarioSelection(
     scenarioId: resolveMapScenarioId(nextWorkspace),
     isExplicit: false,
   };
+}
+
+function resolvePolicySubmissionScenarioId(
+  workspace: WorkspaceData,
+  selection: ScenarioSelectionState
+): string | null {
+  if (selection.isExplicit) {
+    return selection.scenarioId;
+  }
+  const resolvedId = resolveSubmissionScenarioId(workspace);
+  if (!resolvedId) {
+    return resolvedId;
+  }
+  const scenarios = resolveRouteComparison(workspace).scenarios;
+  const matched = scenarios.find((scenario) => scenario.scenario_id === resolvedId);
+  if (matched && !isRejectedComparisonScenario(matched)) {
+    return resolvedId;
+  }
+  return selection.scenarioId;
 }
 
 function timelineFocusNotes(
@@ -1613,6 +1636,7 @@ function WorkspacePageContent({
           scenarioId: resolveMapScenarioId(currentWorkspaceRef.current),
           isExplicit: false,
         });
+        setProposalError((current) => (current === STALE_SAVED_SCENARIO_ERROR ? null : current));
       },
       onError: (savedScenarioId, error) => {
         if (!isMountedRef.current) {
@@ -1677,6 +1701,7 @@ function WorkspacePageContent({
         scenarioId: resolveMapScenarioId(workspace),
         isExplicit: false,
       });
+      setProposalError((current) => (current === STALE_SAVED_SCENARIO_ERROR ? null : current));
       setSelectedMapScope("regional");
       setSelectedSegmentId(null);
     } else {
@@ -2000,6 +2025,7 @@ function WorkspacePageContent({
   function handleScenarioSelection(scenarioId: string) {
     setScenarioSelection({ scenarioId, isExplicit: true });
     setSelectedSegmentId(null);
+    setProposalError((current) => (current === STALE_SAVED_SCENARIO_ERROR ? null : current));
   }
 
   async function handleUseSavedScenario(savedScenarioId: string) {
@@ -2968,6 +2994,11 @@ function WorkspacePageContent({
     const refreshVersion = ++proposalRefreshVersion.current;
     try {
       let submissionWorkspace = currentWorkspace;
+      // The map can display a fallback route. Only a traveler selection can override a stale saved ID.
+      const submissionScenarioId = resolvePolicySubmissionScenarioId(
+        submissionWorkspace,
+        scenarioSelection
+      );
       const hadExpiredPolicy = isPolicyStateExpired(submissionWorkspace.policy_state);
       if (readPolicyContext(submissionWorkspace) == null || hadExpiredPolicy) {
         // The step nothing ever performed. Without it buildProposalSubmissionPayload
@@ -3027,7 +3058,10 @@ function WorkspacePageContent({
         }
         setProposalBusyLabel("Submitting for approval…");
       }
-      const nextProposalState = await submitTripForApproval(submissionWorkspace, selectedScenarioId);
+      const nextProposalState = await submitTripForApproval(
+        submissionWorkspace,
+        submissionScenarioId
+      );
       if (refreshVersion !== proposalRefreshVersion.current) {
         return;
       }
@@ -3225,7 +3259,7 @@ function WorkspacePageContent({
         onRetry: handlePolicyServiceRetry,
         onSatisfyPrecondition: handlePrepareApprovalPacket,
       }),
-    [currentWorkspace, trip.trip_id]
+    [currentWorkspace, scenarioSelection, trip.trip_id]
   );
 
   if (

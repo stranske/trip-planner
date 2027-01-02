@@ -2,6 +2,9 @@ import type { RuntimeScenarioComparison, WorkspaceData } from "../api/workspace"
 
 export const PROPOSAL_VERSION = "proposal-v3";
 
+export const STALE_SAVED_SCENARIO_ERROR =
+  "Your saved route is no longer available. Reselect a route in Compare, then try again.";
+
 type PolicyContext = {
   organizationId: string;
   constraintSetId: string;
@@ -34,10 +37,13 @@ export function resolveSubmissionScenarioId(
     return scenarioId;
   }
 
-  const savedScenario =
-    workspace.saved_scenarios.find(
-      (record) => record.saved_scenario_id === workspace.session.current_saved_scenario_id
-    ) ?? workspace.saved_scenarios[0];
+  const savedScenarioId = workspace.session.current_saved_scenario_id;
+  const savedScenario = savedScenarioId
+    ? workspace.saved_scenarios.find((record) => record.saved_scenario_id === savedScenarioId)
+    : workspace.saved_scenarios[0];
+  if (savedScenarioId && savedScenario == null) {
+    throw new Error(STALE_SAVED_SCENARIO_ERROR);
+  }
   const activeVersion = savedScenario?.versions.find(
     (version) => version.version_id === savedScenario.current_version_id
   );
@@ -52,14 +58,13 @@ export function resolveSubmissionScenarioId(
 
 function selectedScenario(
   workspace: WorkspaceData,
-  scenarioId?: string | null
+  scenarioId: string | null
 ): ScenarioOption | null {
   const comparison = routeComparison(workspace);
-  const resolvedId = resolveSubmissionScenarioId(workspace, scenarioId);
-  if (!resolvedId) {
+  if (!scenarioId) {
     return comparison.scenarios[0] ?? null;
   }
-  return comparison.scenarios.find((scenario) => scenario.scenario_id === resolvedId) ?? null;
+  return comparison.scenarios.find((scenario) => scenario.scenario_id === scenarioId) ?? null;
 }
 
 export function readPolicyContext(workspace: WorkspaceData): PolicyContext | null {
@@ -106,11 +111,12 @@ export function buildProposalSubmissionPayload(
   workspace: WorkspaceData,
   scenarioId?: string | null
 ): ProposalSubmissionPayload {
+  const resolvedId = resolveSubmissionScenarioId(workspace, scenarioId);
+  const scenario = selectedScenario(workspace, resolvedId);
+  const resolvedScenarioId = scenario?.scenario_id ?? resolvedId;
   const trip = workspace.trip_record.trip;
   const tripId = trip.trip_id;
   const proposalId = `proposal:${tripId}`;
-  const scenario = selectedScenario(workspace, scenarioId);
-  const resolvedScenarioId = scenario?.scenario_id ?? resolveSubmissionScenarioId(workspace, scenarioId);
   const policyContext = readPolicyContext(workspace);
   if (policyContext == null) {
     throw new Error("Policy context is not available for this workspace.");
@@ -206,9 +212,9 @@ export function buildProposalEvaluationPayload(
   executionId: string,
   scenarioId?: string | null
 ): ProposalEvaluationPayload {
+  const resolvedScenarioId = resolveSubmissionScenarioId(workspace, scenarioId);
   const tripId = workspace.trip_record.trip.trip_id;
   const proposalId = `proposal:${tripId}`;
-  const resolvedScenarioId = resolveSubmissionScenarioId(workspace, scenarioId);
   const policyContext = readPolicyContext(workspace);
   if (policyContext == null) {
     throw new Error("Policy context is not available for this workspace.");

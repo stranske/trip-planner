@@ -1,9 +1,10 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 
 import type { WorkspaceData } from "../api/workspace";
 import {
   buildProposalEvaluationPayload,
   buildProposalSubmissionPayload,
+  STALE_SAVED_SCENARIO_ERROR,
 } from "./proposalSubmission";
 
 function businessWorkspaceWithAmount(
@@ -107,6 +108,111 @@ function businessWorkspaceWithAmount(
     },
   } as unknown as WorkspaceData;
 }
+
+function businessWorkspaceWithSavedRoutes(reverseSavedOrder: boolean): WorkspaceData {
+  const workspace = businessWorkspaceWithAmount(100);
+  const comparison = workspace.runtime_scenario_comparison;
+  const leadRoute = comparison.scenarios[0]!;
+  const alternateRoute = {
+    ...leadRoute,
+    scenario_id: "scenario:tokyo:2",
+    title: "Alternate Tokyo route",
+    rank: 2,
+    metrics: {
+      ...leadRoute.metrics,
+      estimated_total: { currency: "USD", typical_amount: 200 },
+    },
+  };
+  comparison.scenarios.push(alternateRoute);
+  const savedRoutes = reverseSavedOrder ? [alternateRoute, leadRoute] : [leadRoute, alternateRoute];
+  workspace.saved_scenarios = savedRoutes.map((route) => ({
+    saved_scenario_id: `saved:${route.rank}`,
+    current_version_id: `version:${route.rank}`,
+    versions: [
+      {
+        version_id: `version:${route.rank}`,
+        title: route.title,
+        label: route.title,
+        summary: route.summary,
+        snapshot_refs: { itinerary_scenario_id: route.scenario_id },
+      },
+    ],
+  }));
+  return workspace;
+}
+
+describe("proposal payload route selection", () => {
+  const reselectionPrompt = STALE_SAVED_SCENARIO_ERROR;
+
+  it("rejects stale saved selection in both record orders before building either payload", () => {
+    const errors: string[] = [];
+
+    for (const reverse of [false, true]) {
+      for (const build of [
+        buildProposalSubmissionPayload,
+        (workspace: WorkspaceData) => buildProposalEvaluationPayload(workspace, "exec:test"),
+      ]) {
+        const workspace = businessWorkspaceWithSavedRoutes(reverse);
+        workspace.session.current_saved_scenario_id = "saved:missing";
+        const tripRecord = workspace.trip_record;
+        const policyState = workspace.policy_state;
+        const readTripRecord = vi.fn(() => tripRecord);
+        const readPolicyState = vi.fn(() => policyState);
+        Object.defineProperty(workspace, "trip_record", { get: readTripRecord });
+        Object.defineProperty(workspace, "policy_state", { get: readPolicyState });
+
+        let caught: unknown;
+        try {
+          build(workspace);
+        } catch (error) {
+          caught = error;
+        }
+
+        expect(caught).toBeInstanceOf(Error);
+        const message = (caught as Error).message;
+        expect(message).toBe(reselectionPrompt);
+        errors.push(message);
+        expect(readTripRecord).not.toHaveBeenCalled();
+        expect(readPolicyState).not.toHaveBeenCalled();
+      }
+    }
+
+    expect(new Set(errors)).toEqual(new Set([reselectionPrompt]));
+  });
+
+  describe.each([false, true])("with saved record order reversed: %s", (reverse) => {
+    const defaultId = reverse ? "scenario:tokyo:2" : "scenario:tokyo:1";
+    const defaultPrice = reverse ? 200 : 100;
+    it.each([
+      ["explicit route", "saved:missing", "scenario:tokyo:2", "scenario:tokyo:2", 200],
+      ["valid saved selection", "saved:2", undefined, "scenario:tokyo:2", 200],
+      ["no saved selection", null, undefined, defaultId, defaultPrice],
+      ["empty saved selection", "", undefined, defaultId, defaultPrice],
+    ] satisfies [string, string | null, string | undefined, string, number][])(
+      "selects the expected route and price with %s",
+      (_name, savedId, explicitId, id, price) => {
+        const workspace = businessWorkspaceWithSavedRoutes(reverse);
+        workspace.session.current_saved_scenario_id = savedId;
+        if (reverse) {
+          workspace.runtime_scenario_comparison.scenarios.reverse();
+        }
+
+        expect(buildProposalSubmissionPayload(workspace, explicitId)).toMatchObject({
+          scenario_id: id,
+          proposal: {
+            selected_options: [
+              { option_id: id, estimated_cost: { currency: "USD", typical_amount: price } },
+            ],
+            cost_summary: { currency: "USD", total_estimated_cost: price },
+          },
+        });
+        expect(buildProposalEvaluationPayload(workspace, "exec:test", explicitId).scenario_id).toBe(
+          id
+        );
+      }
+    );
+  });
+});
 
 describe("buildProposalSubmissionPayload", () => {
   it("submits and fetches evaluation with public policy context and no debug sections", () => {
