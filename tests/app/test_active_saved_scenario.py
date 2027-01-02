@@ -271,3 +271,35 @@ def test_completed_in_trip_revision_with_itinerary_can_be_activated(
 
     switched = _set_active_saved_scenario(tpp_client, trip_id, ready_id)
     assert switched["session"]["current_saved_scenario_id"] == ready_id
+
+
+def test_legacy_in_trip_revision_without_itinerary_or_tag_is_refused(
+    tpp_client: TestClient,
+) -> None:
+    trip_id, first_id, _ = _prepare_trip_with_saved_ideas(tpp_client)
+    workspace = _set_active_saved_scenario(tpp_client, trip_id, first_id)
+    base_refs = dict(workspace["saved_scenarios"][0]["versions"][0]["snapshot_refs"])
+    base_refs.pop("itinerary_scenario_id", None)
+    base_refs["session_state_id"] = workspace["session"]["session_state_id"]
+
+    created = tpp_client.post(
+        f"/api/trips/{trip_id}/saved-scenarios",
+        json={
+            "title": "Legacy pending in-trip revision",
+            "label": "in_trip_revision",
+            "snapshot_refs": base_refs,
+            "tags": ["in-trip"],
+        },
+    )
+    assert created.status_code == 201, created.text
+    legacy_id = created.json()["saved_scenario"]["saved_scenario_id"]
+
+    refused = tpp_client.put(
+        f"/api/workspace/{trip_id}/active-saved-scenario",
+        json={"saved_scenario_id": legacy_id},
+    )
+    assert refused.status_code == 400, refused.text
+    assert "revised itinerary" in refused.json()["detail"]
+
+    after = tpp_client.get(f"/api/workspace/{trip_id}").json()
+    assert after["session"]["current_saved_scenario_id"] == first_id

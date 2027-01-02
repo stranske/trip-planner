@@ -323,12 +323,12 @@ function isPendingInTripRevision(
   activeVersion: SavedScenarioRecord["versions"][number] | undefined,
   eligibleScenarioIds: ReadonlySet<string>
 ): boolean {
-  if (activeVersion?.label !== "in_trip_revision") {
-    return false;
-  }
-  const tags = new Set([...(savedScenario?.tags ?? []), ...(activeVersion.tags ?? [])]);
+  const tags = new Set([...(savedScenario?.tags ?? []), ...(activeVersion?.tags ?? [])]);
   if (tags.has("pending-replan")) {
     return true;
+  }
+  if (activeVersion?.label !== "in_trip_revision") {
+    return false;
   }
   const itineraryScenarioId = activeVersion.snapshot_refs?.itinerary_scenario_id?.trim() || null;
   if (!itineraryScenarioId) {
@@ -1387,7 +1387,7 @@ function describeInTripSubmitOutcome(
     const activeVersion = savedScenario?.versions.find(
       (version) => version.version_id === savedScenario.current_version_id
     );
-    if (isPendingInTripRevision(savedScenario, activeVersion, eligibleScenarioIds)) {
+    if (!savedScenario || isPendingInTripRevision(savedScenario, activeVersion, eligibleScenarioIds)) {
       return "Recorded the disruption and queued a pending revision under Saved ideas. It does not include a revised itinerary yet, so your active plan stays unchanged.";
     }
     return "Saved a proposed revision under Saved ideas. Choose Use this idea when you are ready to switch.";
@@ -4255,6 +4255,7 @@ function WorkspacePageContent({
               onScopeChange={setSelectedMapScope}
               onSelectSegment={setSelectedSegmentId}
               compactLayout={isCompactLayout}
+              suppressFallbackRoute={activeScenario.isPendingRevision}
             />
 
             <section className={STATUS_CARD_CLASS}>

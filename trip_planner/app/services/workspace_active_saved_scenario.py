@@ -24,6 +24,8 @@ class ActiveSavedScenarioRejectedError(ValueError):
 
 
 def _is_pending_in_trip_revision(scenario_record: PersistedSavedScenario) -> bool:
+    if "pending-replan" in (scenario_record.tags or ()):
+        return True
     current_version = next(
         (
             version
@@ -33,14 +35,12 @@ def _is_pending_in_trip_revision(scenario_record: PersistedSavedScenario) -> boo
         ),
         None,
     )
-    if not isinstance(current_version, dict) or current_version.get("label") != "in_trip_revision":
+    if not isinstance(current_version, dict):
         return False
-    tags = {
-        *(scenario_record.tags or ()),
-        *(current_version.get("tags") or ()),
-    }
-    if "pending-replan" in tags:
+    if "pending-replan" in (current_version.get("tags") or ()):
         return True
+    if current_version.get("label") != "in_trip_revision":
+        return False
     snapshot_refs = current_version.get("snapshot_refs")
     itinerary_scenario_id = (
         snapshot_refs.get("itinerary_scenario_id") if isinstance(snapshot_refs, dict) else None

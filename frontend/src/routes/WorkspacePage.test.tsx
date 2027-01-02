@@ -4268,7 +4268,9 @@ describe("WorkspacePage", () => {
     await user.click(screen.getByRole("tab", { name: "Map" }));
 
     expect(await screen.findByRole("heading", { name: "Day plan is not ready yet" })).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "Revised route is not ready yet" })).toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /Trip rhythm and day sequence/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: "Kyoto spring preferred refinement" })).not.toBeInTheDocument();
   });
 
   it("allows activating an in-trip revision that references an eligible revised itinerary", async () => {
@@ -4387,6 +4389,7 @@ describe("WorkspacePage", () => {
     {
       name: "disruptive day-segment delay",
       triggerKind: "delay",
+      severity: "disruptive",
       replanningKind: "ignore",
       outputKind: "status_note",
       expectedNotice: /No saved revision was created/i,
@@ -4394,13 +4397,22 @@ describe("WorkspacePage", () => {
     {
       name: "budget-drift report",
       triggerKind: "budget_drift",
+      severity: "disruptive",
       replanningKind: "rerank",
       outputKind: "reranked_options",
       expectedNotice: /refreshed alternatives.*No saved revision was created/i,
     },
+    {
+      name: "informational closure report",
+      triggerKind: "closure",
+      severity: "informational",
+      replanningKind: "ignore",
+      outputKind: "status_note",
+      expectedNotice: /No saved revision was created/i,
+    },
   ])(
     "does not claim a revision was saved when a $name creates no saved idea",
-    async ({ triggerKind, replanningKind, outputKind, expectedNotice }) => {
+    async ({ triggerKind, severity, replanningKind, outputKind, expectedNotice }) => {
       const user = userEvent.setup();
       const inTripWorkspace = {
         ...workspacePayload,
@@ -4461,7 +4473,7 @@ describe("WorkspacePage", () => {
       await waitFor(() => expect(form().getByTestId("in-trip-event-submit")).toBeInTheDocument());
 
       await user.selectOptions(form().getByLabelText("Kind of change"), triggerKind);
-      await user.selectOptions(form().getByLabelText("Severity"), "disruptive");
+      await user.selectOptions(form().getByLabelText("Severity"), severity);
       await user.selectOptions(form().getByLabelText("Scope"), "day_segment");
       await user.type(form().getByLabelText("What happened"), `Reported ${triggerKind} update.`);
       await user.click(form().getByTestId("in-trip-event-submit"));
@@ -4473,6 +4485,74 @@ describe("WorkspacePage", () => {
       expect(form().getByRole("status")).not.toHaveTextContent(/Use this idea/i);
     }
   );
+
+  it("does not prompt Use this idea when a reported revision is missing from the refreshed workspace", async () => {
+    const user = userEvent.setup();
+    const inTripWorkspace = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        selected_planning_mode: "in-trip" as const,
+      },
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(workspacePayload),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    mockedUpdateWorkspacePlanningMode.mockResolvedValue(inTripWorkspace);
+    mockedSubmitInTripPlannerEvent.mockImplementation(async (_tripId, payload) => ({
+      trip_id: "trip-leisure-kyoto-draft",
+      session_state_id: "session-state:kyoto-spring",
+      conversation_id: "planner-conversation:test",
+      resumed_at: null,
+      session: inTripWorkspace.session,
+      planner_panel_state: inTripWorkspace.planner_panel_state,
+      planner_memory: inTripWorkspace.planner_memory,
+      available_tools: [],
+      activity_log: [],
+      messages: [
+        {
+          message_id: "planner-msg:in-trip-missing-saved",
+          role: "planner",
+          content: "The event requires a revised in-trip scenario tied to the current saved plan.",
+          created_at: "2026-04-12T10:15:00Z",
+          refs: ["saved-scenario:in-trip:not-yet-refreshed"],
+          tool_calls: [],
+          structured_blocks: [
+            {
+              kind: "in_trip_turn",
+              title: "In-trip adjustment",
+              body: "",
+              items: ["Complete the revised scenario and confirm it before replacing the current path."],
+              hidden: false,
+              metadata: {
+                trigger_event_id: payload.trigger_event_id,
+                saved_scenario_id: "saved-scenario:in-trip:not-yet-refreshed",
+                revision_output: { output_kind: "scenario_revision" },
+                replanning_request: { replanning_kind: "scenario_revision" },
+              },
+            },
+          ],
+        },
+      ],
+    }));
+    mockedFetchWorkspace.mockResolvedValue(inTripWorkspace);
+
+    renderWorkspacePage();
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "How should the planner work?" })).toBeInTheDocument();
+    });
+    await user.click(screen.getByRole("radio", { name: /In-trip/ }));
+    const form = () => within(screen.getByTestId("in-trip-event-form"));
+    await waitFor(() => expect(form().getByTestId("in-trip-event-submit")).toBeInTheDocument());
+    await user.type(form().getByLabelText("What happened"), "Bridge closed unexpectedly.");
+    await user.click(form().getByTestId("in-trip-event-submit"));
+
+    await waitFor(() => {
+      expect(form().getByRole("status")).toHaveTextContent(/pending revision/i);
+    });
+    expect(form().getByRole("status")).not.toHaveTextContent(/Use this idea/i);
+  });
 
   it("shows a decision answer when its activity displaces the oldest event", async () => {
     const activityLog = Array.from({ length: 50 }, (_, index) => ({
