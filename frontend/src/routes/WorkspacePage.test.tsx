@@ -5706,6 +5706,7 @@ describe("WorkspacePage", () => {
     await selectWorkspaceTab("Compare");
     await user.click(screen.getByRole("button", { name: /^Compare 2\./ }));
     await selectWorkspaceTab("Policy");
+    expect(screen.queryByText(reselectionPrompt)).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Submit for approval" }));
 
     await waitFor(() => {
@@ -5715,6 +5716,40 @@ describe("WorkspacePage", () => {
       );
     });
     expect(screen.queryByText(reselectionPrompt)).not.toBeInTheDocument();
+  });
+
+  it("submits the lead route when no saved route is active even if saved scenarios are reversed", async () => {
+    const noSelectionWorkspace = {
+      ...workspacePayload,
+      trip_record: { ...workspacePayload.trip_record, trip: tripComparisonPayload[1] },
+      session: {
+        ...workspacePayload.session,
+        current_saved_scenario_id: null,
+      },
+      saved_scenarios: [...workspacePayload.saved_scenarios].reverse(),
+      proposal_state: null,
+    };
+    mockedSubmitTripForApproval.mockResolvedValue(null);
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: noSelectionWorkspace.session,
+    });
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(noSelectionWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+
+    renderWorkspacePage();
+    await selectWorkspaceTab("Policy");
+    const user = userEvent.setup();
+    await user.click(await screen.findByRole("button", { name: "Submit for approval" }));
+
+    await waitFor(() => {
+      expect(mockedSubmitTripForApproval).toHaveBeenCalledWith(
+        expect.anything(),
+        "scenario:trip-leisure-kyoto-draft:1"
+      );
+    });
   });
 
   it("syncs the travel policy before submitting when the workspace has none", async () => {

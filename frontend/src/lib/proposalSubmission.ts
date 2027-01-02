@@ -2,6 +2,9 @@ import type { RuntimeScenarioComparison, WorkspaceData } from "../api/workspace"
 
 export const PROPOSAL_VERSION = "proposal-v3";
 
+export const STALE_SAVED_SCENARIO_ERROR =
+  "Your saved route is no longer available. Reselect a route in Compare, then try again.";
+
 type PolicyContext = {
   organizationId: string;
   constraintSetId: string;
@@ -40,9 +43,7 @@ export function resolveSubmissionScenarioId(
       (record) => record.saved_scenario_id === savedScenarioId
     );
     if (savedScenario == null) {
-      throw new Error(
-        "Your saved route is no longer available. Reselect a route in Compare, then try again."
-      );
+      throw new Error(STALE_SAVED_SCENARIO_ERROR);
     }
     const activeVersion = savedScenario.versions.find(
       (version) => version.version_id === savedScenario.current_version_id

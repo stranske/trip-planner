@@ -2,7 +2,11 @@ import { startTransition, useEffect, useMemo, useRef, useState, type FormEvent, 
 import { Link, useLoaderData, useLocation, useNavigate } from "react-router-dom";
 
 import { getApiClientErrorStatus, getErrorMessage } from "../lib/api/errors";
-import { readPolicyContext, resolveSubmissionScenarioId } from "../lib/proposalSubmission";
+import {
+  readPolicyContext,
+  resolveSubmissionScenarioId,
+  STALE_SAVED_SCENARIO_ERROR,
+} from "../lib/proposalSubmission";
 
 import { fetchCurrentSession } from "../api/auth";
 import type { TripRecord } from "../api/trips";
@@ -2123,6 +2127,7 @@ function WorkspacePageContent({
   function handleScenarioSelection(scenarioId: string) {
     setScenarioSelection({ scenarioId, isExplicit: true });
     setSelectedSegmentId(null);
+    setProposalError((current) => (current === STALE_SAVED_SCENARIO_ERROR ? null : current));
   }
 
   async function handleUseSavedScenario(savedScenarioId: string) {
@@ -3092,9 +3097,9 @@ function WorkspacePageContent({
     try {
       let submissionWorkspace = currentWorkspace;
       // The map can display a fallback route. Only a traveler selection can override a stale saved ID.
-      if (!scenarioSelection.isExplicit) {
-        resolveSubmissionScenarioId(submissionWorkspace);
-      }
+      const submissionScenarioId = scenarioSelection.isExplicit
+        ? selectedScenarioId
+        : resolveSubmissionScenarioId(submissionWorkspace);
       const hadExpiredPolicy = isPolicyStateExpired(submissionWorkspace.policy_state);
       if (readPolicyContext(submissionWorkspace) == null || hadExpiredPolicy) {
         // The step nothing ever performed. Without it buildProposalSubmissionPayload
@@ -3154,7 +3159,10 @@ function WorkspacePageContent({
         }
         setProposalBusyLabel("Submitting for approval…");
       }
-      const nextProposalState = await submitTripForApproval(submissionWorkspace, selectedScenarioId);
+      const nextProposalState = await submitTripForApproval(
+        submissionWorkspace,
+        submissionScenarioId
+      );
       if (refreshVersion !== proposalRefreshVersion.current) {
         return;
       }
