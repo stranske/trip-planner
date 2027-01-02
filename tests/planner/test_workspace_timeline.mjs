@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { execFile } from "node:child_process";
 import test from "node:test";
+import { promisify } from "node:util";
 
 import {
   buildTimelineStops,
@@ -108,15 +110,33 @@ test("destination-only route labels allow selecting the departure leg in fallbac
   );
 });
 
-test("destination-only labels keep departure and final leg focus with map_view", () => {
-  const mapView = {
-    place_markers: markers,
-    rough_route_geometry: segments,
-    confidence: { level: "medium" },
-  };
+test("the server map keeps departure and final leg focus for destination-only labels", async () => {
+  const buildMap = `
+import json
+import sys
+
+from trip_planner.app.services.workspace_map_payloads import build_runtime_map_view_payload
+
+print(json.dumps(build_runtime_map_view_payload(**json.loads(sys.argv[1]))))
+`;
+  const mapInput = JSON.stringify({
+    scenario: { scenario_id: destinationOnlyScenario.scenario_id },
+    summary: {
+      feasible: destinationOnlyScenario.feasible,
+      total_travel_minutes: destinationOnlyScenario.metrics.travel_minutes,
+    },
+    route_sequence: destinationOnlyScenario.route_sequence,
+    route_stops: destinationOnlyScenario.route_stops,
+  });
+  const { stdout } = await promisify(execFile)("python", ["-c", buildMap, mapInput], {
+    cwd: new URL("../../", import.meta.url),
+  });
+  const mapView = JSON.parse(stdout);
   const scenario = { ...destinationOnlyScenario, map_view: mapView };
   const labels = timelineStopLabels(routeSequence, scenario.route_stops);
-  const stops = buildTimelineStops(routeSequence, 8, segments, labels, markers);
+  const stops = buildTimelineStops(
+    routeSequence, 8, mapView.rough_route_geometry, labels, mapView.place_markers
+  );
   const reviewLegs = routeSegmentFocusesFor(scenario);
 
   const focusedStopLabels = (from, to) => {
@@ -126,8 +146,8 @@ test("destination-only labels keep departure and final leg focus with map_view",
     return stops.filter((stop) => isTimelineStopFocused(stop, selected)).map(({ label }) => label);
   };
 
-  assert.deepEqual(focusedStopLabels("Boston", "Chicago"), ["Chicago"]);
   assert.deepEqual(focusedStopLabels("Denver", "Seattle"), ["Denver", "Seattle"]);
+  assert.deepEqual(focusedStopLabels("Boston", "Chicago"), ["Chicago"]);
 });
 
 test("destination-only route stops preserve day-plan labels when IDs lose the original spelling", () => {
