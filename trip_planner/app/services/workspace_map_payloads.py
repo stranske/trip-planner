@@ -40,6 +40,9 @@ def _resolve_map_stops(
 ) -> tuple[list[tuple[str, str]], bool]:
     clean_sequence = [stop for stop in route_sequence if stop]
     clean_stops = [stop for stop in (route_stops or []) if stop]
+    starts_at_origin = bool(clean_sequence and clean_sequence[0].startswith("dest-origin-"))
+    if starts_at_origin and len(clean_stops) == len(clean_sequence) - 1:
+        clean_stops.insert(0, _humanize_route_stop(clean_sequence[0]))
     if clean_stops and len(clean_stops) == len(clean_sequence):
         starts_at_origin = not clean_sequence[0].startswith("dest-city-")
         return list(zip(clean_sequence, clean_stops, strict=True)), starts_at_origin
@@ -49,7 +52,6 @@ def _resolve_map_stops(
             for index, label in enumerate(clean_stops)
         ]
         return resolved, True
-    starts_at_origin = bool(clean_sequence and clean_sequence[0].startswith("dest-origin-"))
     return [
         (stop_id, _humanize_route_stop(stop_id)) for stop_id in clean_sequence
     ], starts_at_origin
@@ -157,9 +159,10 @@ def build_runtime_map_view_payload(
     route_stops: list[str] | None = None,
     route_legs: list[dict[str, Any]] | None = None,
 ) -> dict[str, Any]:
-    """`route_stops`, when given, are the journey's place names aligned with
-    `route_sequence`; markers and adjacent segment indices are built from that
-    shared stop list."""
+    """Build markers and segment indices from one ordered stop list.
+
+    `route_stops` may omit the label for an explicit origin in `route_sequence`.
+    """
 
     confidence_level = "high" if summary.get("feasible", False) else "medium"
     route_warning = None if summary.get("feasible", False) else "Scenario feasibility needs review."
