@@ -4554,6 +4554,132 @@ describe("WorkspacePage", () => {
     expect(form().getByRole("status")).not.toHaveTextContent(/Use this idea/i);
   });
 
+  it("shows the pending replan note on an active legacy pending revision card and clears notices across trip switches", async () => {
+    const user = userEvent.setup();
+    const pendingRevision = {
+      saved_scenario_id: "saved-scenario:in-trip:legacy-active",
+      current_version_id: "saved-scenario:in-trip:legacy-active-v1",
+      tags: ["in-trip", "pending-replan"],
+      versions: [
+        {
+          version_id: "saved-scenario:in-trip:legacy-active-v1",
+          title: "Legacy active pending revision",
+          label: "in_trip_revision",
+          summary: "Pending replan without an itinerary.",
+          tags: ["pending-replan"],
+          snapshot_refs: {},
+        },
+      ],
+    };
+    const tripOneWorkspace = {
+      ...workspacePayload,
+      session: {
+        ...workspacePayload.session,
+        selected_planning_mode: "in-trip" as const,
+        current_saved_scenario_id: pendingRevision.saved_scenario_id,
+      },
+      saved_scenarios: [...workspacePayload.saved_scenarios, pendingRevision],
+    };
+    const tripTwoWorkspace = {
+      ...workspacePayload,
+      trip_record: {
+        ...workspacePayload.trip_record,
+        trip: {
+          ...workspacePayload.trip_record.trip,
+          trip_id: "trip-leisure-osaka-second",
+          title: "Osaka second trip",
+        },
+      },
+      session: {
+        ...workspacePayload.session,
+        selected_planning_mode: "in-trip" as const,
+      },
+    };
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(tripOneWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    mockedFetchPlannerSession.mockResolvedValue({
+      ...plannerSessionPayload,
+      session: tripOneWorkspace.session,
+    });
+    mockedSubmitInTripPlannerEvent.mockImplementation(async (_tripId, payload) => ({
+      trip_id: "trip-leisure-kyoto-draft",
+      session_state_id: "session-state:kyoto-spring",
+      conversation_id: "planner-conversation:test",
+      resumed_at: null,
+      session: tripOneWorkspace.session,
+      planner_panel_state: tripOneWorkspace.planner_panel_state,
+      planner_memory: tripOneWorkspace.planner_memory,
+      available_tools: [],
+      activity_log: [],
+      messages: [
+        {
+          message_id: "planner-msg:in-trip-budget",
+          role: "planner",
+          content: "Recorded budget drift.",
+          created_at: "2026-04-12T10:20:00Z",
+          refs: [],
+          tool_calls: [],
+          structured_blocks: [
+            {
+              kind: "in_trip_turn",
+              title: "In-trip adjustment",
+              body: "",
+              items: ["Refresh alternatives."],
+              hidden: false,
+              metadata: {
+                trigger_event_id: payload.trigger_event_id,
+                saved_scenario_id: null,
+                revision_output: { output_kind: "reranked_options" },
+                replanning_request: { replanning_kind: "rerank" },
+              },
+            },
+          ],
+        },
+      ],
+    }));
+    mockedFetchWorkspace.mockResolvedValue(tripOneWorkspace);
+
+    const view = renderWorkspacePage();
+    await waitFor(() => {
+      expect(screen.getByTestId("in-trip-event-form")).toBeInTheDocument();
+    });
+
+    await user.click(screen.getByText("Planning details"));
+    const activeRevisionCard = (
+      await screen.findByRole("heading", { name: "Legacy active pending revision" })
+    ).closest("article");
+    expect(activeRevisionCard).not.toBeNull();
+    expect(activeRevisionCard).toHaveClass("scenario-card-active");
+    expect(within(activeRevisionCard!).getByText(/no revised itinerary/i)).toBeInTheDocument();
+    expect(
+      within(activeRevisionCard!).queryByRole("button", { name: "Use this idea" })
+    ).not.toBeInTheDocument();
+
+    const form = () => within(screen.getByTestId("in-trip-event-form"));
+    await user.selectOptions(form().getByLabelText("Kind of change"), "budget_drift");
+    await user.type(form().getByLabelText("What happened"), "Hotel prices jumped overnight.");
+    await user.click(form().getByTestId("in-trip-event-submit"));
+    await waitFor(() => {
+      expect(form().getByRole("status")).toHaveTextContent(/No saved revision was created/i);
+    });
+
+    mockedUseLoaderData.mockReturnValue({
+      workspace: Promise.resolve(tripTwoWorkspace),
+      trips: Promise.resolve(tripComparisonPayload),
+    });
+    view.rerender(
+      <TestMemoryRouter>
+        <WorkspacePage />
+      </TestMemoryRouter>
+    );
+    await waitFor(() => {
+      expect(screen.getByRole("heading", { name: "Osaka second trip" })).toBeInTheDocument();
+    });
+    expect(form().queryByRole("status")).not.toBeInTheDocument();
+  });
+
   it("shows a decision answer when its activity displaces the oldest event", async () => {
     const activityLog = Array.from({ length: 50 }, (_, index) => ({
       activity_event_id: `activity:existing:${index}`,

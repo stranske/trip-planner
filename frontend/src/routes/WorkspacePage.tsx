@@ -101,6 +101,10 @@ import {
   timelineStopLabels,
   type RouteSegmentFocus,
 } from "./workspace/timeline";
+import {
+  describeInTripSubmitOutcome,
+  isPendingInTripRevision,
+} from "./workspace/inTripRevisions";
 import { formatMoney } from "../lib/money";
 import { googleFlightsSearchUrl } from "../lib/fareSearch";
 import { NOT_MEASURED, describeAvailability } from "../lib/metrics";
@@ -295,25 +299,6 @@ function resolveEligibleScenarios(workspace: WorkspaceData) {
     eligibleScenarios,
     eligibleScenarioIds: new Set(eligibleScenarios.map((scenario) => scenario.scenario_id)),
   };
-}
-
-function isPendingInTripRevision(
-  savedScenario: SavedScenarioRecord | undefined,
-  activeVersion: SavedScenarioRecord["versions"][number] | undefined,
-  eligibleScenarioIds: ReadonlySet<string>
-): boolean {
-  const tags = new Set([...(savedScenario?.tags ?? []), ...(activeVersion?.tags ?? [])]);
-  if (tags.has("pending-replan")) {
-    return true;
-  }
-  if (activeVersion?.label !== "in_trip_revision") {
-    return false;
-  }
-  const itineraryScenarioId = activeVersion.snapshot_refs?.itinerary_scenario_id?.trim() || null;
-  if (!itineraryScenarioId) {
-    return true;
-  }
-  return !eligibleScenarioIds.has(itineraryScenarioId);
 }
 
 function resolveActiveScenario(workspace: WorkspaceData) {
@@ -662,9 +647,9 @@ function ScenarioSummaryCard({
       <p className="scenario-kicker">{activeVersion?.label ?? "saved"}</p>
       <h3>{activeVersion?.title ?? savedScenario.saved_scenario_id}</h3>
       <p>{activeVersion?.summary ?? "No saved summary yet."}</p>
-      {isActive ? null : pendingRevisionNote ? (
+      {pendingRevisionNote ? (
         <p className="muted-copy">{pendingRevisionNote}</p>
-      ) : (
+      ) : isActive ? null : (
         <>
           <button
             type="button"
@@ -1196,85 +1181,6 @@ type StaleOptionFeedbackResult = {
   submittedPresentationId: string | null;
   rejectedPresentationId: string | null;
 };
-
-function findInTripTurnMetadata(
-  plannerSession: PlannerSessionResponse,
-  triggerEventId: string
-): Record<string, unknown> | null {
-  for (let index = plannerSession.messages.length - 1; index >= 0; index -= 1) {
-    const message = plannerSession.messages[index];
-    for (const block of message.structured_blocks ?? []) {
-      if (
-        block.kind === "in_trip_turn" &&
-        readOptionalString(block.metadata?.trigger_event_id) === triggerEventId
-      ) {
-        return block.metadata;
-      }
-    }
-  }
-  return null;
-}
-
-function describeInTripSubmitOutcome(
-  plannerSession: PlannerSessionResponse,
-  triggerEventId: string,
-  previousWorkspace: WorkspaceData,
-  nextWorkspace: WorkspaceData
-): string {
-  const turnMetadata = findInTripTurnMetadata(plannerSession, triggerEventId);
-  let savedScenarioId: string | null = null;
-  let replanningKind: string | null = null;
-  let outputKind: string | null = null;
-
-  if (turnMetadata !== null) {
-    savedScenarioId = readOptionalString(turnMetadata.saved_scenario_id);
-    const replanningRequest = turnMetadata.replanning_request;
-    if (replanningRequest && typeof replanningRequest === "object") {
-      replanningKind = readOptionalString(
-        (replanningRequest as Record<string, unknown>).replanning_kind
-      );
-    }
-    const revisionOutput = turnMetadata.revision_output;
-    if (revisionOutput && typeof revisionOutput === "object") {
-      outputKind = readOptionalString(
-        (revisionOutput as Record<string, unknown>).output_kind
-      );
-    }
-  } else {
-    const previousIds = new Set(
-      previousWorkspace.saved_scenarios.map((scenario) => scenario.saved_scenario_id)
-    );
-    const createdRevision = nextWorkspace.saved_scenarios.find((scenario) => {
-      if (previousIds.has(scenario.saved_scenario_id)) {
-        return false;
-      }
-      const version = scenario.versions.find(
-        (item) => item.version_id === scenario.current_version_id
-      );
-      return version?.label === "in_trip_revision";
-    });
-    savedScenarioId = createdRevision?.saved_scenario_id ?? null;
-  }
-
-  if (savedScenarioId !== null) {
-    const { eligibleScenarioIds } = resolveEligibleScenarios(nextWorkspace);
-    const savedScenario = nextWorkspace.saved_scenarios.find(
-      (scenario) => scenario.saved_scenario_id === savedScenarioId
-    );
-    const activeVersion = savedScenario?.versions.find(
-      (version) => version.version_id === savedScenario.current_version_id
-    );
-    if (!savedScenario || isPendingInTripRevision(savedScenario, activeVersion, eligibleScenarioIds)) {
-      return "Recorded the disruption and queued a pending revision under Saved ideas. It does not include a revised itinerary yet, so your active plan stays unchanged.";
-    }
-    return "Saved a proposed revision under Saved ideas. Choose Use this idea when you are ready to switch.";
-  }
-
-  if (replanningKind === "rerank" || outputKind === "reranked_options") {
-    return "Recorded the change and requested refreshed alternatives. No saved revision was created, and your active plan is unchanged.";
-  }
-  return "Recorded the update in your trip log. No saved revision was created, and your active plan is unchanged.";
-}
 
 function readOptionalString(value: unknown): string | null {
   return typeof value === "string" && value.trim() ? value.trim() : null;
@@ -1809,12 +1715,16 @@ function WorkspacePageContent({
       });
       setSelectedMapScope("regional");
       setSelectedSegmentId(null);
+      clearInTripRequest();
+      resetInTripDisruptionForm();
     } else {
       setScenarioSelection((current) => reconcileScenarioSelection(current, workspace));
     }
     setPlannerConversationNotice(null);
     setRouteOptionSuccess(null);
     setNotebookSuccess(null);
+    setInTripNotice(null);
+    setInTripError(null);
     if (previousWorkspace !== workspace) {
       setShowWorkspaceDebugDetails(false);
     }
@@ -2248,11 +2158,14 @@ function WorkspacePageContent({
         setPlannerConversationBusyLabel(null);
       }
       const previousWorkspace = currentWorkspaceRef.current;
+      const { eligibleScenarioIds: nextEligibleScenarioIds } =
+        resolveEligibleScenarios(mergedWorkspace);
       const inTripSubmitNotice = describeInTripSubmitOutcome(
         nextPlannerSession,
         payload.trigger_event_id,
-        previousWorkspace,
-        mergedWorkspace
+        previousWorkspace.saved_scenarios,
+        mergedWorkspace.saved_scenarios,
+        nextEligibleScenarioIds
       );
       currentWorkspaceRef.current = mergedWorkspace;
       startTransition(() => {
