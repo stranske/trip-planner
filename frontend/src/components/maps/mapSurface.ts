@@ -5,6 +5,7 @@ import type {
 } from "../../api/workspace";
 import { formatMoney } from "../../lib/money";
 import { describeAvailability } from "../../lib/metrics";
+import { fallbackRouteStopNames } from "../../routes/workspace/timeline";
 
 type TripMapScenario = RuntimeScenarioComparison["scenarios"][number];
 type InventoryBundle = WorkspaceData["inventory_summary"]["bundles"][number];
@@ -309,7 +310,7 @@ function buildRouteStops(activeScenario: TripMapScenario): RouteStop[] {
 
   // Place names the traveller entered, origin first, when the route was measured (issue 1844).
   const named = Boolean(activeScenario.route_stops && activeScenario.route_stops.length > 0);
-  const stops = named ? activeScenario.route_stops ?? [] : activeScenario.route_sequence;
+  const stops = fallbackRouteStopNames(activeScenario.route_sequence, activeScenario.route_stops);
   const alignedSequence = activeScenario.route_sequence.length === stops.length;
   const startsAtOrigin =
     named && !activeScenario.route_sequence[0]?.startsWith("dest-city-");
