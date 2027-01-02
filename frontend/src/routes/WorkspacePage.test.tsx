@@ -10728,7 +10728,7 @@ describe("WorkspacePage", () => {
     expect(screen.getByLabelText("Trip timeline sequence")).toHaveTextContent(/Uji/i);
   });
 
-  it("refreshes the latest workspace budget after a 409 conflict so the user can reload and save without dropping a new variant", async () => {
+  it("retries a failed budget refresh after a 409 and saves the reviewed revision with both variants", async () => {
     const initialBudgetState = {
       budget_plan: {
         budget_plan_id: "budget-plan:trip-leisure-kyoto-draft",
@@ -10863,7 +10863,9 @@ describe("WorkspacePage", () => {
           updated_at: "2026-04-10T15:25:00Z",
         },
       });
-    mockedFetchWorkspaceBudget.mockResolvedValueOnce(refreshedBudgetState);
+    mockedFetchWorkspaceBudget
+      .mockRejectedValueOnce(new Error("Budget refresh unavailable"))
+      .mockResolvedValueOnce(refreshedBudgetState);
 
     renderWorkspacePage();
     await selectWorkspaceTab("Budget");
@@ -10874,14 +10876,21 @@ describe("WorkspacePage", () => {
     await user.type(lodgingCap, "750");
     await user.click(screen.getByRole("button", { name: "Save budget plan" }));
 
-    await waitFor(() => {
-      expect(mockedFetchWorkspaceBudget).toHaveBeenCalledWith("trip-leisure-kyoto-draft");
-      expect(screen.getByRole("button", { name: "Load latest budget" })).toBeInTheDocument();
-    });
+    const retryRefresh = await screen.findByRole("button", { name: "Retry budget refresh" });
+    expect(mockedFetchWorkspaceBudget).toHaveBeenCalledExactlyOnceWith("trip-leisure-kyoto-draft");
+    expect(lodgingCap).toHaveValue(750);
+    expect(screen.getByRole("button", { name: "Save budget plan" })).toBeDisabled();
+
+    await user.click(retryRefresh);
+    const loadLatest = await screen.findByRole("button", { name: "Load latest budget" });
+    expect(mockedFetchWorkspaceBudget).toHaveBeenCalledTimes(2);
+    expect(mockedFetchWorkspaceBudget).toHaveBeenLastCalledWith("trip-leisure-kyoto-draft");
+    expect(mockedSaveWorkspaceBudget).toHaveBeenCalledTimes(1);
+    expect(screen.queryByRole("button", { name: "Retry budget refresh" })).not.toBeInTheDocument();
     // The user's dirty edit remains visible until they explicitly reload.
     expect(screen.getByLabelText("Lodging cap")).toHaveValue(750);
 
-    await user.click(screen.getByRole("button", { name: "Load latest budget" }));
+    await user.click(loadLatest);
     expect(screen.getByLabelText("Lodging cap")).toHaveValue(600);
 
     await user.clear(screen.getByLabelText("Lodging cap"));

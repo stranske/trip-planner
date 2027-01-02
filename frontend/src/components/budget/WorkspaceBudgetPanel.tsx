@@ -161,6 +161,7 @@ export function WorkspaceBudgetPanel({
   tripMode,
   busyLabel,
   errorMessage,
+  onRetryBudgetRefresh,
   onSaveBudget,
   onRecordSpend,
 }: {
@@ -168,6 +169,7 @@ export function WorkspaceBudgetPanel({
   tripMode: string;
   busyLabel: string | null;
   errorMessage: string | null;
+  onRetryBudgetRefresh?: () => Promise<void>;
   onSaveBudget: (payload: BudgetPlanUpsertPayload) => Promise<boolean | void>;
   onRecordSpend: (payload: ActualSpendEventUpsertPayload) => Promise<boolean | void>;
 }) {
@@ -288,6 +290,9 @@ export function WorkspaceBudgetPanel({
 
   async function handleBudgetSubmit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
+    if (busyLabel !== null || onRetryBudgetRefresh) {
+      return;
+    }
     setValidationMessage(null);
 
     if (formTargetsDifferentBudget) {
@@ -425,6 +430,19 @@ export function WorkspaceBudgetPanel({
       </p>
       {busyLabel ? <p className="muted-copy">{busyLabel}</p> : null}
       {errorMessage ? <p className="planner-inline-error">{errorMessage}</p> : null}
+      {onRetryBudgetRefresh ? (
+        <div className="planner-inline-notice">
+          <p role="status">The latest budget could not be loaded. Your draft is still here.</p>
+          <button
+            className="budget-action-button"
+            disabled={busyLabel !== null}
+            onClick={onRetryBudgetRefresh}
+            type="button"
+          >
+            Retry budget refresh
+          </button>
+        </div>
+      ) : null}
       {validationMessage ? <p className="planner-inline-error">{validationMessage}</p> : null}
       {refreshMessage || draftTargetsDifferentBudget || draftRevisionIsStale ? (
         <div className="planner-inline-notice">
@@ -551,7 +569,11 @@ export function WorkspaceBudgetPanel({
             ))}
           </div>
 
-          <button className="budget-action-button" disabled={busyLabel !== null} type="submit">
+          <button
+            className="budget-action-button"
+            disabled={busyLabel !== null || Boolean(onRetryBudgetRefresh)}
+            type="submit"
+          >
             Save budget plan
           </button>
         </form>
