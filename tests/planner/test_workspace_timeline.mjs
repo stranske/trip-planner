@@ -10,7 +10,6 @@ import {
   isTimelineStopFocused,
   namedRouteOrigin,
   resolveRouteSegmentFocus,
-  routeSegmentFocusesFor,
   timelineStopLabels,
 } from "../../frontend/src/routes/workspace/timeline.ts";
 
@@ -84,14 +83,17 @@ const mapSurfaceImports = registerHooks({
 const { buildTripMapSurfaceModel } = await import(mapSurfaceUrl.href).finally(() => {
   mapSurfaceImports.deregister();
 });
-const { routeSegments: fallbackMapSegments } = buildTripMapSurfaceModel({
-  activeScenario: destinationOnlyScenario,
+const mapModelInputs = {
   bundles: [],
   feasibilitySummary: {
     assessment_count: 0,
     blocking_bundle_count: 0,
     attention_bundle_count: 0,
   },
+};
+const { routeSegments: fallbackMapSegments } = buildTripMapSurfaceModel({
+  ...mapModelInputs,
+  activeScenario: destinationOnlyScenario,
 });
 
 test("destination-only route labels focus Denver and Seattle for the final fallback leg", () => {
@@ -135,7 +137,7 @@ test("destination-only route labels allow selecting the departure leg in fallbac
   );
 });
 
-test("the server map keeps departure and final leg focus for destination-only labels", async () => {
+test("the server map and day plan focus the same leg for destination-only labels", async () => {
   const buildMap = `
 import json
 import sys
@@ -162,17 +164,33 @@ print(json.dumps(build_runtime_map_view_payload(**json.loads(sys.argv[1]))))
   const stops = buildTimelineStops(
     routeSequence, 8, mapView.rough_route_geometry, labels, mapView.place_markers
   );
-  const reviewLegs = routeSegmentFocusesFor(scenario);
+  const { routeSegments: reviewLegs } = buildTripMapSurfaceModel({
+    ...mapModelInputs,
+    activeScenario: scenario,
+  });
+  assert.deepEqual(
+    reviewLegs.map(({ fromLabel, toLabel }) => [fromLabel, toLabel]),
+    [["Boston", "Chicago"], ["Chicago", "Denver"], ["Denver", "Seattle"]],
+  );
 
-  const focusedStopLabels = (from, to) => {
-    const leg = reviewLegs.find(({ fromLabel, toLabel }) => fromLabel === from && toLabel === to);
-    assert.ok(leg, `Expected a review leg from ${from} to ${to}`);
+  for (const [index, leg] of reviewLegs.entries()) {
+    const localMap = buildTripMapSurfaceModel({
+      ...mapModelInputs,
+      activeScenario: scenario,
+      activeScope: "local",
+      selectedSegmentId: leg.id,
+    });
+    const expectedStopIds = routeSequence.slice(index, index + 2);
+    assert.equal(localMap.workspaceView.selectedSegmentId, leg.id);
+    assert.deepEqual(localMap.visibleRouteStops.map(({ sourceId }) => sourceId), expectedStopIds);
+
     const selected = resolveRouteSegmentFocus(scenario, leg.id);
-    return stops.filter((stop) => isTimelineStopFocused(stop, selected)).map(({ label }) => label);
-  };
-
-  assert.deepEqual(focusedStopLabels("Denver", "Seattle"), ["Denver", "Seattle"]);
-  assert.deepEqual(focusedStopLabels("Boston", "Chicago"), ["Chicago"]);
+    assert.equal(selected?.id, leg.id);
+    assert.deepEqual(
+      stops.filter((stop) => isTimelineStopFocused(stop, selected)).map(({ stopId }) => stopId),
+      expectedStopIds.filter((stopId) => stopId !== routeSequence[0]),
+    );
+  }
 });
 
 test("destination-only route stops preserve day-plan labels when IDs lose the original spelling", () => {
