@@ -93,6 +93,7 @@ import { MapPanel } from "./workspace/MapPanel";
 import { NotebookPanel } from "./workspace/NotebookPanel";
 import { PlanPanel } from "./workspace/PlanPanel";
 import { PolicyPanel as PolicyTabPanel } from "./workspace/PolicyPanel";
+import { refreshWorkspaceAfterPriceSave } from "./workspace/priceSaveRefresh";
 import {
   buildTimelineStops,
   isTimelineStopFocused,
@@ -2672,30 +2673,34 @@ function WorkspacePageContent({
       setTripPrices(next);
       // Until the authoritative refresh succeeds, do not pair new prices with an old verdict.
       setCurrentWorkspace((current) => ({ ...current, proposal_state: null, view_model: null }));
-      // Re-read the workspace so the entered figure reaches Compare and the approval
-      // packet in the same interaction, rather than after a reload the traveller has no
-      // reason to expect.
-      const workspaceEpochAtRefreshStart = workspaceEpochRef.current;
-      // Route mutations install their snapshots independently of this refresh.
-      const routeStateVersionAtRefreshStart = routeStateVersionRef.current;
-      const refreshed = await fetchWorkspace(trip.trip_id);
-      if (
-        !isMountedRef.current ||
-        workspaceEpochRef.current !== workspaceEpochAtRefreshStart ||
-        currentWorkspaceRef.current.trip_record.trip.trip_id !== trip.trip_id ||
-        routeStateVersionRef.current !== routeStateVersionAtRefreshStart
-      ) {
-        return;
-      }
-      startTransition(() => {
-        setCurrentWorkspace(refreshed);
-        setScenarioSelection((current) => reconcileScenarioSelection(current, refreshed));
-        setProposalStatusMessage(
-          refreshed.proposal_state == null || refreshed.proposal_state.summary.evaluation_result_status === "stale"
-            ? "Needs a new policy check — re-run the policy check before approval."
-            : null
-        );
-      });
+      // Re-read the workspace so Compare and the approval packet show the saved price.
+      await refreshWorkspaceAfterPriceSave(
+        () => fetchWorkspace(trip.trip_id),
+        () => {
+          if (
+            !isMountedRef.current ||
+            currentWorkspaceRef.current.trip_record.trip.trip_id !== trip.trip_id
+          ) {
+            return null;
+          }
+          return {
+            workspaceEpoch: workspaceEpochRef.current,
+            routeStateVersion: routeStateVersionRef.current,
+          };
+        },
+        (refreshed) => {
+          startTransition(() => {
+            setCurrentWorkspace(refreshed);
+            setScenarioSelection((current) => reconcileScenarioSelection(current, refreshed));
+            setProposalStatusMessage(
+              refreshed.proposal_state == null ||
+                refreshed.proposal_state.summary.evaluation_result_status === "stale"
+                ? "Needs a new policy check — re-run the policy check before approval."
+                : null
+            );
+          });
+        }
+      );
     } catch (error) {
       setTripPricesError(error instanceof Error ? error.message : "Saving that price failed.");
     } finally {
